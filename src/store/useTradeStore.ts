@@ -7,6 +7,7 @@ import type {
   ChartPaneConfig,
   ChartStyle,
   DrawingObject,
+  DrawingTemplate,
   DrawingTool,
   FavoriteDrawingTool,
   IndicatorConfig,
@@ -123,6 +124,7 @@ interface TradeStore {
   alertModalDefaultPrice: number | null;
   watchlistManagerOpen: boolean;
   editingIndicator: { paneId: string; indicatorId: string } | null;
+  editingDrawingId: string | null;
 
   // Chart panes
   activePaneId: string;
@@ -137,6 +139,9 @@ interface TradeStore {
   favoriteTools: FavoriteDrawingTool[];
   showFavoritesToolbar: boolean;
   favoritesToolbarPos: { x: number; y: number };
+  customColors: string[];
+  drawingTemplates: DrawingTemplate[];
+  drawingToolbarPos: { x: number; y: number } | null;
   drawings: DrawingObject[];
   selectedDrawingId: string | null;
   undoStack: DrawingObject[][];
@@ -180,6 +185,7 @@ interface TradeStore {
   closeAlertModal: () => void;
   setWatchlistManagerOpen: (open: boolean) => void;
   setEditingIndicator: (payload: { paneId: string; indicatorId: string } | null) => void;
+  setEditingDrawingId: (id: string | null) => void;
 
   setActivePaneId: (id: string) => void;
   updatePane: (id: string, patch: Partial<ChartPaneConfig>) => void;
@@ -200,6 +206,12 @@ interface TradeStore {
   toggleFavoriteTool: (tool: FavoriteDrawingTool) => void;
   toggleShowFavoritesToolbar: () => void;
   setFavoritesToolbarPos: (pos: { x: number; y: number }) => void;
+  addCustomColor: (hex: string) => void;
+  saveDrawingTemplate: (name: string, drawing: DrawingObject) => void;
+  deleteDrawingTemplate: (id: string) => void;
+  applyDrawingTemplate: (drawingId: string, template: DrawingTemplate) => void;
+  cloneDrawing: (id: string) => void;
+  setDrawingToolbarPos: (pos: { x: number; y: number } | null) => void;
   addDrawing: (drawing: DrawingObject) => void;
   updateDrawing: (id: string, patch: Partial<DrawingObject>, recordUndo?: boolean) => void;
   deleteDrawing: (id: string) => void;
@@ -271,6 +283,7 @@ export const useTradeStore = create<TradeStore>()(
       alertModalDefaultPrice: null,
       watchlistManagerOpen: false,
       editingIndicator: null,
+      editingDrawingId: null,
 
       activePaneId: 'pane-1',
       panes: DEFAULT_PANES,
@@ -283,6 +296,9 @@ export const useTradeStore = create<TradeStore>()(
       favoriteTools: ['trendline', 'ray', 'hray'],
       showFavoritesToolbar: true,
       favoritesToolbarPos: { x: 268, y: 74 },
+      customColors: ['#FF00FF', '#206B50', '#6E2634'],
+      drawingTemplates: [],
+      drawingToolbarPos: null,
       drawings: [],
       selectedDrawingId: null,
       undoStack: [],
@@ -333,6 +349,7 @@ export const useTradeStore = create<TradeStore>()(
       closeAlertModal: () => set({ alertModalOpen: false, alertModalDefaultPrice: null }),
       setWatchlistManagerOpen: (watchlistManagerOpen) => set({ watchlistManagerOpen }),
       setEditingIndicator: (editingIndicator) => set({ editingIndicator }),
+      setEditingDrawingId: (editingDrawingId) => set({ editingDrawingId }),
 
       setActivePaneId: (activePaneId) => set({ activePaneId }),
       updatePane: (id, patch) =>
@@ -436,6 +453,72 @@ export const useTradeStore = create<TradeStore>()(
             y: Math.max(0, Math.round(pos.y)),
           },
         }),
+      addCustomColor: (hex) => {
+        const clean = hex.toUpperCase();
+        set((s) => ({
+          customColors: s.customColors.includes(clean)
+            ? s.customColors
+            : [...s.customColors, clean].slice(-12),
+        }));
+      },
+      saveDrawingTemplate: (name, drawing) => {
+        const clean = name.trim();
+        if (!clean) return;
+        const tpl: DrawingTemplate = {
+          id: `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: clean,
+          color: drawing.color,
+          opacity: drawing.opacity ?? 100,
+          lineWidth: drawing.lineWidth,
+          lineStyle: drawing.lineStyle,
+          textColor: drawing.textColor,
+          textOpacity: drawing.textOpacity ?? 100,
+          fontSize: drawing.fontSize ?? 12,
+          showPriceLabel: drawing.showPriceLabel ?? true,
+        };
+        set((s) => ({ drawingTemplates: [...s.drawingTemplates, tpl] }));
+      },
+      deleteDrawingTemplate: (id) =>
+        set((s) => ({ drawingTemplates: s.drawingTemplates.filter((t) => t.id !== id) })),
+      applyDrawingTemplate: (drawingId, tpl) =>
+        set((s) => ({
+          undoStack: [...s.undoStack.slice(-30), s.drawings],
+          redoStack: [],
+          drawings: s.drawings.map((d) =>
+            d.id === drawingId
+              ? {
+                  ...d,
+                  color: tpl.color,
+                  opacity: tpl.opacity,
+                  lineWidth: tpl.lineWidth,
+                  lineStyle: tpl.lineStyle,
+                  textColor: tpl.textColor ?? d.textColor,
+                  textOpacity: tpl.textOpacity ?? d.textOpacity,
+                  fontSize: tpl.fontSize ?? d.fontSize,
+                  showPriceLabel: tpl.showPriceLabel ?? d.showPriceLabel,
+                }
+              : d
+          ),
+        })),
+      cloneDrawing: (id) =>
+        set((s) => {
+          const src = s.drawings.find((d) => d.id === id);
+          if (!src) return s;
+          const offset = (src.points[0]?.price || 100) * 0.008;
+          const cloned: DrawingObject = {
+            ...src,
+            id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            points: src.points.map((p) => ({ time: p.time, price: p.price + offset })),
+            locked: false,
+          };
+          return {
+            undoStack: [...s.undoStack.slice(-30), s.drawings],
+            redoStack: [],
+            drawings: [...s.drawings, cloned],
+            selectedDrawingId: cloned.id,
+          };
+        }),
+      setDrawingToolbarPos: (pos) => set({ drawingToolbarPos: pos }),
       addDrawing: (drawing) =>
         set((s) => ({
           undoStack: [...s.undoStack.slice(-30), s.drawings],
@@ -964,6 +1047,9 @@ export const useTradeStore = create<TradeStore>()(
         favoriteTools: state.favoriteTools,
         showFavoritesToolbar: state.showFavoritesToolbar,
         favoritesToolbarPos: state.favoritesToolbarPos,
+        customColors: state.customColors,
+        drawingTemplates: state.drawingTemplates,
+        drawingToolbarPos: state.drawingToolbarPos,
         drawings: state.drawings,
         watchlists: state.watchlists,
         activeWatchlistId: state.activeWatchlistId,

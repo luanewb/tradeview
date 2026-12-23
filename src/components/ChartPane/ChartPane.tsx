@@ -28,6 +28,7 @@ import { fetchKlines, klineWS } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { Candle, ChartPaneConfig, IndicatorConfig } from '../../types/trading';
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
+import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
 import {
   calculateBollingerBands,
   calculateEMA,
@@ -691,6 +692,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               }
               candlesRef.current = merged;
               candleByTimeRef.current = new Map(merged.map((c) => [c.time, c]));
+              setSymbolCandles(curPane.symbol, merged, curPane.interval);
               const prevRange = chart.timeScale().getVisibleLogicalRange();
               mainSeriesRef.current?.setData(mapCandlesForStyle(merged, curPane.style) as never);
               syncIndicatorsToChart(chart, merged, curPane.indicators);
@@ -809,6 +811,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         setDemoMode(isDemo);
         candlesRef.current = candles;
         candleByTimeRef.current = new Map(candles.map((c) => [c.time, c]));
+        setSymbolCandles(pane.symbol, candles, pane.interval);
         const sample = candles[candles.length - 1]?.close ?? 100;
 
         if (mainSeriesRef.current) {
@@ -1078,6 +1081,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }}
         onMouseDown={() => {
           if (!isActive) setActivePaneId(pane.id);
+          const st = useTradeStore.getState();
+          if (st.activeTool === 'cursor' && st.selectedDrawingId !== null) {
+            st.setSelectedDrawingId(null);
+          }
         }}
         data-testid={`chart-pane-${pane.id}`}
       >

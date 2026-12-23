@@ -77,15 +77,49 @@ export interface DrawingPoint {
   price: number;
 }
 
+export interface DrawingVisibility {
+  minutes: boolean;
+  hours: boolean;
+  days: boolean;
+  weeks: boolean;
+  months: boolean;
+}
+
+export interface DrawingTemplate {
+  id: string;
+  name: string;
+  color: string;
+  opacity: number;
+  lineWidth: number;
+  lineStyle: 'solid' | 'dashed' | 'dotted';
+  textColor?: string;
+  textOpacity?: number;
+  fontSize?: number;
+  showPriceLabel?: boolean;
+}
+
 export interface DrawingObject {
   id: string;
   symbol: string;
   tool: Exclude<DrawingTool, 'cursor'>;
   points: DrawingPoint[];
   color: string;
+  opacity?: number; // 0..100, default 100
   lineWidth: number;
   lineStyle: 'solid' | 'dashed' | 'dotted';
   text?: string;
+  showText?: boolean;
+  textColor?: string;
+  textOpacity?: number; // 0..100, default 100
+  fontSize?: number; // default 12
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  textVAlign?: 'top' | 'middle' | 'bottom';
+  textHAlign?: 'left' | 'center' | 'right';
+  showPriceLabel?: boolean; // default true
+  extendLeft?: boolean;
+  extendRight?: boolean;
+  visibility?: DrawingVisibility;
   visible: boolean;
   locked: boolean;
 }

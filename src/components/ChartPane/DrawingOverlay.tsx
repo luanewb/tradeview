@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useShallow } from 'zustand/react/shallow';
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
-import { Trash2 } from 'lucide-react';
-import { DRAWING_COLORS, FIB_LEVELS, INTERVAL_SECONDS } from '../../constants/defaults';
+import { useShallow } from 'zustand/react/shallow';
+import { FIB_LEVELS, INTERVAL_SECONDS } from '../../constants/defaults';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { Candle, DrawingObject, DrawingPoint, Interval } from '../../types/trading';
 import { formatPrice } from '../../utils/indicators';
+import { DrawingStyleToolbar } from './DrawingStyleToolbar';
 
 interface DrawingOverlayProps {
   chart: IChartApi | null;
@@ -28,6 +28,16 @@ function formatDuration(sec: number): string {
   return `${Math.max(1, m)}m`;
 }
 
+function isVisibleOnInterval(d: DrawingObject, interval: Interval): boolean {
+  if (!d.visibility) return true;
+  if (['1m', '3m', '5m', '15m', '30m'].includes(interval)) return d.visibility.minutes;
+  if (['1h', '2h', '4h', '6h', '12h'].includes(interval)) return d.visibility.hours;
+  if (['1d', '3d'].includes(interval)) return d.visibility.days;
+  if (interval === '1w') return d.visibility.weeks;
+  if (interval === '1M') return d.visibility.months;
+  return true;
+}
+
 function pointToXY(
   pt: DrawingPoint,
   chart: IChartApi,
@@ -48,7 +58,6 @@ function pointToXY(
   } else if (pt.time >= last) {
     logical = lastIdx + (pt.time - last) / stepSec;
   } else {
-    // Binary search nearest candle
     let lo = 0;
     let hi = lastIdx;
     while (lo < hi - 1) {
@@ -60,7 +69,11 @@ function pointToXY(
     logical = lo + (pt.time - candles[lo].time) / span;
   }
 
-  const x = chart.timeScale().logicalToCoordinate(logical as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]);
+  const x = chart
+    .timeScale()
+    .logicalToCoordinate(
+      logical as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]
+    );
   if (x === null) return null;
   return { x, y };
 }
@@ -118,9 +131,10 @@ function extendLine(
   p2: { x: number; y: number },
   width: number,
   height: number,
-  mode: 'segment' | 'ray' | 'extended'
+  extendLeft: boolean,
+  extendRight: boolean
 ): { x1: number; y1: number; x2: number; y2: number } {
-  if (mode === 'segment') {
+  if (!extendLeft && !extendRight) {
     return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
   }
   const dx = p2.x - p1.x;
@@ -128,18 +142,56 @@ function extendLine(
   if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
     return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
   }
-  const scale = Math.max(width, height) * 4 / Math.hypot(dx, dy);
-  const x2 = p1.x + dx * scale;
-  const y2 = p1.y + dy * scale;
-  const x1 = mode === 'extended' ? p1.x - dx * scale : p1.x;
-  const y1 = mode === 'extended' ? p1.y - dy * scale : p1.y;
-  return { x1, y1, x2, y2 };
+  const scale = (Math.max(width, height) * 4) / Math.hypot(dx, dy);
+  return {
+    x1: extendLeft ? p1.x - dx * scale : p1.x,
+    y1: extendLeft ? p1.y - dy * scale : p1.y,
+    x2: extendRight ? p1.x + dx * scale : p2.x,
+    y2: extendRight ? p1.y + dy * scale : p2.y,
+  };
 }
 
 function getStrokeDash(style: DrawingObject['lineStyle']): string | undefined {
   if (style === 'dashed') return '6 4';
   if (style === 'dotted') return '2 3';
   return undefined;
+}
+
+function renderOnLineText(
+  d: DrawingObject,
+  xStart: number,
+  xEnd: number,
+  yLine: number
+): React.ReactNode {
+  if (!d.text || d.showText === false) return null;
+  const hAlign = d.textHAlign ?? 'center';
+  const vAlign = d.textVAlign ?? 'top';
+  const x =
+    hAlign === 'left' ? xStart + 8 : hAlign === 'right' ? xEnd - 10 : (xStart + xEnd) / 2;
+  const anchor = hAlign === 'left' ? 'start' : hAlign === 'right' ? 'end' : 'middle';
+  const fontSize = d.fontSize ?? 12;
+  const y =
+    vAlign === 'top'
+      ? yLine - 6
+      : vAlign === 'bottom'
+      ? yLine + fontSize + 5
+      : yLine + fontSize * 0.35;
+
+  return (
+    <text
+      x={x}
+      y={y}
+      textAnchor={anchor}
+      fontSize={fontSize}
+      fontWeight={d.fontBold ? 700 : 500}
+      fontStyle={d.fontItalic ? 'italic' : 'normal'}
+      fill={d.textColor ?? d.color}
+      fillOpacity={(d.textOpacity ?? 100) / 100}
+      className="pointer-events-none"
+    >
+      {d.text}
+    </text>
+  );
 }
 
 export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
@@ -160,9 +212,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     drawings,
     selectedDrawingId,
     setSelectedDrawingId,
+    setEditingDrawingId,
     addDrawing,
     updateDrawing,
-    deleteDrawing,
   } = useTradeStore(
     useShallow((s) => ({
       activeTool: s.activeTool,
@@ -172,9 +224,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       drawings: s.drawings,
       selectedDrawingId: s.selectedDrawingId,
       setSelectedDrawingId: s.setSelectedDrawingId,
+      setEditingDrawingId: s.setEditingDrawingId,
       addDrawing: s.addDrawing,
       updateDrawing: s.updateDrawing,
-      deleteDrawing: s.deleteDrawing,
     }))
   );
 
@@ -191,9 +243,10 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   const [, forceTick] = useState(0);
 
   const stepSec = INTERVAL_SECONDS[interval];
-  const symbolDrawings = drawings.filter((d) => d.symbol === symbol && d.visible);
+  const symbolDrawings = drawings.filter(
+    (d) => d.symbol === symbol && d.visible && isVisibleOnInterval(d, interval)
+  );
 
-  // Cancel draft on tool change or Esc
   useEffect(() => {
     setDraftPoints([]);
     setHoverPoint(null);
@@ -224,7 +277,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     if (!xy) return;
 
     if (activeTool === 'cursor') {
-      // Only deselect if clicking blank canvas
       if (e.target === svgRef.current) {
         setSelectedDrawingId(null);
       }
@@ -234,15 +286,22 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, magnetMode);
     if (!pt) return;
 
-    if (activeTool === 'hline' || activeTool === 'hray' || activeTool === 'vline' || activeTool === 'crossline') {
+    if (
+      activeTool === 'hline' ||
+      activeTool === 'hray' ||
+      activeTool === 'vline' ||
+      activeTool === 'crossline'
+    ) {
       addDrawing({
         id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         symbol,
         tool: activeTool,
         points: [pt],
         color: '#2962FF',
+        opacity: 100,
         lineWidth: 1.5,
         lineStyle: 'solid',
+        showPriceLabel: true,
         visible: true,
         locked: false,
       });
@@ -257,9 +316,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         tool: 'text',
         points: [pt],
         color: '#D1D4DC',
+        opacity: 100,
         lineWidth: 1,
         lineStyle: 'solid',
         text: 'Note',
+        showText: true,
         visible: true,
         locked: false,
       });
@@ -267,7 +328,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       return;
     }
 
-    // Two-point tools
     if (draftPoints.length === 0) {
       setDraftPoints([pt]);
       setHoverPoint(pt);
@@ -277,9 +337,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         symbol,
         tool: activeTool,
         points: [draftPoints[0], pt],
-        color: activeTool === 'measure' ? '#2962FF' : '#2962FF',
+        color: '#2962FF',
+        opacity: 100,
         lineWidth: activeTool === 'fibonacci' ? 1 : 2,
         lineStyle: 'solid',
+        showPriceLabel: true,
         visible: true,
         locked: false,
       });
@@ -294,7 +356,15 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     if (!xy) return;
 
     if (dragState) {
-      const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, magnetMode && dragState.handleIdx !== 'body');
+      const pt = xyToPoint(
+        xy.x,
+        xy.y,
+        chart,
+        mainSeries,
+        candlesRef.current,
+        stepSec,
+        magnetMode && dragState.handleIdx !== 'body'
+      );
       if (!pt) return;
       if (dragState.handleIdx === 'body') {
         const dt = pt.time - dragState.startPoint.time;
@@ -326,20 +396,17 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     }
   };
 
-  const startHandleDrag = (
-    e: React.MouseEvent,
-    d: DrawingObject,
-    handleIdx: number | 'body'
-  ) => {
-    if (lockDrawings || d.locked || activeTool !== 'cursor') return;
+  const startHandleDrag = (e: React.MouseEvent, d: DrawingObject, handleIdx: number | 'body') => {
     e.stopPropagation();
+    if (activeTool !== 'cursor') return;
+    setSelectedDrawingId(d.id);
+    if (lockDrawings || d.locked) return;
     if (!chart || !mainSeries) return;
     const xy = getLocalXY(e);
     if (!xy) return;
     const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, false);
     if (!pt) return;
-    setSelectedDrawingId(d.id);
-    updateDrawing(d.id, {}, true); // push undo snapshot before drag
+    updateDrawing(d.id, {}, true);
     setDragState({
       id: d.id,
       handleIdx,
@@ -348,14 +415,23 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     });
   };
 
-  // Keep versionTick dependency active so zoom/pan re-renders cleanly
+  const openSettings = (e: React.MouseEvent, d: DrawingObject) => {
+    e.stopPropagation();
+    if (activeTool !== 'cursor') return;
+    setSelectedDrawingId(d.id);
+    setEditingDrawingId(d.id);
+  };
+
   void versionTick;
 
   if (!chart || !mainSeries || width <= 0 || height <= 0) return null;
 
   const renderShape = (d: DrawingObject, isDraft = false) => {
     const isSelected = !isDraft && selectedDrawingId === d.id;
+    const showHandles = isSelected || isDraft;
     const dash = getStrokeDash(d.lineStyle);
+    const strokeOpacity = Math.max(0, Math.min(1, (d.opacity ?? 100) / 100));
+    const showLabel = d.showPriceLabel !== false;
     const candles = candlesRef.current;
 
     const coords = d.points
@@ -364,7 +440,28 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
     if (coords.length === 0) return null;
 
-    const interactiveClass = isDraft || activeTool !== 'cursor' ? 'pointer-events-none' : 'pointer-events-auto cursor-move';
+    const interactiveClass =
+      isDraft || activeTool !== 'cursor' ? 'pointer-events-none' : 'pointer-events-auto cursor-move';
+
+    const renderHandle = (
+      x: number,
+      y: number,
+      idx: number,
+      cursor = 'cursor-grab'
+    ) =>
+      showHandles ? (
+        <circle
+          cx={x}
+          cy={y}
+          r={5}
+          fill="var(--tv-bg-panel)"
+          stroke={d.color}
+          strokeWidth={2}
+          className={`pointer-events-auto ${cursor}`}
+          onMouseDown={(e) => startHandleDrag(e, d, idx)}
+          data-testid={`anchor-${d.id}-${idx}`}
+        />
+      ) : null;
 
     if (d.tool === 'hline') {
       const p = coords[0];
@@ -376,13 +473,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             x2={width}
             y2={p.y}
             stroke="transparent"
-            strokeWidth={10}
+            strokeWidth={12}
             className={interactiveClass}
             onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
+            onDoubleClick={(e) => openSettings(e, d)}
+            onClick={(e) => e.stopPropagation()}
           />
           <line
             x1={0}
@@ -390,34 +485,38 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             x2={width}
             y2={p.y}
             stroke={d.color}
+            strokeOpacity={strokeOpacity}
             strokeWidth={d.lineWidth}
             strokeDasharray={dash}
             className="pointer-events-none"
           />
-          <rect x={width - 76} y={p.y - 9} width={74} height={18} rx={3} fill={d.color} className="pointer-events-none" />
-          <text
-            x={width - 39}
-            y={p.y + 4}
-            textAnchor="middle"
-            fontSize={10}
-            fontWeight={600}
-            fill="#FFFFFF"
-            className="pointer-events-none tabular-nums"
-          >
-            {formatPrice(d.points[0].price)}
-          </text>
-          {isSelected && (
-            <circle
-              cx={Math.max(20, Math.min(width - 90, p.x))}
-              cy={p.y}
-              r={5}
-              fill="var(--tv-bg-panel)"
-              stroke={d.color}
-              strokeWidth={2}
-              className="pointer-events-auto cursor-ns-resize"
-              onMouseDown={(e) => startHandleDrag(e, d, 0)}
-            />
+          {renderOnLineText(d, 10, width - 84, p.y)}
+          {showLabel && (
+            <>
+              <rect
+                x={width - 76}
+                y={p.y - 9}
+                width={74}
+                height={18}
+                rx={3}
+                fill={d.color}
+                fillOpacity={strokeOpacity}
+                className="pointer-events-none"
+              />
+              <text
+                x={width - 39}
+                y={p.y + 4}
+                textAnchor="middle"
+                fontSize={10}
+                fontWeight={600}
+                fill="#FFFFFF"
+                className="pointer-events-none tabular-nums"
+              >
+                {formatPrice(d.points[0].price)}
+              </text>
+            </>
           )}
+          {renderHandle(Math.max(20, Math.min(width - 90, p.x)), p.y, 0, 'cursor-ns-resize')}
         </g>
       );
     }
@@ -432,13 +531,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             x2={width}
             y2={p.y}
             stroke="transparent"
-            strokeWidth={10}
+            strokeWidth={12}
             className={interactiveClass}
             onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
+            onDoubleClick={(e) => openSettings(e, d)}
+            onClick={(e) => e.stopPropagation()}
           />
           <line
             x1={p.x}
@@ -446,32 +543,38 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             x2={width}
             y2={p.y}
             stroke={d.color}
+            strokeOpacity={strokeOpacity}
             strokeWidth={d.lineWidth}
             strokeDasharray={dash}
             className="pointer-events-none"
           />
-          <rect x={width - 76} y={p.y - 9} width={74} height={18} rx={3} fill={d.color} className="pointer-events-none" />
-          <text
-            x={width - 39}
-            y={p.y + 4}
-            textAnchor="middle"
-            fontSize={10}
-            fontWeight={600}
-            fill="#FFFFFF"
-            className="pointer-events-none tabular-nums"
-          >
-            {formatPrice(d.points[0].price)}
-          </text>
-          <circle
-            cx={p.x}
-            cy={p.y}
-            r={isSelected ? 5 : 3.5}
-            fill="var(--tv-bg-panel)"
-            stroke={d.color}
-            strokeWidth={2}
-            className="pointer-events-auto cursor-move"
-            onMouseDown={(e) => startHandleDrag(e, d, 0)}
-          />
+          {renderOnLineText(d, p.x, width - 84, p.y)}
+          {showLabel && (
+            <>
+              <rect
+                x={width - 76}
+                y={p.y - 9}
+                width={74}
+                height={18}
+                rx={3}
+                fill={d.color}
+                fillOpacity={strokeOpacity}
+                className="pointer-events-none"
+              />
+              <text
+                x={width - 39}
+                y={p.y + 4}
+                textAnchor="middle"
+                fontSize={10}
+                fontWeight={600}
+                fill="#FFFFFF"
+                className="pointer-events-none tabular-nums"
+              >
+                {formatPrice(d.points[0].price)}
+              </text>
+            </>
+          )}
+          {renderHandle(p.x, p.y, 0, 'cursor-move')}
         </g>
       );
     }
@@ -486,13 +589,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             x2={width}
             y2={p.y}
             stroke="transparent"
-            strokeWidth={10}
+            strokeWidth={12}
             className={interactiveClass}
             onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
+            onDoubleClick={(e) => openSettings(e, d)}
+            onClick={(e) => e.stopPropagation()}
           />
           <line
             x1={p.x}
@@ -500,40 +601,60 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             x2={p.x}
             y2={height}
             stroke="transparent"
-            strokeWidth={10}
+            strokeWidth={12}
             className={interactiveClass}
             onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
+            onDoubleClick={(e) => openSettings(e, d)}
+            onClick={(e) => e.stopPropagation()}
           />
-          <line x1={0} y1={p.y} x2={width} y2={p.y} stroke={d.color} strokeWidth={d.lineWidth} strokeDasharray={dash} className="pointer-events-none" />
-          <line x1={p.x} y1={0} x2={p.x} y2={height} stroke={d.color} strokeWidth={d.lineWidth} strokeDasharray={dash} className="pointer-events-none" />
-          <rect x={width - 76} y={p.y - 9} width={74} height={18} rx={3} fill={d.color} className="pointer-events-none" />
-          <text
-            x={width - 39}
-            y={p.y + 4}
-            textAnchor="middle"
-            fontSize={10}
-            fontWeight={600}
-            fill="#FFFFFF"
-            className="pointer-events-none tabular-nums"
-          >
-            {formatPrice(d.points[0].price)}
-          </text>
-          {isSelected && (
-            <circle
-              cx={p.x}
-              cy={p.y}
-              r={5}
-              fill="var(--tv-bg-panel)"
-              stroke={d.color}
-              strokeWidth={2}
-              className="pointer-events-auto cursor-move"
-              onMouseDown={(e) => startHandleDrag(e, d, 0)}
-            />
+          <line
+            x1={0}
+            y1={p.y}
+            x2={width}
+            y2={p.y}
+            stroke={d.color}
+            strokeOpacity={strokeOpacity}
+            strokeWidth={d.lineWidth}
+            strokeDasharray={dash}
+            className="pointer-events-none"
+          />
+          <line
+            x1={p.x}
+            y1={0}
+            x2={p.x}
+            y2={height}
+            stroke={d.color}
+            strokeOpacity={strokeOpacity}
+            strokeWidth={d.lineWidth}
+            strokeDasharray={dash}
+            className="pointer-events-none"
+          />
+          {showLabel && (
+            <>
+              <rect
+                x={width - 76}
+                y={p.y - 9}
+                width={74}
+                height={18}
+                rx={3}
+                fill={d.color}
+                fillOpacity={strokeOpacity}
+                className="pointer-events-none"
+              />
+              <text
+                x={width - 39}
+                y={p.y + 4}
+                textAnchor="middle"
+                fontSize={10}
+                fontWeight={600}
+                fill="#FFFFFF"
+                className="pointer-events-none tabular-nums"
+              >
+                {formatPrice(d.points[0].price)}
+              </text>
+            </>
           )}
+          {renderHandle(p.x, p.y, 0, 'cursor-move')}
         </g>
       );
     }
@@ -548,13 +669,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             x2={p.x}
             y2={height}
             stroke="transparent"
-            strokeWidth={10}
+            strokeWidth={12}
             className={interactiveClass}
             onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
+            onDoubleClick={(e) => openSettings(e, d)}
+            onClick={(e) => e.stopPropagation()}
           />
           <line
             x1={p.x}
@@ -562,28 +681,20 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             x2={p.x}
             y2={height}
             stroke={d.color}
+            strokeOpacity={strokeOpacity}
             strokeWidth={d.lineWidth}
             strokeDasharray={dash}
             className="pointer-events-none"
           />
-          {isSelected && (
-            <circle
-              cx={p.x}
-              cy={height / 2}
-              r={5}
-              fill="var(--tv-bg-panel)"
-              stroke={d.color}
-              strokeWidth={2}
-              className="pointer-events-auto cursor-ew-resize"
-              onMouseDown={(e) => startHandleDrag(e, d, 0)}
-            />
-          )}
+          {renderHandle(p.x, height / 2, 0, 'cursor-ew-resize')}
         </g>
       );
     }
 
     if (d.tool === 'text') {
       const p = coords[0];
+      const textVal = d.text || 'Text';
+      const fontSize = d.fontSize ?? 12;
       return (
         <g
           key={d.id}
@@ -593,16 +704,13 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             e.stopPropagation();
             setEditingTextId(d.id);
           }}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-          }}
+          onClick={(e) => e.stopPropagation()}
         >
           <rect
             x={p.x - 4}
-            y={p.y - 16}
-            width={Math.max(44, (d.text?.length ?? 4) * 7.6 + 14)}
-            height={22}
+            y={p.y - fontSize - 4}
+            width={Math.max(44, textVal.length * (fontSize * 0.62) + 14)}
+            height={fontSize + 10}
             rx={3}
             fill="var(--tv-bg-elevated)"
             fillOpacity={0.85}
@@ -612,11 +720,13 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           <text
             x={p.x + 3}
             y={p.y - 1}
-            fontSize={12}
-            fontWeight={500}
-            fill={d.color}
+            fontSize={fontSize}
+            fontWeight={d.fontBold ? 700 : 500}
+            fontStyle={d.fontItalic ? 'italic' : 'normal'}
+            fill={d.textColor ?? d.color}
+            fillOpacity={(d.textOpacity ?? d.opacity ?? 100) / 100}
           >
-            {d.text || 'Text'}
+            {textVal}
           </text>
         </g>
       );
@@ -626,6 +736,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     const [p1, p2] = coords;
 
     if (d.tool === 'infoline') {
+      const ext = extendLine(p1, p2, width, height, Boolean(d.extendLeft), Boolean(d.extendRight));
       const priceDelta = d.points[1].price - d.points[0].price;
       const pct = d.points[0].price !== 0 ? (priceDelta / d.points[0].price) * 100 : 0;
       const isUp = priceDelta >= 0;
@@ -642,20 +753,28 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       return (
         <g key={d.id}>
           <line
-            x1={p1.x}
-            y1={p1.y}
-            x2={p2.x}
-            y2={p2.y}
+            x1={ext.x1}
+            y1={ext.y1}
+            x2={ext.x2}
+            y2={ext.y2}
             stroke="transparent"
             strokeWidth={12}
             className={interactiveClass}
             onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
+            onDoubleClick={(e) => openSettings(e, d)}
+            onClick={(e) => e.stopPropagation()}
           />
-          <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={d.color} strokeWidth={d.lineWidth} strokeDasharray={dash} className="pointer-events-none" />
+          <line
+            x1={ext.x1}
+            y1={ext.y1}
+            x2={ext.x2}
+            y2={ext.y2}
+            stroke={d.color}
+            strokeOpacity={strokeOpacity}
+            strokeWidth={d.lineWidth}
+            strokeDasharray={dash}
+            className="pointer-events-none"
+          />
           <rect
             x={boxX}
             y={boxY}
@@ -664,25 +783,47 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             rx={4}
             fill="var(--tv-bg-elevated)"
             stroke={d.color}
+            strokeOpacity={strokeOpacity}
             strokeWidth={1}
             className="pointer-events-none"
           />
-          <text x={boxX + 8} y={boxY + 15} fontSize={10.5} fontWeight={600} fill={isUp ? '#089981' : '#F23645'} className="pointer-events-none tabular-nums">
+          <text
+            x={boxX + 8}
+            y={boxY + 15}
+            fontSize={10.5}
+            fontWeight={600}
+            fill={isUp ? '#089981' : '#F23645'}
+            className="pointer-events-none tabular-nums"
+          >
             {`${isUp ? '+' : ''}${formatPrice(priceDelta)} (${isUp ? '+' : ''}${pct.toFixed(2)}%)`}
           </text>
-          <text x={boxX + 8} y={boxY + 30} fontSize={10} fill="var(--tv-text-secondary)" className="pointer-events-none tabular-nums">
+          <text
+            x={boxX + 8}
+            y={boxY + 30}
+            fontSize={10}
+            fill="var(--tv-text-secondary)"
+            className="pointer-events-none tabular-nums"
+          >
             {`${barCount} bars · ${dur}`}
           </text>
-          <text x={boxX + 8} y={boxY + 43} fontSize={10} fill="var(--tv-text-secondary)" className="pointer-events-none tabular-nums">
+          <text
+            x={boxX + 8}
+            y={boxY + 43}
+            fontSize={10}
+            fill="var(--tv-text-secondary)"
+            className="pointer-events-none tabular-nums"
+          >
             {`Angle: ${angleDeg}°`}
           </text>
-          <circle cx={p1.x} cy={p1.y} r={isSelected || isDraft ? 5 : 3.5} fill="var(--tv-bg-panel)" stroke={d.color} strokeWidth={2} className="pointer-events-auto cursor-grab" onMouseDown={(e) => startHandleDrag(e, d, 0)} />
-          <circle cx={p2.x} cy={p2.y} r={isSelected || isDraft ? 5 : 3.5} fill="var(--tv-bg-panel)" stroke={d.color} strokeWidth={2} className="pointer-events-auto cursor-grab" onMouseDown={(e) => startHandleDrag(e, d, 1)} />
+          {renderOnLineText(d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), midY - 12)}
+          {renderHandle(p1.x, p1.y, 0)}
+          {renderHandle(p2.x, p2.y, 1)}
         </g>
       );
     }
 
     if (d.tool === 'trendangle') {
+      const ext = extendLine(p1, p2, width, height, Boolean(d.extendLeft), Boolean(d.extendRight));
       const dx = p2.x - p1.x;
       const dy = p2.y - p1.y;
       const rad = Math.atan2(-dy, dx);
@@ -696,41 +837,69 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       return (
         <g key={d.id}>
           <line
-            x1={p1.x}
-            y1={p1.y}
-            x2={p2.x}
-            y2={p2.y}
+            x1={ext.x1}
+            y1={ext.y1}
+            x2={ext.x2}
+            y2={ext.y2}
             stroke="transparent"
             strokeWidth={12}
             className={interactiveClass}
             onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
+            onDoubleClick={(e) => openSettings(e, d)}
+            onClick={(e) => e.stopPropagation()}
           />
-          <line x1={p1.x} y1={p1.y} x2={p1.x + 74} y2={p1.y} stroke={d.color} strokeOpacity={0.55} strokeWidth={1} strokeDasharray="3 3" className="pointer-events-none" />
-          <path d={arcPath} fill="none" stroke={d.color} strokeWidth={1.2} className="pointer-events-none" />
-          <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={d.color} strokeWidth={d.lineWidth} strokeDasharray={dash} className="pointer-events-none" />
+          <line
+            x1={p1.x}
+            y1={p1.y}
+            x2={p1.x + 74}
+            y2={p1.y}
+            stroke={d.color}
+            strokeOpacity={0.5 * strokeOpacity}
+            strokeWidth={1}
+            strokeDasharray="3 3"
+            className="pointer-events-none"
+          />
+          <path
+            d={arcPath}
+            fill="none"
+            stroke={d.color}
+            strokeOpacity={strokeOpacity}
+            strokeWidth={1.2}
+            className="pointer-events-none"
+          />
+          <line
+            x1={ext.x1}
+            y1={ext.y1}
+            x2={ext.x2}
+            y2={ext.y2}
+            stroke={d.color}
+            strokeOpacity={strokeOpacity}
+            strokeWidth={d.lineWidth}
+            strokeDasharray={dash}
+            className="pointer-events-none"
+          />
           <text
             x={p1.x + r + 10}
             y={p1.y + (dy <= 0 ? -8 : 16)}
             fontSize={11}
             fontWeight={600}
             fill={d.color}
+            fillOpacity={strokeOpacity}
             className="pointer-events-none tabular-nums"
           >
             {`${deg}°`}
           </text>
-          <circle cx={p1.x} cy={p1.y} r={isSelected || isDraft ? 5 : 3.5} fill="var(--tv-bg-panel)" stroke={d.color} strokeWidth={2} className="pointer-events-auto cursor-grab" onMouseDown={(e) => startHandleDrag(e, d, 0)} />
-          <circle cx={p2.x} cy={p2.y} r={isSelected || isDraft ? 5 : 3.5} fill="var(--tv-bg-panel)" stroke={d.color} strokeWidth={2} className="pointer-events-auto cursor-grab" onMouseDown={(e) => startHandleDrag(e, d, 1)} />
+          {renderOnLineText(d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2)}
+          {renderHandle(p1.x, p1.y, 0)}
+          {renderHandle(p2.x, p2.y, 1)}
         </g>
       );
     }
 
     if (d.tool === 'trendline' || d.tool === 'ray' || d.tool === 'extended') {
-      const mode = d.tool === 'trendline' ? 'segment' : d.tool;
-      const ext = extendLine(p1, p2, width, height, mode);
+      const extLeft = d.tool === 'extended' || Boolean(d.extendLeft);
+      const extRight = d.tool === 'ray' || d.tool === 'extended' || Boolean(d.extendRight);
+      const ext = extendLine(p1, p2, width, height, extLeft, extRight);
       return (
         <g key={d.id}>
           <line
@@ -742,10 +911,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             strokeWidth={12}
             className={interactiveClass}
             onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
+            onDoubleClick={(e) => openSettings(e, d)}
+            onClick={(e) => e.stopPropagation()}
           />
           <line
             x1={ext.x1}
@@ -753,34 +920,14 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             x2={ext.x2}
             y2={ext.y2}
             stroke={d.color}
+            strokeOpacity={strokeOpacity}
             strokeWidth={d.lineWidth}
             strokeDasharray={dash}
             className="pointer-events-none"
           />
-          {(isSelected || isDraft) && (
-            <>
-              <circle
-                cx={p1.x}
-                cy={p1.y}
-                r={5}
-                fill="var(--tv-bg-panel)"
-                stroke={d.color}
-                strokeWidth={2}
-                className="pointer-events-auto cursor-grab"
-                onMouseDown={(e) => startHandleDrag(e, d, 0)}
-              />
-              <circle
-                cx={p2.x}
-                cy={p2.y}
-                r={5}
-                fill="var(--tv-bg-panel)"
-                stroke={d.color}
-                strokeWidth={2}
-                className="pointer-events-auto cursor-grab"
-                onMouseDown={(e) => startHandleDrag(e, d, 1)}
-              />
-            </>
-          )}
+          {renderOnLineText(d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2)}
+          {renderHandle(p1.x, p1.y, 0)}
+          {renderHandle(p2.x, p2.y, 1)}
         </g>
       );
     }
@@ -798,41 +945,19 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             width={w}
             height={h}
             fill={d.color}
-            fillOpacity={0.14}
+            fillOpacity={0.14 * strokeOpacity}
             stroke={d.color}
+            strokeOpacity={strokeOpacity}
             strokeWidth={d.lineWidth}
             strokeDasharray={dash}
             className={interactiveClass}
             onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
+            onDoubleClick={(e) => openSettings(e, d)}
+            onClick={(e) => e.stopPropagation()}
           />
-          {(isSelected || isDraft) && (
-            <>
-              <circle
-                cx={p1.x}
-                cy={p1.y}
-                r={5}
-                fill="var(--tv-bg-panel)"
-                stroke={d.color}
-                strokeWidth={2}
-                className="pointer-events-auto cursor-nwse-resize"
-                onMouseDown={(e) => startHandleDrag(e, d, 0)}
-              />
-              <circle
-                cx={p2.x}
-                cy={p2.y}
-                r={5}
-                fill="var(--tv-bg-panel)"
-                stroke={d.color}
-                strokeWidth={2}
-                className="pointer-events-auto cursor-nwse-resize"
-                onMouseDown={(e) => startHandleDrag(e, d, 1)}
-              />
-            </>
-          )}
+          {renderOnLineText(d, x, x + w, y + h / 2)}
+          {renderHandle(p1.x, p1.y, 0, 'cursor-nwse-resize')}
+          {renderHandle(p2.x, p2.y, 1, 'cursor-nwse-resize')}
         </g>
       );
     }
@@ -845,7 +970,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
       return (
         <g key={d.id}>
-          {/* Hitbox */}
           <rect
             x={left}
             y={Math.min(p1.y, p2.y)}
@@ -854,10 +978,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             fill="transparent"
             className={interactiveClass}
             onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
+            onDoubleClick={(e) => openSettings(e, d)}
+            onClick={(e) => e.stopPropagation()}
           />
           {FIB_LEVELS.map((fib, idx) => {
             const levelPrice = d.points[1].price - priceDiff * fib.level;
@@ -883,6 +1005,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
                   x2={left + w}
                   y2={y}
                   stroke={fib.color}
+                  strokeOpacity={strokeOpacity}
                   strokeWidth={1}
                 />
                 <text
@@ -908,30 +1031,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             strokeDasharray="4 4"
             className="pointer-events-none"
           />
-          {(isSelected || isDraft) && (
-            <>
-              <circle
-                cx={p1.x}
-                cy={p1.y}
-                r={5}
-                fill="var(--tv-bg-panel)"
-                stroke="#2962FF"
-                strokeWidth={2}
-                className="pointer-events-auto cursor-grab"
-                onMouseDown={(e) => startHandleDrag(e, d, 0)}
-              />
-              <circle
-                cx={p2.x}
-                cy={p2.y}
-                r={5}
-                fill="var(--tv-bg-panel)"
-                stroke="#2962FF"
-                strokeWidth={2}
-                className="pointer-events-auto cursor-grab"
-                onMouseDown={(e) => startHandleDrag(e, d, 1)}
-              />
-            </>
-          )}
+          {renderHandle(p1.x, p1.y, 0)}
+          {renderHandle(p2.x, p2.y, 1)}
         </g>
       );
     }
@@ -940,7 +1041,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       const priceDelta = d.points[1].price - d.points[0].price;
       const pct = d.points[0].price !== 0 ? (priceDelta / d.points[0].price) * 100 : 0;
       const isUp = priceDelta >= 0;
-      const color = isUp ? '#089981' : '#F23645';
       const fill = isUp ? 'rgba(41, 98, 255, 0.14)' : 'rgba(242, 54, 69, 0.14)';
       const borderColor = isUp ? '#2962FF' : '#F23645';
 
@@ -965,13 +1065,31 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             stroke={borderColor}
             strokeWidth={1}
             className={interactiveClass}
-            onClick={(e) => {
+            onMouseDown={(e) => {
               e.stopPropagation();
               if (activeTool === 'cursor') setSelectedDrawingId(d.id);
             }}
           />
-          <line x1={midX} y1={y} x2={midX} y2={y + h} stroke={borderColor} strokeWidth={1} strokeDasharray="3 3" className="pointer-events-none" />
-          <line x1={x} y1={y + h / 2} x2={x + w} y2={y + h / 2} stroke={borderColor} strokeWidth={1} strokeDasharray="3 3" className="pointer-events-none" />
+          <line
+            x1={midX}
+            y1={y}
+            x2={midX}
+            y2={y + h}
+            stroke={borderColor}
+            strokeWidth={1}
+            strokeDasharray="3 3"
+            className="pointer-events-none"
+          />
+          <line
+            x1={x}
+            y1={y + h / 2}
+            x2={x + w}
+            y2={y + h / 2}
+            stroke={borderColor}
+            strokeWidth={1}
+            strokeDasharray="3 3"
+            className="pointer-events-none"
+          />
           <rect
             x={Math.max(6, Math.min(width - 156, midX - 75))}
             y={Math.max(4, Math.min(height - 44, boxY))}
@@ -1002,9 +1120,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           >
             {`${barCount} bars · ${dur}`}
           </text>
-          {isSelected && (
-            <circle cx={p2.x} cy={p2.y} r={4} fill="#FFFFFF" stroke={color} strokeWidth={2} className="pointer-events-none" />
-          )}
+          {renderHandle(p2.x, p2.y, 1)}
         </g>
       );
     }
@@ -1028,6 +1144,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           tool: activeTool,
           points: [draftPoints[0], hoverPoint],
           color: '#2962FF',
+          opacity: 100,
           lineWidth: 1.5,
           lineStyle: 'solid',
           visible: true,
@@ -1063,7 +1180,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         {draftObject && renderShape(draftObject, true)}
       </svg>
 
-      {/* Inline text editor */}
       {editingTextDrawing && editingTextXY && (
         <input
           autoFocus
@@ -1078,12 +1194,20 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             border: '1px solid var(--tv-accent)',
           }}
           onBlur={(e) => {
-            updateDrawing(editingTextDrawing.id, { text: e.target.value || 'Note' }, true);
+            updateDrawing(
+              editingTextDrawing.id,
+              { text: e.target.value || 'Note', showText: true },
+              true
+            );
             setEditingTextId(null);
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
-              updateDrawing(editingTextDrawing.id, { text: e.currentTarget.value || 'Note' }, true);
+              updateDrawing(
+                editingTextDrawing.id,
+                { text: e.currentTarget.value || 'Note', showText: true },
+                true
+              );
               setEditingTextId(null);
             } else if (e.key === 'Escape') {
               setEditingTextId(null);
@@ -1092,76 +1216,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         />
       )}
 
-      {/* Floating style mini-toolbar when a drawing is selected */}
+      {/* TradingView-style Floating Drawing Style Toolbar */}
       {selectedDrawing && !hideDrawings && (
-        <div
-          className="pointer-events-auto absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-md px-2 py-1"
-          style={{
-            backgroundColor: 'var(--tv-bg-elevated)',
-            border: '1px solid var(--tv-border-strong)',
-            boxShadow: 'var(--tv-shadow)',
-          }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          <div className="flex items-center gap-1">
-            {DRAWING_COLORS.slice(0, 6).map((c) => (
-              <button
-                key={c}
-                className="h-4 w-4 rounded-sm transition-transform hover:scale-110"
-                style={{
-                  backgroundColor: c,
-                  outline: selectedDrawing.color === c ? '2px solid #FFFFFF' : 'none',
-                  outlineOffset: '1px',
-                }}
-                onClick={() => updateDrawing(selectedDrawing.id, { color: c }, true)}
-                title={c}
-              />
-            ))}
-          </div>
-          <div className="mx-0.5 h-4 w-px" style={{ backgroundColor: 'var(--tv-border)' }} />
-          {([1, 2, 3] as const).map((lw) => (
-            <button
-              key={lw}
-              className={`tv-btn h-6 w-6 text-[11px] font-medium ${
-                selectedDrawing.lineWidth === lw ? 'tv-btn-active' : ''
-              }`}
-              onClick={() => updateDrawing(selectedDrawing.id, { lineWidth: lw }, true)}
-              title={`Width ${lw}px`}
-            >
-              {lw}
-            </button>
-          ))}
-          <div className="mx-0.5 h-4 w-px" style={{ backgroundColor: 'var(--tv-border)' }} />
-          <button
-            className="tv-btn h-6 px-1.5 text-[11px]"
-            onClick={() =>
-              updateDrawing(
-                selectedDrawing.id,
-                {
-                  lineStyle:
-                    selectedDrawing.lineStyle === 'solid'
-                      ? 'dashed'
-                      : selectedDrawing.lineStyle === 'dashed'
-                      ? 'dotted'
-                      : 'solid',
-                },
-                true
-              )
-            }
-            title="Toggle line style"
-          >
-            {selectedDrawing.lineStyle === 'solid' ? '—' : selectedDrawing.lineStyle === 'dashed' ? '- -' : '···'}
-          </button>
-          <div className="mx-0.5 h-4 w-px" style={{ backgroundColor: 'var(--tv-border)' }} />
-          <button
-            className="tv-btn h-6 w-6"
-            style={{ color: 'var(--tv-down)' }}
-            onClick={() => deleteDrawing(selectedDrawing.id)}
-            title="Delete drawing ( Del )"
-          >
-            <Trash2 size={14} />
-          </button>
-        </div>
+        <DrawingStyleToolbar drawing={selectedDrawing} />
       )}
     </div>
   );

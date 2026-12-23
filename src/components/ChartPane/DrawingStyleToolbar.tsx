@@ -1,0 +1,527 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlarmClockPlus,
+  Copy,
+  EyeOff,
+  GripVertical,
+  LayoutGrid,
+  Lock,
+  MoreHorizontal,
+  Pencil,
+  Settings,
+  Trash2,
+  Unlock,
+} from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
+import { useTradeStore } from '../../store/useTradeStore';
+import type { DrawingObject } from '../../types/trading';
+import { TvColorPicker } from '../Common/TvColorPicker';
+
+interface DrawingStyleToolbarProps {
+  drawing: DrawingObject;
+}
+
+type PopoverType = 'template' | 'lineColor' | 'textColor' | 'width' | 'style' | 'more' | null;
+
+export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawing }) => {
+  const {
+    drawingToolbarPos,
+    setDrawingToolbarPos,
+    drawingTemplates,
+    saveDrawingTemplate,
+    deleteDrawingTemplate,
+    applyDrawingTemplate,
+    updateDrawing,
+    deleteDrawing,
+    cloneDrawing,
+    setEditingDrawingId,
+    openAlertModal,
+  } = useTradeStore(
+    useShallow((s) => ({
+      drawingToolbarPos: s.drawingToolbarPos,
+      setDrawingToolbarPos: s.setDrawingToolbarPos,
+      drawingTemplates: s.drawingTemplates,
+      saveDrawingTemplate: s.saveDrawingTemplate,
+      deleteDrawingTemplate: s.deleteDrawingTemplate,
+      applyDrawingTemplate: s.applyDrawingTemplate,
+      updateDrawing: s.updateDrawing,
+      deleteDrawing: s.deleteDrawing,
+      cloneDrawing: s.cloneDrawing,
+      setEditingDrawingId: s.setEditingDrawingId,
+      openAlertModal: s.openAlertModal,
+    }))
+  );
+
+  const [openPop, setOpenPop] = useState<PopoverType>(null);
+  const [tplName, setTplName] = useState('');
+  const [dragging, setDragging] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (barRef.current && !barRef.current.contains(e.target as Node)) {
+        setOpenPop(null);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  const togglePop = (p: Exclude<PopoverType, null>) => {
+    setOpenPop((cur) => (cur === p ? null : p));
+  };
+
+  const startDrag = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragging(true);
+    const rect = barRef.current?.getBoundingClientRect();
+    const originX = rect?.left ?? 260;
+    const originY = rect?.top ?? 120;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const w = rect?.width ?? 360;
+    const h = rect?.height ?? 38;
+
+    const onMove = (ev: MouseEvent) => {
+      const nextX = Math.max(8, Math.min(window.innerWidth - w - 8, originX + (ev.clientX - startX)));
+      const nextY = Math.max(8, Math.min(window.innerHeight - h - 8, originY + (ev.clientY - startY)));
+      setDrawingToolbarPos({ x: nextX, y: nextY });
+    };
+    const onUp = () => {
+      setDragging(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const lineOpacity = drawing.opacity ?? 100;
+  const textColor = drawing.textColor ?? '#2962FF';
+  const textOpacity = drawing.textOpacity ?? 100;
+
+  const posStyle: React.CSSProperties = drawingToolbarPos
+    ? { left: `${drawingToolbarPos.x}px`, top: `${drawingToolbarPos.y}px` }
+    : { left: '50%', top: '78px', transform: 'translateX(-50%)' };
+
+  const btnCls = (active = false) =>
+    `tv-btn relative h-[30px] w-[30px] rounded ${active ? 'tv-btn-active' : ''}`;
+
+  return (
+    <div
+      ref={barRef}
+      className="pointer-events-auto fixed z-40 flex items-center gap-0.5 rounded-lg px-1.5 py-1"
+      style={{
+        ...posStyle,
+        backgroundColor: 'var(--tv-bg-elevated)',
+        border: '1px solid var(--tv-border-strong)',
+        boxShadow: 'var(--tv-shadow)',
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      data-testid="drawing-style-toolbar"
+    >
+      {/* Drag grip */}
+      <button
+        type="button"
+        onMouseDown={startDrag}
+        className={`flex h-[28px] w-[16px] items-center justify-center rounded ${
+          dragging ? 'cursor-grabbing' : 'cursor-grab'
+        }`}
+        style={{ color: 'var(--tv-text-muted)' }}
+        title="Drag toolbar"
+      >
+        <GripVertical size={14} />
+      </button>
+
+      {/* Templates */}
+      <div className="relative">
+        <button
+          type="button"
+          className={btnCls(openPop === 'template')}
+          onClick={() => togglePop('template')}
+          title="Templates"
+        >
+          <LayoutGrid size={16} />
+        </button>
+        {openPop === 'template' && (
+          <div
+            className="tv-modal-enter absolute left-0 top-[36px] z-50 w-[210px] rounded-md p-2 text-[12px]"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border-strong)',
+              boxShadow: 'var(--tv-shadow)',
+            }}
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!tplName.trim()) return;
+                saveDrawingTemplate(tplName, drawing);
+                setTplName('');
+              }}
+              className="mb-2 flex gap-1"
+            >
+              <input
+                type="text"
+                placeholder="Template name..."
+                value={tplName}
+                onChange={(e) => setTplName(e.target.value)}
+                className="h-[26px] flex-1 rounded px-2 text-[11.5px] outline-none"
+                style={{
+                  backgroundColor: 'var(--tv-bg-panel)',
+                  color: 'var(--tv-text-bright)',
+                  border: '1px solid var(--tv-border-strong)',
+                }}
+              />
+              <button
+                type="submit"
+                className="rounded px-2 text-[11px] font-medium text-white"
+                style={{ backgroundColor: 'var(--tv-accent)' }}
+              >
+                Save
+              </button>
+            </form>
+            <button
+              type="button"
+              className="flex w-full items-center rounded px-2 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+              onClick={() => {
+                updateDrawing(
+                  drawing.id,
+                  { color: '#2962FF', opacity: 100, lineWidth: 1.5, lineStyle: 'solid', showPriceLabel: true },
+                  true
+                );
+                setOpenPop(null);
+              }}
+            >
+              Apply Default
+            </button>
+            {drawingTemplates.length > 0 && (
+              <>
+                <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+                {drawingTemplates.map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    className="flex items-center justify-between rounded px-2 py-1 hover:bg-[var(--tv-bg-hover)]"
+                  >
+                    <button
+                      type="button"
+                      className="flex flex-1 items-center gap-2 text-left"
+                      onClick={() => {
+                        applyDrawingTemplate(drawing.id, tpl);
+                        setOpenPop(null);
+                      }}
+                    >
+                      <span
+                        className="h-3 w-3 rounded-sm"
+                        style={{ backgroundColor: tpl.color }}
+                      />
+                      <span className="truncate">{tpl.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="p-0.5 hover:text-[#F23645]"
+                      onClick={() => deleteDrawingTemplate(tpl.id)}
+                      title="Delete template"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Line Color */}
+      <div className="relative">
+        <button
+          type="button"
+          className={btnCls(openPop === 'lineColor')}
+          onClick={() => togglePop('lineColor')}
+          title="Line color"
+          data-testid="dst-line-color-btn"
+        >
+          <div className="flex flex-col items-center justify-center">
+            <Pencil size={14} />
+            <span
+              className="mt-[1px] h-[3px] w-[16px] rounded-full"
+              style={{ backgroundColor: drawing.color, opacity: Math.max(0.25, lineOpacity / 100) }}
+            />
+          </div>
+        </button>
+        {openPop === 'lineColor' && (
+          <div className="absolute left-0 top-[36px] z-50">
+            <TvColorPicker
+              color={drawing.color}
+              opacity={lineOpacity}
+              onChangeColor={(hex) => updateDrawing(drawing.id, { color: hex }, true)}
+              onChangeOpacity={(op) => updateDrawing(drawing.id, { opacity: op }, false)}
+              testId="line-color-picker"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Text Color */}
+      <div className="relative">
+        <button
+          type="button"
+          className={btnCls(openPop === 'textColor')}
+          onClick={() => togglePop('textColor')}
+          title="Text color"
+          data-testid="dst-text-color-btn"
+        >
+          <div className="flex flex-col items-center justify-center leading-none">
+            <span className="font-serif text-[14px] font-semibold">T</span>
+            <span
+              className="mt-[1px] h-[3px] w-[16px] rounded-full"
+              style={{ backgroundColor: textColor, opacity: Math.max(0.25, textOpacity / 100) }}
+            />
+          </div>
+        </button>
+        {openPop === 'textColor' && (
+          <div className="absolute left-0 top-[36px] z-50">
+            <TvColorPicker
+              color={textColor}
+              opacity={textOpacity}
+              onChangeColor={(hex) =>
+                updateDrawing(drawing.id, { textColor: hex, showText: true }, true)
+              }
+              onChangeOpacity={(op) =>
+                updateDrawing(drawing.id, { textOpacity: op, showText: true }, false)
+              }
+              testId="text-color-picker"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Line Width */}
+      <div className="relative">
+        <button
+          type="button"
+          className="tv-btn h-[30px] gap-1 rounded px-2 text-[12px] tabular-nums"
+          style={{
+            backgroundColor: openPop === 'width' ? 'var(--tv-bg-hover)' : undefined,
+          }}
+          onClick={() => togglePop('width')}
+          title="Line thickness"
+        >
+          <span
+            className="inline-block w-[12px] rounded-full"
+            style={{
+              height: `${Math.max(1, Math.min(4, Math.round(drawing.lineWidth)))}px`,
+              backgroundColor: 'var(--tv-text-primary)',
+            }}
+          />
+          <span>{Math.round(drawing.lineWidth)}px</span>
+        </button>
+        {openPop === 'width' && (
+          <div
+            className="tv-modal-enter absolute left-0 top-[36px] z-50 w-[108px] rounded-md py-1"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border-strong)',
+              boxShadow: 'var(--tv-shadow)',
+            }}
+          >
+            {[1, 2, 3, 4].map((w) => (
+              <button
+                key={w}
+                type="button"
+                className="flex w-full items-center gap-2.5 px-3 py-1.5 text-[12px] hover:bg-[var(--tv-bg-hover)]"
+                style={{
+                  color:
+                    Math.round(drawing.lineWidth) === w
+                      ? 'var(--tv-accent)'
+                      : 'var(--tv-text-primary)',
+                }}
+                onClick={() => {
+                  updateDrawing(drawing.id, { lineWidth: w }, true);
+                  setOpenPop(null);
+                }}
+              >
+                <span
+                  className="inline-block w-[32px] rounded-full"
+                  style={{ height: `${w}px`, backgroundColor: 'currentColor' }}
+                />
+                <span className="tabular-nums">{w}px</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Line Style */}
+      <div className="relative">
+        <button
+          type="button"
+          className={btnCls(openPop === 'style')}
+          onClick={() => togglePop('style')}
+          title="Line style"
+        >
+          <svg width="18" height="10" viewBox="0 0 18 10">
+            <line
+              x1="1"
+              y1="5"
+              x2="17"
+              y2="5"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeDasharray={
+                drawing.lineStyle === 'dashed'
+                  ? '4 2.5'
+                  : drawing.lineStyle === 'dotted'
+                  ? '1.5 2.5'
+                  : undefined
+              }
+            />
+          </svg>
+        </button>
+        {openPop === 'style' && (
+          <div
+            className="tv-modal-enter absolute left-0 top-[36px] z-50 w-[132px] rounded-md py-1"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border-strong)',
+              boxShadow: 'var(--tv-shadow)',
+            }}
+          >
+            {(
+              [
+                { id: 'solid', label: 'Line', dash: undefined },
+                { id: 'dashed', label: 'Dashed line', dash: '5 3' },
+                { id: 'dotted', label: 'Dotted line', dash: '1.5 3' },
+              ] as const
+            ).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-[12px] hover:bg-[var(--tv-bg-hover)]"
+                style={{
+                  color:
+                    drawing.lineStyle === s.id
+                      ? 'var(--tv-accent)'
+                      : 'var(--tv-text-primary)',
+                }}
+                onClick={() => {
+                  updateDrawing(drawing.id, { lineStyle: s.id }, true);
+                  setOpenPop(null);
+                }}
+              >
+                <svg width="24" height="10" viewBox="0 0 24 10">
+                  <line
+                    x1="1"
+                    y1="5"
+                    x2="23"
+                    y2="5"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeDasharray={s.dash}
+                  />
+                </svg>
+                <span>{s.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Settings (opens 4-tab modal) */}
+      <button
+        type="button"
+        className={btnCls(false)}
+        onClick={() => {
+          setOpenPop(null);
+          setEditingDrawingId(drawing.id);
+        }}
+        title="Settings"
+        data-testid="dst-settings-btn"
+      >
+        <Settings size={16} />
+      </button>
+
+      {/* Add alert on line */}
+      <button
+        type="button"
+        className={btnCls(false)}
+        onClick={() => {
+          setOpenPop(null);
+          openAlertModal(drawing.points[0]?.price ?? null);
+        }}
+        title="Add alert on this line"
+      >
+        <AlarmClockPlus size={16} />
+      </button>
+
+      {/* Lock */}
+      <button
+        type="button"
+        className={btnCls(drawing.locked)}
+        onClick={() => updateDrawing(drawing.id, { locked: !drawing.locked }, true)}
+        title={drawing.locked ? 'Unlock' : 'Lock'}
+      >
+        {drawing.locked ? <Lock size={15} /> : <Unlock size={15} />}
+      </button>
+
+      {/* Delete */}
+      <button
+        type="button"
+        className={btnCls(false)}
+        style={{ color: 'var(--tv-text-primary)' }}
+        onClick={() => deleteDrawing(drawing.id)}
+        title="Remove ( Del )"
+      >
+        <Trash2 size={15} />
+      </button>
+
+      {/* More (...) */}
+      <div className="relative">
+        <button
+          type="button"
+          className={btnCls(openPop === 'more')}
+          onClick={() => togglePop('more')}
+          title="More"
+        >
+          <MoreHorizontal size={16} />
+        </button>
+        {openPop === 'more' && (
+          <div
+            className="tv-modal-enter absolute right-0 top-[36px] z-50 w-[140px] rounded-md py-1 text-[12.5px]"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border-strong)',
+              boxShadow: 'var(--tv-shadow)',
+            }}
+          >
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+              onClick={() => {
+                cloneDrawing(drawing.id);
+                setOpenPop(null);
+              }}
+            >
+              <Copy size={14} />
+              <span>Clone</span>
+            </button>
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+              onClick={() => {
+                updateDrawing(drawing.id, { visible: false }, true);
+                setOpenPop(null);
+              }}
+            >
+              <EyeOff size={14} />
+              <span>Hide</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

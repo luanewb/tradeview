@@ -4,6 +4,7 @@ import { type ChartPaneHandle } from './components/ChartPane/ChartPane';
 import { DrawingToolbar } from './components/DrawingToolbar/DrawingToolbar';
 import { FavoritesToolbar } from './components/DrawingToolbar/FavoritesToolbar';
 import { AlertModal } from './components/Modals/AlertModal';
+import { DrawingSettingsModal } from './components/Modals/DrawingSettingsModal';
 import { IndicatorsModal } from './components/Modals/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/Modals/IndicatorSettingsModal';
 import { SymbolSearchModal } from './components/Modals/SymbolSearchModal';
@@ -98,6 +99,7 @@ export const App: React.FC = () => {
         setActiveTool('cursor');
         setSymbolSearchOpen(false);
         setWatchlistManagerOpen(false);
+        useTradeStore.getState().setSelectedDrawingId(null);
         return;
       }
 
@@ -206,6 +208,7 @@ export const App: React.FC = () => {
       <IndicatorsModal />
       <IndicatorSettingsModal />
       <AlertModal />
+      <DrawingSettingsModal />
       <WatchlistManagerModal />
       <ToastContainer />
     </div>
