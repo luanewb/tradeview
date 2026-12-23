@@ -234,3 +234,56 @@ export const OrderTicketIcon: React.FC<IconProps> = ({ size = 24, className }) =
     <path d="M6 21h16" />
   </svg>
 );
+
+export const InfoLineIcon: React.FC<IconProps> = ({ size = 22, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25">
+    <path d="M6.5 19.5L17.5 6.5" strokeLinecap="round" />
+    <circle cx="5.5" cy="20.5" r="1.9" fill="var(--tv-bg-panel)" />
+    <circle cx="18.5" cy="5.5" r="1.9" fill="var(--tv-bg-panel)" />
+    <rect x="14.5" y="15.5" width="8.5" height="6.5" rx="1.6" fill="var(--tv-bg-panel)" />
+  </svg>
+);
+
+export const TrendAngleIcon: React.FC<IconProps> = ({ size = 22, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25">
+    <path d="M5.5 20.5H23" strokeLinecap="round" />
+    <path d="M6.5 19.5L19.5 6.5" strokeLinecap="round" />
+    <path d="M13 20.5a7.5 7.5 0 00-2.2-5.3" strokeLinecap="round" />
+    <circle cx="5.5" cy="20.5" r="1.9" fill="var(--tv-bg-panel)" />
+    <circle cx="20.5" cy="5.5" r="1.9" fill="var(--tv-bg-panel)" />
+  </svg>
+);
+
+export const HorizontalRayIcon: React.FC<IconProps> = ({ size = 22, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25">
+    <path d="M8.5 14H23.5" strokeLinecap="round" />
+    <circle cx="6.5" cy="14" r="2" fill="var(--tv-bg-panel)" />
+  </svg>
+);
+
+export const CrossLineIcon: React.FC<IconProps> = ({ size = 22, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25">
+    <path d="M14 4v7.8M14 16.2V24M4 14h7.8M16.2 14H24" strokeLinecap="round" />
+    <circle cx="14" cy="14" r="2.1" fill="var(--tv-bg-panel)" />
+  </svg>
+);
+
+export const StarIcon: React.FC<IconProps & { filled?: boolean }> = ({
+  size = 15,
+  className,
+  filled = false,
+}) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill={filled ? 'currentColor' : 'none'}
+    stroke="currentColor"
+    strokeWidth="1.7"
+    strokeLinejoin="round"
+    className={className}
+  >
+    <path d="M12 3.2l2.68 5.43 6 .87-4.34 4.23 1.02 5.97L12 16.88l-5.36 2.82 1.02-5.97-4.34-4.23 6-.87L12 3.2z" />
+  </svg>
+);
+

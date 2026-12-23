@@ -58,13 +58,19 @@ export type DrawingTool =
   | 'cursor'
   | 'trendline'
   | 'ray'
+  | 'infoline'
   | 'extended'
+  | 'trendangle'
   | 'hline'
+  | 'hray'
   | 'vline'
+  | 'crossline'
   | 'rectangle'
   | 'fibonacci'
   | 'measure'
   | 'text';
+
+export type FavoriteDrawingTool = Exclude<DrawingTool, 'cursor'>;
 
 export interface DrawingPoint {
   time: number;
@@ -175,6 +181,20 @@ export interface SymbolInfo {
 
 export type RightPanelTab = 'watchlist' | 'alerts' | 'order' | 'objects' | null;
 export type BottomPanelTab = 'positions' | 'orders' | 'history' | 'alerts';
+
+export type WatchlistItem =
+  | { type: 'symbol'; symbol: string }
+  | { type: 'section'; id: string; title: string; collapsed?: boolean };
+
+export interface WatchlistList {
+  id: string;
+  name: string;
+  items: WatchlistItem[];
+  starred: boolean;
+  lastUsedAt: number;
+}
+
+export type WatchlistSortKey = 'manual' | 'symbol' | 'price' | 'changePercent';
 
 export interface CrosshairSyncPayload {
   sourcePaneId: string;

@@ -6,9 +6,9 @@ import type {
   BottomPanelTab,
   ChartPaneConfig,
   ChartStyle,
-  CrosshairSyncPayload,
   DrawingObject,
   DrawingTool,
+  FavoriteDrawingTool,
   IndicatorConfig,
   IndicatorType,
   Interval,
@@ -22,11 +22,86 @@ import type {
   RightPanelTab,
   ThemeMode,
   TickerData,
+  WatchlistItem,
+  WatchlistList,
+  WatchlistSortKey,
 } from '../types/trading';
 import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
 
 const INITIAL_BALANCE = 100000;
+
+export function getWatchlistSymbols(list: WatchlistList | undefined): string[] {
+  if (!list) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list.items) {
+    if (item.type === 'symbol' && !seen.has(item.symbol)) {
+      seen.add(item.symbol);
+      out.push(item.symbol);
+    }
+  }
+  return out;
+}
+
+function createDefaultWatchlist(symbols: string[] = DEFAULT_WATCHLIST): WatchlistList {
+  return {
+    id: 'wl-default',
+    name: 'Watchlist',
+    items: symbols.map((s) => ({ type: 'symbol', symbol: s })),
+    starred: true,
+    lastUsedAt: Date.now(),
+  };
+}
+
+function parseWatchlistText(rawText: string): WatchlistItem[] {
+  const items: WatchlistItem[] = [];
+  const seen = new Set<string>();
+  const lines = rawText.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('###')) {
+      const title = trimmed.slice(3).trim() || 'Section';
+      items.push({
+        type: 'section',
+        id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        title,
+        collapsed: false,
+      });
+      continue;
+    }
+    const tokens = trimmed.split(/[,;\t]+/);
+    for (const token of tokens) {
+      let cleaned = token.trim().toUpperCase();
+      if (!cleaned) continue;
+      if (cleaned.startsWith('###')) {
+        items.push({
+          type: 'section',
+          id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          title: cleaned.slice(3).trim() || 'Section',
+          collapsed: false,
+        });
+        continue;
+      }
+      // Strip exchange prefix like BINANCE:BTCUSDT
+      if (cleaned.includes(':')) {
+        cleaned = cleaned.split(':').pop() ?? cleaned;
+      }
+      // Strip perp suffix like .P
+      cleaned = cleaned.replace(/\.P$/i, '').replace(/[^A-Z0-9]/g, '');
+      if (!cleaned || cleaned === 'SYMBOL') continue;
+      if (!/(USDT|BUSD|USDC|BTC|ETH|BNB)$/.test(cleaned)) {
+        cleaned = `${cleaned}USDT`;
+      }
+      if (!seen.has(cleaned)) {
+        seen.add(cleaned);
+        items.push({ type: 'symbol', symbol: cleaned });
+      }
+    }
+  }
+  return items;
+}
 
 interface TradeStore {
   // UI & Theme
@@ -34,6 +109,7 @@ interface TradeStore {
   layout: LayoutMode;
   syncCrosshair: boolean;
   rightPanelTab: RightPanelTab;
+  rightSidebarWidth: number;
   bottomPanelOpen: boolean;
   bottomPanelTab: BottomPanelTab;
   bottomPanelHeight: number;
@@ -45,12 +121,12 @@ interface TradeStore {
   indicatorsModalOpen: boolean;
   alertModalOpen: boolean;
   alertModalDefaultPrice: number | null;
+  watchlistManagerOpen: boolean;
   editingIndicator: { paneId: string; indicatorId: string } | null;
 
   // Chart panes
   activePaneId: string;
   panes: ChartPaneConfig[];
-  crosshairSync: CrosshairSyncPayload | null;
 
   // Drawing tools
   activeTool: DrawingTool;
@@ -58,13 +134,20 @@ interface TradeStore {
   stayInDrawingMode: boolean;
   lockDrawings: boolean;
   hideDrawings: boolean;
+  favoriteTools: FavoriteDrawingTool[];
+  showFavoritesToolbar: boolean;
+  favoritesToolbarPos: { x: number; y: number };
   drawings: DrawingObject[];
   selectedDrawingId: string | null;
   undoStack: DrawingObject[][];
   redoStack: DrawingObject[][];
 
-  // Market data
-  watchlist: string[];
+  // Multi-watchlist & market data
+  watchlists: WatchlistList[];
+  activeWatchlistId: string;
+  showWatchlistChg: boolean;
+  watchlistSort: WatchlistSortKey;
+  watchlistSortDir: 'asc' | 'desc';
   tickers: Record<string, TickerData>;
 
   // Alerts
@@ -84,6 +167,7 @@ interface TradeStore {
   setLayout: (layout: LayoutMode) => void;
   setSyncCrosshair: (sync: boolean) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
+  setRightSidebarWidth: (width: number) => void;
   setBottomPanelOpen: (open: boolean) => void;
   setBottomPanelTab: (tab: BottomPanelTab) => void;
   setBottomPanelHeight: (height: number) => void;
@@ -94,6 +178,7 @@ interface TradeStore {
   setIndicatorsModalOpen: (open: boolean) => void;
   openAlertModal: (defaultPrice?: number | null) => void;
   closeAlertModal: () => void;
+  setWatchlistManagerOpen: (open: boolean) => void;
   setEditingIndicator: (payload: { paneId: string; indicatorId: string } | null) => void;
 
   setActivePaneId: (id: string) => void;
@@ -106,13 +191,15 @@ interface TradeStore {
   removeIndicator: (paneId: string, indicatorId: string) => void;
   toggleIndicatorVisibility: (paneId: string, indicatorId: string) => void;
   clearPaneIndicators: (paneId: string) => void;
-  setCrosshairSync: (payload: CrosshairSyncPayload | null) => void;
 
   setActiveTool: (tool: DrawingTool) => void;
   toggleMagnetMode: () => void;
   toggleStayInDrawingMode: () => void;
   toggleLockDrawings: () => void;
   toggleHideDrawings: () => void;
+  toggleFavoriteTool: (tool: FavoriteDrawingTool) => void;
+  toggleShowFavoritesToolbar: () => void;
+  setFavoritesToolbarPos: (pos: { x: number; y: number }) => void;
   addDrawing: (drawing: DrawingObject) => void;
   updateDrawing: (id: string, patch: Partial<DrawingObject>, recordUndo?: boolean) => void;
   deleteDrawing: (id: string) => void;
@@ -121,8 +208,23 @@ interface TradeStore {
   undoDrawing: () => void;
   redoDrawing: () => void;
 
+  // Multi-watchlist actions
+  createWatchlist: (name: string, items?: WatchlistItem[]) => string;
+  selectWatchlist: (id: string) => void;
+  renameWatchlist: (id: string, name: string) => void;
+  duplicateWatchlist: (id: string, newName: string) => string | null;
+  deleteWatchlist: (id: string) => void;
+  toggleStarWatchlist: (id: string) => void;
+  clearWatchlist: (id: string) => void;
+  addSectionToWatchlist: (listId: string, title?: string) => string;
+  renameSection: (listId: string, sectionId: string, title: string) => void;
+  toggleSectionCollapsed: (listId: string, sectionId: string) => void;
+  removeSection: (listId: string, sectionId: string) => void;
   addToWatchlist: (symbol: string) => void;
   removeFromWatchlist: (symbol: string) => void;
+  importSymbolsToWatchlist: (listId: string, rawText: string) => number;
+  setShowWatchlistChg: (show: boolean) => void;
+  setWatchlistSort: (key: WatchlistSortKey, dir?: 'asc' | 'desc') => void;
   upsertTickers: (updates: Partial<TickerData>[]) => void;
 
   addAlert: (alert: Omit<PriceAlert, 'id' | 'active' | 'createdAt'>) => void;
@@ -156,6 +258,7 @@ export const useTradeStore = create<TradeStore>()(
       layout: '1',
       syncCrosshair: true,
       rightPanelTab: 'watchlist',
+      rightSidebarWidth: 315,
       bottomPanelOpen: false,
       bottomPanelTab: 'positions',
       bottomPanelHeight: 220,
@@ -166,23 +269,30 @@ export const useTradeStore = create<TradeStore>()(
       indicatorsModalOpen: false,
       alertModalOpen: false,
       alertModalDefaultPrice: null,
+      watchlistManagerOpen: false,
       editingIndicator: null,
 
       activePaneId: 'pane-1',
       panes: DEFAULT_PANES,
-      crosshairSync: null,
 
       activeTool: 'cursor',
       magnetMode: false,
       stayInDrawingMode: false,
       lockDrawings: false,
       hideDrawings: false,
+      favoriteTools: ['trendline', 'ray', 'hray'],
+      showFavoritesToolbar: true,
+      favoritesToolbarPos: { x: 268, y: 74 },
       drawings: [],
       selectedDrawingId: null,
       undoStack: [],
       redoStack: [],
 
-      watchlist: DEFAULT_WATCHLIST,
+      watchlists: [createDefaultWatchlist()],
+      activeWatchlistId: 'wl-default',
+      showWatchlistChg: true,
+      watchlistSort: 'manual',
+      watchlistSortDir: 'asc',
       tickers: {},
 
       alerts: [],
@@ -207,6 +317,8 @@ export const useTradeStore = create<TradeStore>()(
       setSyncCrosshair: (syncCrosshair) => set({ syncCrosshair }),
       setRightPanelTab: (tab) =>
         set((s) => ({ rightPanelTab: s.rightPanelTab === tab ? null : tab })),
+      setRightSidebarWidth: (width) =>
+        set({ rightSidebarWidth: Math.max(260, Math.min(480, Math.round(width))) }),
       setBottomPanelOpen: (bottomPanelOpen) => set({ bottomPanelOpen }),
       setBottomPanelTab: (bottomPanelTab) => set({ bottomPanelTab, bottomPanelOpen: true }),
       setBottomPanelHeight: (bottomPanelHeight) =>
@@ -219,6 +331,7 @@ export const useTradeStore = create<TradeStore>()(
       openAlertModal: (defaultPrice = null) =>
         set({ alertModalOpen: true, alertModalDefaultPrice: defaultPrice }),
       closeAlertModal: () => set({ alertModalOpen: false, alertModalDefaultPrice: null }),
+      setWatchlistManagerOpen: (watchlistManagerOpen) => set({ watchlistManagerOpen }),
       setEditingIndicator: (editingIndicator) => set({ editingIndicator }),
 
       setActivePaneId: (activePaneId) => set({ activePaneId }),
@@ -228,11 +341,10 @@ export const useTradeStore = create<TradeStore>()(
         })),
       setActiveSymbol: (symbol) => {
         const upper = symbol.toUpperCase();
-        const { activePaneId, watchlist } = get();
+        const { activePaneId } = get();
         set((s) => ({
           panes: s.panes.map((p) => (p.id === activePaneId ? { ...p, symbol: upper } : p)),
           selectedDrawingId: null,
-          watchlist: watchlist.includes(upper) ? watchlist : watchlist,
         }));
       },
       setActiveInterval: (interval) => {
@@ -298,13 +410,32 @@ export const useTradeStore = create<TradeStore>()(
         set((s) => ({
           panes: s.panes.map((p) => (p.id === paneId ? { ...p, indicators: [] } : p)),
         })),
-      setCrosshairSync: (crosshairSync) => set({ crosshairSync }),
 
       setActiveTool: (activeTool) => set({ activeTool }),
       toggleMagnetMode: () => set((s) => ({ magnetMode: !s.magnetMode })),
       toggleStayInDrawingMode: () => set((s) => ({ stayInDrawingMode: !s.stayInDrawingMode })),
       toggleLockDrawings: () => set((s) => ({ lockDrawings: !s.lockDrawings })),
       toggleHideDrawings: () => set((s) => ({ hideDrawings: !s.hideDrawings })),
+      toggleFavoriteTool: (tool) =>
+        set((s) => {
+          const exists = s.favoriteTools.includes(tool);
+          const next = exists
+            ? s.favoriteTools.filter((t) => t !== tool)
+            : [...s.favoriteTools, tool];
+          return {
+            favoriteTools: next,
+            showFavoritesToolbar: !exists ? true : s.showFavoritesToolbar,
+          };
+        }),
+      toggleShowFavoritesToolbar: () =>
+        set((s) => ({ showFavoritesToolbar: !s.showFavoritesToolbar })),
+      setFavoritesToolbarPos: (pos) =>
+        set({
+          favoritesToolbarPos: {
+            x: Math.max(0, Math.round(pos.x)),
+            y: Math.max(0, Math.round(pos.y)),
+          },
+        }),
       addDrawing: (drawing) =>
         set((s) => ({
           undoStack: [...s.undoStack.slice(-30), s.drawings],
@@ -357,23 +488,196 @@ export const useTradeStore = create<TradeStore>()(
           };
         }),
 
+      // Multi-Watchlist actions
+      createWatchlist: (name, items = []) => {
+        const cleanName = name.trim() || 'New List';
+        const id = `wl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const newList: WatchlistList = {
+          id,
+          name: cleanName,
+          items,
+          starred: false,
+          lastUsedAt: Date.now(),
+        };
+        set((s) => ({
+          watchlists: [newList, ...s.watchlists],
+          activeWatchlistId: id,
+        }));
+        return id;
+      },
+      selectWatchlist: (id) =>
+        set((s) => ({
+          activeWatchlistId: s.watchlists.some((w) => w.id === id) ? id : s.activeWatchlistId,
+          watchlists: s.watchlists.map((w) =>
+            w.id === id ? { ...w, lastUsedAt: Date.now() } : w
+          ),
+        })),
+      renameWatchlist: (id, name) => {
+        const clean = name.trim();
+        if (!clean) return;
+        set((s) => ({
+          watchlists: s.watchlists.map((w) => (w.id === id ? { ...w, name: clean } : w)),
+        }));
+      },
+      duplicateWatchlist: (id, newName) => {
+        const src = get().watchlists.find((w) => w.id === id);
+        if (!src) return null;
+        const clonedItems: WatchlistItem[] = src.items.map((item) =>
+          item.type === 'section'
+            ? {
+                ...item,
+                id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              }
+            : { ...item }
+        );
+        return get().createWatchlist(newName.trim() || `${src.name} Copy`, clonedItems);
+      },
+      deleteWatchlist: (id) =>
+        set((s) => {
+          if (s.watchlists.length <= 1) return s;
+          const remaining = s.watchlists.filter((w) => w.id !== id);
+          const nextActive =
+            s.activeWatchlistId === id ? remaining[0].id : s.activeWatchlistId;
+          return { watchlists: remaining, activeWatchlistId: nextActive };
+        }),
+      toggleStarWatchlist: (id) =>
+        set((s) => ({
+          watchlists: s.watchlists.map((w) =>
+            w.id === id ? { ...w, starred: !w.starred } : w
+          ),
+        })),
+      clearWatchlist: (id) =>
+        set((s) => ({
+          watchlists: s.watchlists.map((w) => (w.id === id ? { ...w, items: [] } : w)),
+        })),
+      addSectionToWatchlist: (listId, title = 'NEW SECTION') => {
+        const secId = `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        set((s) => ({
+          watchlists: s.watchlists.map((w) =>
+            w.id === listId
+              ? {
+                  ...w,
+                  items: [
+                    ...w.items,
+                    { type: 'section', id: secId, title, collapsed: false },
+                  ],
+                }
+              : w
+          ),
+        }));
+        return secId;
+      },
+      renameSection: (listId, sectionId, title) => {
+        const clean = title.trim();
+        if (!clean) return;
+        set((s) => ({
+          watchlists: s.watchlists.map((w) =>
+            w.id === listId
+              ? {
+                  ...w,
+                  items: w.items.map((item) =>
+                    item.type === 'section' && item.id === sectionId
+                      ? { ...item, title: clean }
+                      : item
+                  ),
+                }
+              : w
+          ),
+        }));
+      },
+      toggleSectionCollapsed: (listId, sectionId) =>
+        set((s) => ({
+          watchlists: s.watchlists.map((w) =>
+            w.id === listId
+              ? {
+                  ...w,
+                  items: w.items.map((item) =>
+                    item.type === 'section' && item.id === sectionId
+                      ? { ...item, collapsed: !item.collapsed }
+                      : item
+                  ),
+                }
+              : w
+          ),
+        })),
+      removeSection: (listId, sectionId) =>
+        set((s) => ({
+          watchlists: s.watchlists.map((w) =>
+            w.id === listId
+              ? {
+                  ...w,
+                  items: w.items.filter(
+                    (item) => !(item.type === 'section' && item.id === sectionId)
+                  ),
+                }
+              : w
+          ),
+        })),
       addToWatchlist: (symbol) => {
         const upper = symbol.toUpperCase();
-        set((s) =>
-          s.watchlist.includes(upper) ? s : { watchlist: [...s.watchlist, upper] }
-        );
+        set((s) => ({
+          watchlists: s.watchlists.map((w) => {
+            if (w.id !== s.activeWatchlistId) return w;
+            if (w.items.some((i) => i.type === 'symbol' && i.symbol === upper)) return w;
+            return { ...w, items: [...w.items, { type: 'symbol', symbol: upper }] };
+          }),
+        }));
       },
       removeFromWatchlist: (symbol) =>
-        set((s) => ({ watchlist: s.watchlist.filter((x) => x !== symbol) })),
-      upsertTickers: (updates) => {
-        const current = get().tickers;
-        const watchlist = get().watchlist;
-        const paneSymbols = new Set(get().panes.map((p) => p.symbol));
-        const posSymbols = new Set(get().positions.map((p) => p.symbol));
-        const orderSymbols = new Set(get().openOrders.map((o) => o.symbol));
-        const alertSymbols = new Set(get().alerts.filter((a) => a.active).map((a) => a.symbol));
+        set((s) => ({
+          watchlists: s.watchlists.map((w) =>
+            w.id === s.activeWatchlistId
+              ? {
+                  ...w,
+                  items: w.items.filter(
+                    (i) => !(i.type === 'symbol' && i.symbol === symbol)
+                  ),
+                }
+              : w
+          ),
+        })),
+      importSymbolsToWatchlist: (listId, rawText) => {
+        const parsed = parseWatchlistText(rawText);
+        if (parsed.length === 0) return 0;
+        let added = 0;
+        set((s) => ({
+          watchlists: s.watchlists.map((w) => {
+            if (w.id !== listId) return w;
+            const existing = new Set(getWatchlistSymbols(w));
+            const nextItems = [...w.items];
+            for (const item of parsed) {
+              if (item.type === 'section') {
+                nextItems.push(item);
+              } else if (!existing.has(item.symbol)) {
+                existing.add(item.symbol);
+                nextItems.push(item);
+                added += 1;
+              }
+            }
+            return { ...w, items: nextItems };
+          }),
+        }));
+        return added;
+      },
+      setShowWatchlistChg: (showWatchlistChg) => set({ showWatchlistChg }),
+      setWatchlistSort: (key, dir) =>
+        set((s) => {
+          if (key === 'manual') return { watchlistSort: 'manual', watchlistSortDir: 'asc' };
+          const nextDir =
+            dir ?? (s.watchlistSort === key ? (s.watchlistSortDir === 'asc' ? 'desc' : 'asc') : 'desc');
+          return { watchlistSort: key, watchlistSortDir: nextDir };
+        }),
 
-        const next: Record<string, TickerData> = { ...current };
+      upsertTickers: (updates) => {
+        const state = get();
+        const activeList = state.watchlists.find((w) => w.id === state.activeWatchlistId) ?? state.watchlists[0];
+        const wlSymbols = new Set(getWatchlistSymbols(activeList));
+        const paneSymbols = new Set(state.panes.map((p) => p.symbol));
+        const posSymbols = new Set(state.positions.map((p) => p.symbol));
+        const orderSymbols = new Set(state.openOrders.map((o) => o.symbol));
+        const alertSymbols = new Set(state.alerts.filter((a) => a.active).map((a) => a.symbol));
+
+        const next: Record<string, TickerData> = { ...state.tickers };
         const ticksToProcess: [string, number][] = [];
         let changed = false;
 
@@ -381,14 +685,14 @@ export const useTradeStore = create<TradeStore>()(
           if (!u.symbol || u.price === undefined) continue;
           const sym = u.symbol;
           const isRelevant =
-            watchlist.includes(sym) ||
+            wlSymbols.has(sym) ||
             paneSymbols.has(sym) ||
             posSymbols.has(sym) ||
             orderSymbols.has(sym) ||
             alertSymbols.has(sym);
           if (!isRelevant) continue;
 
-          const prev = current[sym];
+          const prev = state.tickers[sym];
           let dir: TickerData['lastDirection'] = 'flat';
           if (prev && u.price > prev.price) dir = 'up';
           else if (prev && u.price < prev.price) dir = 'down';
@@ -554,7 +858,6 @@ export const useTradeStore = create<TradeStore>()(
         lastPriceSeen.set(symbol, price);
 
         const state = get();
-        // Check alerts
         const activeAlerts = state.alerts.filter((a) => a.active && a.symbol === symbol);
         if (activeAlerts.length > 0 && prev !== undefined) {
           for (const alert of activeAlerts) {
@@ -576,7 +879,6 @@ export const useTradeStore = create<TradeStore>()(
           }
         }
 
-        // Check limit orders
         const orders = state.openOrders.filter((o) => o.symbol === symbol);
         if (orders.length > 0 && prev !== undefined) {
           for (const o of orders) {
@@ -609,7 +911,6 @@ export const useTradeStore = create<TradeStore>()(
           }
         }
 
-        // Check TP/SL on positions
         const positions = state.positions.filter((p) => p.symbol === symbol);
         for (const p of positions) {
           if (p.side === 'buy') {
@@ -630,11 +931,26 @@ export const useTradeStore = create<TradeStore>()(
     }),
     {
       name: 'tradeview-storage-v1',
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState ?? {}) as Record<string, unknown>;
+        const merged = { ...currentState, ...persisted } as TradeStore;
+        // Migrate legacy v1.0.0 watchlist: string[] -> watchlists: WatchlistList[]
+        if (!Array.isArray(persisted.watchlists) || persisted.watchlists.length === 0) {
+          const legacy = Array.isArray(persisted.watchlist)
+            ? (persisted.watchlist as string[])
+            : DEFAULT_WATCHLIST;
+          const wl = createDefaultWatchlist(legacy.length > 0 ? legacy : DEFAULT_WATCHLIST);
+          merged.watchlists = [wl];
+          merged.activeWatchlistId = wl.id;
+        }
+        return merged;
+      },
       partialize: (state) => ({
         theme: state.theme,
         layout: state.layout,
         syncCrosshair: state.syncCrosshair,
         rightPanelTab: state.rightPanelTab,
+        rightSidebarWidth: state.rightSidebarWidth,
         bottomPanelOpen: state.bottomPanelOpen,
         bottomPanelTab: state.bottomPanelTab,
         bottomPanelHeight: state.bottomPanelHeight,
@@ -645,8 +961,15 @@ export const useTradeStore = create<TradeStore>()(
         stayInDrawingMode: state.stayInDrawingMode,
         lockDrawings: state.lockDrawings,
         hideDrawings: state.hideDrawings,
+        favoriteTools: state.favoriteTools,
+        showFavoritesToolbar: state.showFavoritesToolbar,
+        favoritesToolbarPos: state.favoritesToolbarPos,
         drawings: state.drawings,
-        watchlist: state.watchlist,
+        watchlists: state.watchlists,
+        activeWatchlistId: state.activeWatchlistId,
+        showWatchlistChg: state.showWatchlistChg,
+        watchlistSort: state.watchlistSort,
+        watchlistSortDir: state.watchlistSortDir,
         alerts: state.alerts,
         balance: state.balance,
         realizedPnl: state.realizedPnl,

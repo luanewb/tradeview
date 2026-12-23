@@ -1,4 +1,5 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useTradeStore } from '../../store/useTradeStore';
 import {
   AlertClockIcon,
@@ -8,8 +9,13 @@ import {
 } from '../icons/TvIcons';
 
 export const RightIconRail: React.FC = () => {
-  const { rightPanelTab, setRightPanelTab, alerts } = useTradeStore();
-  const activeAlertCount = alerts.filter((a) => a.active).length;
+  const { rightPanelTab, setRightPanelTab, activeAlertCount } = useTradeStore(
+    useShallow((s) => ({
+      rightPanelTab: s.rightPanelTab,
+      setRightPanelTab: s.setRightPanelTab,
+      activeAlertCount: s.alerts.filter((a) => a.active).length,
+    }))
+  );
 
   const btnCls = (active: boolean) =>
     `tv-btn relative h-[38px] w-[36px] ${active ? 'tv-btn-active' : ''}`;

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Camera,
   Check,
@@ -88,13 +89,35 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
     openAlertModal,
     undoDrawing,
     redoDrawing,
-    undoStack,
-    redoStack,
+    undoCount,
+    redoCount,
     showBuySellButtons,
     setShowBuySellButtons,
     resetPaperAccount,
-    tickers,
-  } = useTradeStore();
+  } = useTradeStore(
+    useShallow((s) => ({
+      theme: s.theme,
+      toggleTheme: s.toggleTheme,
+      layout: s.layout,
+      setLayout: s.setLayout,
+      syncCrosshair: s.syncCrosshair,
+      setSyncCrosshair: s.setSyncCrosshair,
+      activePaneId: s.activePaneId,
+      panes: s.panes,
+      setActiveInterval: s.setActiveInterval,
+      setActiveChartStyle: s.setActiveChartStyle,
+      setSymbolSearchOpen: s.setSymbolSearchOpen,
+      setIndicatorsModalOpen: s.setIndicatorsModalOpen,
+      openAlertModal: s.openAlertModal,
+      undoDrawing: s.undoDrawing,
+      redoDrawing: s.redoDrawing,
+      undoCount: s.undoStack.length,
+      redoCount: s.redoStack.length,
+      showBuySellButtons: s.showBuySellButtons,
+      setShowBuySellButtons: s.setShowBuySellButtons,
+      resetPaperAccount: s.resetPaperAccount,
+    }))
+  );
 
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
   const [openMenu, setOpenMenu] = useState<'app' | 'tf' | 'style' | 'layout' | null>(null);
@@ -356,7 +379,9 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
         {/* Alert */}
         <button
           className="tv-btn h-[30px] gap-1.5 px-2 text-[13px] font-medium"
-          onClick={() => openAlertModal(tickers[activePane.symbol]?.price ?? null)}
+          onClick={() =>
+            openAlertModal(useTradeStore.getState().tickers[activePane.symbol]?.price ?? null)
+          }
           title="Create Alert ( Alt+A )"
           data-testid="topbar-alert-btn"
         >
@@ -369,7 +394,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
         {/* Undo / Redo */}
         <button
           className="tv-btn h-[28px] w-[28px] disabled:opacity-35"
-          disabled={undoStack.length === 0}
+          disabled={undoCount === 0}
           onClick={undoDrawing}
           title="Undo drawing ( Ctrl+Z )"
         >
@@ -377,7 +402,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
         </button>
         <button
           className="tv-btn h-[28px] w-[28px] disabled:opacity-35"
-          disabled={redoStack.length === 0}
+          disabled={redoCount === 0}
           onClick={redoDrawing}
           title="Redo drawing ( Ctrl+Y )"
         >

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
 import { Trash2 } from 'lucide-react';
 import { DRAWING_COLORS, FIB_LEVELS, INTERVAL_SECONDS } from '../../constants/defaults';
@@ -162,7 +163,20 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     addDrawing,
     updateDrawing,
     deleteDrawing,
-  } = useTradeStore();
+  } = useTradeStore(
+    useShallow((s) => ({
+      activeTool: s.activeTool,
+      magnetMode: s.magnetMode,
+      lockDrawings: s.lockDrawings,
+      hideDrawings: s.hideDrawings,
+      drawings: s.drawings,
+      selectedDrawingId: s.selectedDrawingId,
+      setSelectedDrawingId: s.setSelectedDrawingId,
+      addDrawing: s.addDrawing,
+      updateDrawing: s.updateDrawing,
+      deleteDrawing: s.deleteDrawing,
+    }))
+  );
 
   const svgRef = useRef<SVGSVGElement>(null);
   const [draftPoints, setDraftPoints] = useState<DrawingPoint[]>([]);
@@ -220,7 +234,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, magnetMode);
     if (!pt) return;
 
-    if (activeTool === 'hline' || activeTool === 'vline') {
+    if (activeTool === 'hline' || activeTool === 'hray' || activeTool === 'vline' || activeTool === 'crossline') {
       addDrawing({
         id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         symbol,
@@ -408,6 +422,122 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       );
     }
 
+    if (d.tool === 'hray') {
+      const p = coords[0];
+      return (
+        <g key={d.id}>
+          <line
+            x1={p.x}
+            y1={p.y}
+            x2={width}
+            y2={p.y}
+            stroke="transparent"
+            strokeWidth={10}
+            className={interactiveClass}
+            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
+            }}
+          />
+          <line
+            x1={p.x}
+            y1={p.y}
+            x2={width}
+            y2={p.y}
+            stroke={d.color}
+            strokeWidth={d.lineWidth}
+            strokeDasharray={dash}
+            className="pointer-events-none"
+          />
+          <rect x={width - 76} y={p.y - 9} width={74} height={18} rx={3} fill={d.color} className="pointer-events-none" />
+          <text
+            x={width - 39}
+            y={p.y + 4}
+            textAnchor="middle"
+            fontSize={10}
+            fontWeight={600}
+            fill="#FFFFFF"
+            className="pointer-events-none tabular-nums"
+          >
+            {formatPrice(d.points[0].price)}
+          </text>
+          <circle
+            cx={p.x}
+            cy={p.y}
+            r={isSelected ? 5 : 3.5}
+            fill="var(--tv-bg-panel)"
+            stroke={d.color}
+            strokeWidth={2}
+            className="pointer-events-auto cursor-move"
+            onMouseDown={(e) => startHandleDrag(e, d, 0)}
+          />
+        </g>
+      );
+    }
+
+    if (d.tool === 'crossline') {
+      const p = coords[0];
+      return (
+        <g key={d.id}>
+          <line
+            x1={0}
+            y1={p.y}
+            x2={width}
+            y2={p.y}
+            stroke="transparent"
+            strokeWidth={10}
+            className={interactiveClass}
+            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
+            }}
+          />
+          <line
+            x1={p.x}
+            y1={0}
+            x2={p.x}
+            y2={height}
+            stroke="transparent"
+            strokeWidth={10}
+            className={interactiveClass}
+            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
+            }}
+          />
+          <line x1={0} y1={p.y} x2={width} y2={p.y} stroke={d.color} strokeWidth={d.lineWidth} strokeDasharray={dash} className="pointer-events-none" />
+          <line x1={p.x} y1={0} x2={p.x} y2={height} stroke={d.color} strokeWidth={d.lineWidth} strokeDasharray={dash} className="pointer-events-none" />
+          <rect x={width - 76} y={p.y - 9} width={74} height={18} rx={3} fill={d.color} className="pointer-events-none" />
+          <text
+            x={width - 39}
+            y={p.y + 4}
+            textAnchor="middle"
+            fontSize={10}
+            fontWeight={600}
+            fill="#FFFFFF"
+            className="pointer-events-none tabular-nums"
+          >
+            {formatPrice(d.points[0].price)}
+          </text>
+          {isSelected && (
+            <circle
+              cx={p.x}
+              cy={p.y}
+              r={5}
+              fill="var(--tv-bg-panel)"
+              stroke={d.color}
+              strokeWidth={2}
+              className="pointer-events-auto cursor-move"
+              onMouseDown={(e) => startHandleDrag(e, d, 0)}
+            />
+          )}
+        </g>
+      );
+    }
+
     if (d.tool === 'vline') {
       const p = coords[0];
       return (
@@ -494,6 +624,109 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
     if (coords.length < 2) return null;
     const [p1, p2] = coords;
+
+    if (d.tool === 'infoline') {
+      const priceDelta = d.points[1].price - d.points[0].price;
+      const pct = d.points[0].price !== 0 ? (priceDelta / d.points[0].price) * 100 : 0;
+      const isUp = priceDelta >= 0;
+      const barCount = Math.round(Math.abs(d.points[1].time - d.points[0].time) / stepSec);
+      const dur = formatDuration(d.points[1].time - d.points[0].time);
+      const angleDeg = Math.round((Math.atan2(-(p2.y - p1.y), p2.x - p1.x) * 180) / Math.PI);
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      const boxW = 152;
+      const boxH = 50;
+      const boxX = Math.max(6, Math.min(width - boxW - 6, midX + 12));
+      const boxY = Math.max(6, Math.min(height - boxH - 6, midY - boxH / 2));
+
+      return (
+        <g key={d.id}>
+          <line
+            x1={p1.x}
+            y1={p1.y}
+            x2={p2.x}
+            y2={p2.y}
+            stroke="transparent"
+            strokeWidth={12}
+            className={interactiveClass}
+            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
+            }}
+          />
+          <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={d.color} strokeWidth={d.lineWidth} strokeDasharray={dash} className="pointer-events-none" />
+          <rect
+            x={boxX}
+            y={boxY}
+            width={boxW}
+            height={boxH}
+            rx={4}
+            fill="var(--tv-bg-elevated)"
+            stroke={d.color}
+            strokeWidth={1}
+            className="pointer-events-none"
+          />
+          <text x={boxX + 8} y={boxY + 15} fontSize={10.5} fontWeight={600} fill={isUp ? '#089981' : '#F23645'} className="pointer-events-none tabular-nums">
+            {`${isUp ? '+' : ''}${formatPrice(priceDelta)} (${isUp ? '+' : ''}${pct.toFixed(2)}%)`}
+          </text>
+          <text x={boxX + 8} y={boxY + 30} fontSize={10} fill="var(--tv-text-secondary)" className="pointer-events-none tabular-nums">
+            {`${barCount} bars · ${dur}`}
+          </text>
+          <text x={boxX + 8} y={boxY + 43} fontSize={10} fill="var(--tv-text-secondary)" className="pointer-events-none tabular-nums">
+            {`Angle: ${angleDeg}°`}
+          </text>
+          <circle cx={p1.x} cy={p1.y} r={isSelected || isDraft ? 5 : 3.5} fill="var(--tv-bg-panel)" stroke={d.color} strokeWidth={2} className="pointer-events-auto cursor-grab" onMouseDown={(e) => startHandleDrag(e, d, 0)} />
+          <circle cx={p2.x} cy={p2.y} r={isSelected || isDraft ? 5 : 3.5} fill="var(--tv-bg-panel)" stroke={d.color} strokeWidth={2} className="pointer-events-auto cursor-grab" onMouseDown={(e) => startHandleDrag(e, d, 1)} />
+        </g>
+      );
+    }
+
+    if (d.tool === 'trendangle') {
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const rad = Math.atan2(-dy, dx);
+      const deg = Math.round((rad * 180) / Math.PI);
+      const r = 34;
+      const endX = p1.x + r * Math.cos(rad);
+      const endY = p1.y - r * Math.sin(rad);
+      const sweep = dy <= 0 ? 0 : 1;
+      const arcPath = `M ${p1.x + r} ${p1.y} A ${r} ${r} 0 0 ${sweep} ${endX} ${endY}`;
+
+      return (
+        <g key={d.id}>
+          <line
+            x1={p1.x}
+            y1={p1.y}
+            x2={p2.x}
+            y2={p2.y}
+            stroke="transparent"
+            strokeWidth={12}
+            className={interactiveClass}
+            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
+            }}
+          />
+          <line x1={p1.x} y1={p1.y} x2={p1.x + 74} y2={p1.y} stroke={d.color} strokeOpacity={0.55} strokeWidth={1} strokeDasharray="3 3" className="pointer-events-none" />
+          <path d={arcPath} fill="none" stroke={d.color} strokeWidth={1.2} className="pointer-events-none" />
+          <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={d.color} strokeWidth={d.lineWidth} strokeDasharray={dash} className="pointer-events-none" />
+          <text
+            x={p1.x + r + 10}
+            y={p1.y + (dy <= 0 ? -8 : 16)}
+            fontSize={11}
+            fontWeight={600}
+            fill={d.color}
+            className="pointer-events-none tabular-nums"
+          >
+            {`${deg}°`}
+          </text>
+          <circle cx={p1.x} cy={p1.y} r={isSelected || isDraft ? 5 : 3.5} fill="var(--tv-bg-panel)" stroke={d.color} strokeWidth={2} className="pointer-events-auto cursor-grab" onMouseDown={(e) => startHandleDrag(e, d, 0)} />
+          <circle cx={p2.x} cy={p2.y} r={isSelected || isDraft ? 5 : 3.5} fill="var(--tv-bg-panel)" stroke={d.color} strokeWidth={2} className="pointer-events-auto cursor-grab" onMouseDown={(e) => startHandleDrag(e, d, 1)} />
+        </g>
+      );
+    }
 
     if (d.tool === 'trendline' || d.tool === 'ray' || d.tool === 'extended') {
       const mode = d.tool === 'trendline' ? 'segment' : d.tool;
@@ -781,7 +1014,14 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
   const selectedDrawing = symbolDrawings.find((d) => d.id === selectedDrawingId);
   const draftObject: DrawingObject | null =
-    draftPoints.length === 1 && hoverPoint && activeTool !== 'cursor' && activeTool !== 'hline' && activeTool !== 'vline' && activeTool !== 'text'
+    draftPoints.length === 1 &&
+    hoverPoint &&
+    activeTool !== 'cursor' &&
+    activeTool !== 'hline' &&
+    activeTool !== 'hray' &&
+    activeTool !== 'vline' &&
+    activeTool !== 'crossline' &&
+    activeTool !== 'text'
       ? {
           id: 'draft',
           symbol,

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   AreaSeries,
   BarSeries,
@@ -26,6 +27,7 @@ import {
 import { fetchKlines, klineWS } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { Candle, ChartPaneConfig, IndicatorConfig } from '../../types/trading';
+import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
 import {
   calculateBollingerBands,
   calculateEMA,
@@ -69,16 +71,33 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       setEditingIndicator,
       showBuySellButtons,
       placeOrder,
-      tickers,
-      alerts,
-      positions,
-      openOrders,
-      syncCrosshair,
-      crosshairSync,
-      setCrosshairSync,
       setDemoMode,
       isDemoMode,
-    } = useTradeStore();
+    } = useTradeStore(
+      useShallow((s) => ({
+        theme: s.theme,
+        setActivePaneId: s.setActivePaneId,
+        updatePane: s.updatePane,
+        toggleIndicatorVisibility: s.toggleIndicatorVisibility,
+        removeIndicator: s.removeIndicator,
+        setEditingIndicator: s.setEditingIndicator,
+        showBuySellButtons: s.showBuySellButtons,
+        placeOrder: s.placeOrder,
+        setDemoMode: s.setDemoMode,
+        isDemoMode: s.isDemoMode,
+      }))
+    );
+
+    const liveTickerPrice = useTradeStore((s) => s.tickers[pane.symbol]?.price);
+    const symbolAlerts = useTradeStore(
+      useShallow((s) => s.alerts.filter((a) => a.active && a.symbol === pane.symbol))
+    );
+    const symbolPositions = useTradeStore(
+      useShallow((s) => s.positions.filter((p) => p.symbol === pane.symbol))
+    );
+    const symbolOrders = useTradeStore(
+      useShallow((s) => s.openOrders.filter((o) => o.symbol === pane.symbol))
+    );
 
     const containerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
@@ -86,13 +105,24 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const indicatorSeriesRef = useRef<Map<string, ISeriesApi<SeriesType>[]>>(new Map());
     const priceLinesRef = useRef<IPriceLine[]>([]);
     const candlesRef = useRef<Candle[]>([]);
+    const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
+    const lastCandleRef = useRef<Candle | null>(null);
+    const hoverRafRef = useRef<number | null>(null);
+    const pendingHoverCandleRef = useRef<Candle | null>(null);
     const isLoadingMoreRef = useRef(false);
     const hasMoreHistoryRef = useRef(true);
     const isSyncingCrosshairRef = useRef(false);
     const lastBarTimeRef = useRef<number>(0);
 
+    // Direct DOM refs for zero-lag OHLCV updates (no React re-renders on crosshair move)
+    const oRef = useRef<HTMLSpanElement>(null);
+    const hRef = useRef<HTMLSpanElement>(null);
+    const lRef = useRef<HTMLSpanElement>(null);
+    const cRef = useRef<HTMLSpanElement>(null);
+    const chgRef = useRef<HTMLSpanElement>(null);
+    const volRef = useRef<HTMLSpanElement>(null);
+
     const [loading, setLoading] = useState(true);
-    const [hoverCandle, setHoverCandle] = useState<Candle | null>(null);
     const [lastCandle, setLastCandle] = useState<Candle | null>(null);
     const [prevClose, setPrevClose] = useState<number | null>(null);
     const [countdown, setCountdown] = useState<string>('');
@@ -104,6 +134,50 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const [overlayTick, setOverlayTick] = useState(0);
     const [quickQty, setQuickQty] = useState<string>('0.01');
     const [activeRange, setActiveRange] = useState<string | null>(null);
+
+    const paintOhlcDom = useCallback((c: Candle | null) => {
+      if (!c) return;
+      const isUp = c.close >= c.open;
+      const color = isUp ? 'var(--tv-up)' : 'var(--tv-down)';
+      const delta = c.close - c.open;
+      const pct = c.open > 0 ? (delta / c.open) * 100 : 0;
+      if (oRef.current) {
+        oRef.current.textContent = formatPrice(c.open);
+        oRef.current.style.color = color;
+      }
+      if (hRef.current) {
+        hRef.current.textContent = formatPrice(c.high);
+        hRef.current.style.color = color;
+      }
+      if (lRef.current) {
+        lRef.current.textContent = formatPrice(c.low);
+        lRef.current.style.color = color;
+      }
+      if (cRef.current) {
+        cRef.current.textContent = formatPrice(c.close);
+        cRef.current.style.color = color;
+      }
+      if (chgRef.current) {
+        chgRef.current.textContent = `${isUp ? '+' : ''}${formatPrice(delta)} (${isUp ? '+' : ''}${pct.toFixed(2)}%)`;
+        chgRef.current.style.color = color;
+      }
+      if (volRef.current) {
+        volRef.current.textContent = formatVolume(c.volume);
+        volRef.current.style.color = color;
+      }
+    }, []);
+
+    const scheduleOhlcPaint = useCallback(
+      (c: Candle | null) => {
+        pendingHoverCandleRef.current = c;
+        if (hoverRafRef.current !== null) return;
+        hoverRafRef.current = window.requestAnimationFrame(() => {
+          hoverRafRef.current = null;
+          paintOhlcDom(pendingHoverCandleRef.current);
+        });
+      },
+      [paintOhlcDom]
+    );
 
     const oscillatorKey = useMemo(
       () =>
@@ -616,6 +690,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 return;
               }
               candlesRef.current = merged;
+              candleByTimeRef.current = new Map(merged.map((c) => [c.time, c]));
               const prevRange = chart.timeScale().getVisibleLogicalRange();
               mainSeriesRef.current?.setData(mapCandlesForStyle(merged, curPane.style) as never);
               syncIndicatorsToChart(chart, merged, curPane.indicators);
@@ -636,21 +711,52 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         if (isSyncingCrosshairRef.current) return;
         const t = param.time as number | undefined;
         if (!t || !param.point) {
-          setHoverCandle(null);
-          if (useTradeStore.getState().syncCrosshair) {
-            setCrosshairSync({ sourcePaneId: pane.id, time: null, price: null });
+          scheduleOhlcPaint(lastCandleRef.current);
+          const st = useTradeStore.getState();
+          if (st.layout !== '1' && st.syncCrosshair) {
+            emitCrosshair({ sourcePaneId: pane.id, time: null, price: null });
           }
           return;
         }
-        const match = candlesRef.current.find((c) => c.time === t);
-        if (match) setHoverCandle(match);
-        if (useTradeStore.getState().syncCrosshair) {
+        const match = candleByTimeRef.current.get(t);
+        if (match) scheduleOhlcPaint(match);
+        const st = useTradeStore.getState();
+        if (st.layout !== '1' && st.syncCrosshair) {
           const p = mainSeriesRef.current?.coordinateToPrice(param.point.y) ?? null;
-          setCrosshairSync({ sourcePaneId: pane.id, time: t, price: p });
+          emitCrosshair({ sourcePaneId: pane.id, time: t, price: p });
+        }
+      });
+
+      const unsubCrosshair = subscribeCrosshair((payload) => {
+        if (payload.sourcePaneId === pane.id) return;
+        const st = useTradeStore.getState();
+        if (st.layout === '1' || !st.syncCrosshair) return;
+        const series = mainSeriesRef.current;
+        if (!series) return;
+        isSyncingCrosshairRef.current = true;
+        try {
+          if (payload.time === null) {
+            chart.clearCrosshairPosition();
+            scheduleOhlcPaint(lastCandleRef.current);
+          } else {
+            const match = candleByTimeRef.current.get(payload.time);
+            const price = match?.close ?? payload.price ?? 0;
+            chart.setCrosshairPosition(price, payload.time as Time, series);
+            if (match) scheduleOhlcPaint(match);
+          }
+        } catch {
+          // ignore if out of range
+        } finally {
+          isSyncingCrosshairRef.current = false;
         }
       });
 
       return () => {
+        if (hoverRafRef.current !== null) {
+          window.cancelAnimationFrame(hoverRafRef.current);
+          hoverRafRef.current = null;
+        }
+        unsubCrosshair();
         ro.disconnect();
         chart.remove();
         chartRef.current = null;
@@ -678,28 +784,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       chart.priceScale('right').applyOptions({ mode, autoScale: pane.autoScale });
     }, [pane.logScale, pane.percentScale, pane.autoScale]);
 
-    // Sync crosshair from sibling panes
-    useEffect(() => {
-      if (!syncCrosshair || !crosshairSync || crosshairSync.sourcePaneId === pane.id) return;
-      const chart = chartRef.current;
-      const series = mainSeriesRef.current;
-      if (!chart || !series) return;
-      isSyncingCrosshairRef.current = true;
-      try {
-        if (crosshairSync.time === null) {
-          chart.clearCrosshairPosition();
-        } else {
-          const candle = candlesRef.current.find((c) => c.time === crosshairSync.time);
-          const price = candle?.close ?? crosshairSync.price ?? 0;
-          chart.setCrosshairPosition(price, crosshairSync.time as Time, series);
-        }
-      } catch {
-        // ignore if out of range
-      } finally {
-        isSyncingCrosshairRef.current = false;
-      }
-    }, [crosshairSync, syncCrosshair, pane.id]);
-
     // Fetch candles + subscribe WebSocket when symbol/interval changes
     useEffect(() => {
       const chart = chartRef.current;
@@ -711,7 +795,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       setActiveRange(null);
 
       // Update default quick qty proportional to coin price
-      const knownPrice = tickers[pane.symbol]?.price;
+      const knownPrice = useTradeStore.getState().tickers[pane.symbol]?.price;
       if (knownPrice && knownPrice > 0) {
         if (knownPrice >= 10000) setQuickQty('0.01');
         else if (knownPrice >= 1000) setQuickQty('0.1');
@@ -724,6 +808,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         if (cancelled || !chartRef.current) return;
         setDemoMode(isDemo);
         candlesRef.current = candles;
+        candleByTimeRef.current = new Map(candles.map((c) => [c.time, c]));
         const sample = candles[candles.length - 1]?.close ?? 100;
 
         if (mainSeriesRef.current) {
@@ -741,8 +826,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
         const last = candles[candles.length - 1] ?? null;
         const prev = candles[candles.length - 2] ?? null;
+        lastCandleRef.current = last;
         setLastCandle(last);
         setPrevClose(prev?.close ?? null);
+        paintOhlcDom(last);
         if (last) lastBarTimeRef.current = last.time;
 
         syncIndicatorsToChart(chart, candles, useTradeStore.getState().panes.find((p) => p.id === pane.id)?.indicators ?? pane.indicators);
@@ -769,8 +856,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           arr.push(liveCandle);
           setPrevClose(last.close);
         }
+        candleByTimeRef.current.set(liveCandle.time, liveCandle);
+        lastCandleRef.current = liveCandle;
         lastBarTimeRef.current = liveCandle.time;
         setLastCandle(liveCandle);
+        paintOhlcDom(liveCandle);
 
         const curPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
         const curStyle = curPane?.style ?? pane.style;
@@ -871,11 +961,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       }
       priceLinesRef.current = [];
 
-      const livePrice = tickers[pane.symbol]?.price ?? lastCandle?.close;
+      const livePrice = liveTickerPrice ?? lastCandle?.close;
 
       // Alerts
-      for (const a of alerts) {
-        if (!a.active || a.symbol !== pane.symbol) continue;
+      for (const a of symbolAlerts) {
         priceLinesRef.current.push(
           series.createPriceLine({
             price: a.price,
@@ -889,8 +978,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       }
 
       // Open Positions
-      for (const p of positions) {
-        if (p.symbol !== pane.symbol) continue;
+      for (const p of symbolPositions) {
         const pnl =
           livePrice !== undefined
             ? p.side === 'buy'
@@ -934,8 +1022,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       }
 
       // Pending limit orders
-      for (const o of openOrders) {
-        if (o.symbol !== pane.symbol) continue;
+      for (const o of symbolOrders) {
         priceLinesRef.current.push(
           series.createPriceLine({
             price: o.price,
@@ -947,7 +1034,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           })
         );
       }
-    }, [alerts, positions, openOrders, pane.symbol, lastCandle?.close, tickers]);
+    }, [symbolAlerts, symbolPositions, symbolOrders, pane.symbol, lastCandle?.close, liveTickerPrice]);
 
     const applyRangeShortcut = (label: string, seconds: number | 'all') => {
       setActiveRange(label);
@@ -971,11 +1058,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       }
     };
 
-    const shown = hoverCandle ?? lastCandle;
+    const shown = lastCandle;
     const changeVal = shown ? shown.close - shown.open : 0;
     const changePct = shown && shown.open > 0 ? (changeVal / shown.open) * 100 : 0;
     const isUp = changeVal >= 0;
-    const livePrice = lastCandle?.close ?? tickers[pane.symbol]?.price ?? 0;
+    const livePrice = lastCandle?.close ?? liveTickerPrice ?? 0;
 
     return (
       <div
@@ -995,7 +1082,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         data-testid={`chart-pane-${pane.id}`}
       >
         {/* Main Chart Container */}
-        <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          className="relative min-h-0 flex-1 overflow-hidden"
+          onMouseLeave={() => scheduleOhlcPaint(lastCandleRef.current)}
+        >
           <div ref={containerRef} className="h-full w-full" />
 
           {/* Interactive SVG Drawing Overlay */}
@@ -1016,8 +1106,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded px-1 py-0.5 text-[12px]"
               style={{
                 backgroundColor:
-                  theme === 'dark' ? 'rgba(19, 23, 34, 0.72)' : 'rgba(255, 255, 255, 0.78)',
-                backdropFilter: 'blur(2px)',
+                  theme === 'dark' ? 'rgba(19, 23, 34, 0.82)' : 'rgba(255, 255, 255, 0.86)',
               }}
             >
               <div className="flex items-center gap-1.5">
@@ -1049,29 +1138,29 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 <div className="flex flex-wrap items-center gap-x-2 text-[11.5px] tabular-nums">
                   <span className="inline-flex items-center gap-0.5">
                     <span style={{ color: 'var(--tv-text-secondary)' }}>O</span>
-                    <span style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
+                    <span ref={oRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
                       {formatPrice(shown.open)}
                     </span>
                   </span>
                   <span className="inline-flex items-center gap-0.5">
                     <span style={{ color: 'var(--tv-text-secondary)' }}>H</span>
-                    <span style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
+                    <span ref={hRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
                       {formatPrice(shown.high)}
                     </span>
                   </span>
                   <span className="inline-flex items-center gap-0.5">
                     <span style={{ color: 'var(--tv-text-secondary)' }}>L</span>
-                    <span style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
+                    <span ref={lRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
                       {formatPrice(shown.low)}
                     </span>
                   </span>
                   <span className="inline-flex items-center gap-0.5">
                     <span style={{ color: 'var(--tv-text-secondary)' }}>C</span>
-                    <span style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
+                    <span ref={cRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
                       {formatPrice(shown.close)}
                     </span>
                   </span>
-                  <span style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
+                  <span ref={chgRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
                     {isUp ? '+' : ''}
                     {formatPrice(changeVal)} ({isUp ? '+' : ''}
                     {changePct.toFixed(2)}%)
@@ -1179,6 +1268,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     </span>
                     {ind.type === 'VOLUME' && shown && (
                       <span
+                        ref={volRef}
                         className="tabular-nums"
                         style={{
                           color: shown.close >= shown.open ? 'var(--tv-up)' : 'var(--tv-down)',

@@ -1,23 +1,26 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { type ChartPaneHandle } from './components/ChartPane/ChartPane';
 import { DrawingToolbar } from './components/DrawingToolbar/DrawingToolbar';
+import { FavoritesToolbar } from './components/DrawingToolbar/FavoritesToolbar';
 import { AlertModal } from './components/Modals/AlertModal';
 import { IndicatorsModal } from './components/Modals/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/Modals/IndicatorSettingsModal';
 import { SymbolSearchModal } from './components/Modals/SymbolSearchModal';
 import { ToastContainer } from './components/Modals/ToastContainer';
+import { WatchlistManagerModal } from './components/Modals/WatchlistManagerModal';
 import { RightIconRail } from './components/RightPanel/RightIconRail';
 import { RightSidebar } from './components/RightPanel/RightSidebar';
 import { TopBar } from './components/TopBar/TopBar';
 import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { MultiChartGrid } from './components/Workspace/MultiChartGrid';
 import { fetch24hTickers, tickerWS } from './services/binance';
-import { useTradeStore } from './store/useTradeStore';
+import { getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
 
 export const App: React.FC = () => {
   const {
     theme,
-    watchlist,
+    activeWatchlist,
     panes,
     activePaneId,
     upsertTickers,
@@ -27,11 +30,29 @@ export const App: React.FC = () => {
     undoDrawing,
     redoDrawing,
     setSymbolSearchOpen,
+    setWatchlistManagerOpen,
     openAlertModal,
-    tickers,
-  } = useTradeStore();
+  } = useTradeStore(
+    useShallow((s) => ({
+      theme: s.theme,
+      activeWatchlist: s.watchlists.find((w) => w.id === s.activeWatchlistId) ?? s.watchlists[0],
+      panes: s.panes,
+      activePaneId: s.activePaneId,
+      upsertTickers: s.upsertTickers,
+      setActiveTool: s.setActiveTool,
+      selectedDrawingId: s.selectedDrawingId,
+      deleteDrawing: s.deleteDrawing,
+      undoDrawing: s.undoDrawing,
+      redoDrawing: s.redoDrawing,
+      setSymbolSearchOpen: s.setSymbolSearchOpen,
+      setWatchlistManagerOpen: s.setWatchlistManagerOpen,
+      openAlertModal: s.openAlertModal,
+    }))
+  );
 
   const paneRefs = useRef<Record<string, ChartPaneHandle | null>>({});
+  const watchlistSymbols = useMemo(() => getWatchlistSymbols(activeWatchlist), [activeWatchlist]);
+  const watchlistKey = watchlistSymbols.join(',');
 
   // Sync theme attribute on root HTML element
   useEffect(() => {
@@ -40,8 +61,10 @@ export const App: React.FC = () => {
 
   // Bootstrap initial 24h tickers + live miniTicker stream
   useEffect(() => {
-    const syms = Array.from(new Set([...watchlist, ...panes.map((p) => p.symbol)]));
-    fetch24hTickers(syms).then((initial) => upsertTickers(initial));
+    const syms = Array.from(new Set([...watchlistSymbols, ...panes.map((p) => p.symbol)]));
+    if (syms.length > 0) {
+      fetch24hTickers(syms).then((initial) => upsertTickers(initial));
+    }
 
     tickerWS.start((updates) => {
       upsertTickers(updates);
@@ -52,10 +75,13 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-fetch ticker whenever watchlist changes
+  // Fetch tickers whenever active watchlist changes
   useEffect(() => {
-    fetch24hTickers(watchlist).then((list) => upsertTickers(list));
-  }, [watchlist, upsertTickers]);
+    if (watchlistSymbols.length > 0) {
+      fetch24hTickers(watchlistSymbols).then((list) => upsertTickers(list));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchlistKey]);
 
   // Global TradingView keyboard shortcuts
   useEffect(() => {
@@ -71,6 +97,7 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') {
         setActiveTool('cursor');
         setSymbolSearchOpen(false);
+        setWatchlistManagerOpen(false);
         return;
       }
 
@@ -79,6 +106,9 @@ export const App: React.FC = () => {
       if (e.key === '/') {
         e.preventDefault();
         setSymbolSearchOpen(true);
+      } else if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        setWatchlistManagerOpen(true);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         undoDrawing();
@@ -97,13 +127,22 @@ export const App: React.FC = () => {
       } else if (e.altKey && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         setActiveTool('hline');
+      } else if (e.altKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setActiveTool('hray');
+      } else if (e.altKey && e.key.toLowerCase() === 'v') {
+        e.preventDefault();
+        setActiveTool('vline');
+      } else if (e.altKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        setActiveTool('crossline');
       } else if (e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setActiveTool('fibonacci');
       } else if (e.altKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         const active = panes.find((p) => p.id === activePaneId) ?? panes[0];
-        openAlertModal(tickers[active.symbol]?.price ?? null);
+        openAlertModal(useTradeStore.getState().tickers[active.symbol]?.price ?? null);
       }
     };
 
@@ -118,7 +157,7 @@ export const App: React.FC = () => {
     selectedDrawingId,
     setActiveTool,
     setSymbolSearchOpen,
-    tickers,
+    setWatchlistManagerOpen,
     undoDrawing,
   ]);
 
@@ -159,11 +198,15 @@ export const App: React.FC = () => {
         <RightIconRail />
       </div>
 
+      {/* Floating Favorites Drawing Toolbar */}
+      <FavoritesToolbar />
+
       {/* Modals & Toasts */}
       <SymbolSearchModal />
       <IndicatorsModal />
       <IndicatorSettingsModal />
       <AlertModal />
+      <WatchlistManagerModal />
       <ToastContainer />
     </div>
   );
