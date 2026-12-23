@@ -204,3 +204,27 @@ textarea {
 .tv-lightweight-charts-wrapper a[href*="tradingview.com"] {
   opacity: 0.45;
 }
+
+/* Floating "Scroll to the most recent bar" button */
+.tv-scroll-recent-btn {
+  background-color: rgba(30, 34, 45, 0.9);
+  border: 1px solid var(--tv-border-strong);
+  color: var(--tv-text-primary);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.tv-scroll-recent-btn:hover {
+  background-color: var(--tv-bg-hover);
+  color: var(--tv-text-bright);
+}
+
+[data-theme="light"] .tv-scroll-recent-btn {
+  background-color: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 2px 6px rgba(19, 23, 34, 0.14);
+}
+
+[data-theme="light"] .tv-scroll-recent-btn:hover {
+  background-color: var(--tv-bg-hover);
+  color: var(--tv-text-bright);
+}

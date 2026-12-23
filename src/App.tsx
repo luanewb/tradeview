@@ -141,6 +141,9 @@ export const App: React.FC = () => {
       } else if (e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setActiveTool('fibonacci');
+      } else if (e.altKey && e.shiftKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        paneRefs.current[activePaneId]?.scrollToRecent();
       } else if (e.altKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         const active = panes.find((p) => p.id === activePaneId) ?? panes[0];

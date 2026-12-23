@@ -17,7 +17,7 @@ import {
   type SeriesType,
   type Time,
 } from 'lightweight-charts';
-import { Eye, EyeOff, Settings2, X } from 'lucide-react';
+import { ChevronsRight, Eye, EyeOff, Settings2, X } from 'lucide-react';
 import {
   INDICATOR_CATALOG,
   INTERVAL_LABELS,
@@ -46,6 +46,7 @@ import { DrawingOverlay } from './DrawingOverlay';
 
 export interface ChartPaneHandle {
   takeScreenshot: () => HTMLCanvasElement | null;
+  scrollToRecent: () => void;
 }
 
 interface ChartPaneProps {
@@ -114,6 +115,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const hasMoreHistoryRef = useRef(true);
     const isSyncingCrosshairRef = useRef(false);
     const lastBarTimeRef = useRef<number>(0);
+    const showScrollToRecentRef = useRef(false);
 
     // Direct DOM refs for zero-lag OHLCV updates (no React re-renders on crosshair move)
     const oRef = useRef<HTMLSpanElement>(null);
@@ -135,6 +137,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const [overlayTick, setOverlayTick] = useState(0);
     const [quickQty, setQuickQty] = useState<string>('0.01');
     const [activeRange, setActiveRange] = useState<string | null>(null);
+    const [showScrollToRecent, setShowScrollToRecent] = useState(false);
+    const [chartInsets, setChartInsets] = useState<{ right: number; bottom: number }>({
+      right: 60,
+      bottom: 26,
+    });
 
     const paintOhlcDom = useCallback((c: Candle | null) => {
       if (!c) return;
@@ -195,21 +202,37 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       try {
         const size = chart.paneSize(0);
         setPane0Size({ width: size.width, height: size.height });
+        const rightWidth = Math.round(chart.priceScale('right').width());
+        const bottomHeight = Math.round(chart.timeScale().height());
+        setChartInsets((prev) =>
+          prev.right === rightWidth && prev.bottom === bottomHeight
+            ? prev
+            : { right: rightWidth, bottom: bottomHeight }
+        );
       } catch {
         // chart might be disposed
       }
       setOverlayTick((t) => t + 1);
     }, []);
 
-    useImperativeHandle(ref, () => ({
-      takeScreenshot: () => {
-        try {
-          return chartRef.current?.takeScreenshot(true, false) ?? null;
-        } catch {
-          return null;
-        }
-      },
-    }));
+    const scrollToRecent = useCallback(() => {
+      chartRef.current?.timeScale().scrollToRealTime();
+    }, []);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        takeScreenshot: () => {
+          try {
+            return chartRef.current?.takeScreenshot(true, false) ?? null;
+          } catch {
+            return null;
+          }
+        },
+        scrollToRecent,
+      }),
+      [scrollToRecent]
+    );
 
     // Live countdown & clock
     useEffect(() => {
@@ -659,6 +682,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
       chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
         setOverlayTick((t) => t + 1);
+        const pos = chart.timeScale().scrollPosition();
+        const shouldShow = candlesRef.current.length > 0 && pos < -0.5;
+        if (shouldShow !== showScrollToRecentRef.current) {
+          showScrollToRecentRef.current = shouldShow;
+          setShowScrollToRecent(shouldShow);
+        }
         if (
           range &&
           range.from < 20 &&
@@ -795,6 +824,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       setLoading(true);
       hasMoreHistoryRef.current = true;
       setActiveRange(null);
+      showScrollToRecentRef.current = false;
+      setShowScrollToRecent(false);
 
       // Update default quick qty proportional to coin price
       const knownPrice = useTradeStore.getState().tickers[pane.symbol]?.price;
@@ -1328,6 +1359,72 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               Demo Feed
             </div>
           )}
+
+          <div
+            className={`group absolute z-30 transition-all duration-150 ${
+              showScrollToRecent && !loading
+                ? 'pointer-events-auto scale-100 opacity-100'
+                : 'pointer-events-none scale-95 opacity-0'
+            }`}
+            style={{
+              right: `${(chartInsets.right || 56) + 12}px`,
+              bottom: `${(chartInsets.bottom || 26) + 12}px`,
+            }}
+          >
+            <div
+              className="pointer-events-none absolute bottom-[calc(100%+8px)] right-0 hidden items-center gap-2 whitespace-nowrap rounded-[6px] px-2.5 py-1.5 text-[12px] font-medium text-[#F0F3FA] shadow-lg group-hover:flex"
+              style={{
+                backgroundColor: theme === 'dark' ? '#2A2E39' : '#1E222D',
+              }}
+            >
+              <span>Scroll to the most recent bar</span>
+              <span
+                className="h-3.5 w-px"
+                style={{ backgroundColor: 'rgba(255, 255, 255, 0.18)' }}
+              />
+              <span className="inline-flex items-center gap-1 text-[11px] font-normal text-[#D1D4DC]">
+                <kbd
+                  className="rounded px-1.5 py-0.5 font-sans text-[11px] leading-none"
+                  style={{ backgroundColor: 'rgba(255, 255, 255, 0.14)' }}
+                >
+                  Alt
+                </kbd>
+                <span>+</span>
+                <kbd
+                  className="rounded px-1.5 py-0.5 font-sans text-[11px] leading-none"
+                  style={{ backgroundColor: 'rgba(255, 255, 255, 0.14)' }}
+                >
+                  Shift
+                </kbd>
+                <span>+</span>
+                <kbd
+                  className="rounded px-1.5 py-0.5 font-sans text-[11px] leading-none"
+                  style={{ backgroundColor: 'rgba(255, 255, 255, 0.14)' }}
+                >
+                  →
+                </kbd>
+              </span>
+              <span
+                className="absolute -bottom-[4px] right-[10px] h-2 w-2 rotate-45"
+                style={{
+                  backgroundColor: theme === 'dark' ? '#2A2E39' : '#1E222D',
+                }}
+              />
+            </div>
+            <button
+              type="button"
+              className="tv-scroll-recent-btn flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-[6px]"
+              aria-label="Scroll to the most recent bar"
+              data-testid="scroll-to-recent-btn"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                scrollToRecent();
+              }}
+            >
+              <ChevronsRight size={16} strokeWidth={2} />
+            </button>
+          </div>
 
           {loading && (
             <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
