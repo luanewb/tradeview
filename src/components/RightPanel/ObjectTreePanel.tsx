@@ -1,0 +1,137 @@
+import React from 'react';
+import { Eye, EyeOff, Trash2 } from 'lucide-react';
+import { INDICATOR_CATALOG } from '../../constants/defaults';
+import { useTradeStore } from '../../store/useTradeStore';
+
+export const ObjectTreePanel: React.FC = () => {
+  const {
+    activePaneId,
+    panes,
+    drawings,
+    toggleIndicatorVisibility,
+    removeIndicator,
+    updateDrawing,
+    deleteDrawing,
+    setSelectedDrawingId,
+    selectedDrawingId,
+  } = useTradeStore();
+
+  const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
+  const paneDrawings = drawings.filter((d) => d.symbol === activePane.symbol);
+
+  return (
+    <div className="flex h-full flex-col">
+      <div
+        className="flex h-[38px] shrink-0 items-center justify-between px-3"
+        style={{ borderBottom: '1px solid var(--tv-border)' }}
+      >
+        <span className="text-[13px] font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
+          Object Tree
+        </span>
+        <span className="text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
+          {activePane.symbol}
+        </span>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-2 text-[12px]">
+        <div
+          className="mb-1 px-1.5 text-[10px] font-semibold tracking-wider"
+          style={{ color: 'var(--tv-text-muted)' }}
+        >
+          INDICATORS ({activePane.indicators.length})
+        </div>
+        {activePane.indicators.length === 0 ? (
+          <div className="mb-3 px-1.5 py-1 text-[11px]" style={{ color: 'var(--tv-text-muted)' }}>
+            No indicators added
+          </div>
+        ) : (
+          <div className="mb-3 flex flex-col gap-0.5">
+            {activePane.indicators.map((ind) => {
+              const meta = INDICATOR_CATALOG.find((m) => m.type === ind.type);
+              return (
+                <div
+                  key={ind.id}
+                  className="flex items-center justify-between rounded px-2 py-1.5 hover:bg-[var(--tv-bg-hover)]"
+                >
+                  <span className="truncate font-medium">
+                    {meta?.shortName ?? ind.type} {Object.values(ind.params).join(' ')}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      className="tv-btn h-5 w-5"
+                      onClick={() => toggleIndicatorVisibility(activePane.id, ind.id)}
+                    >
+                      {ind.visible ? <Eye size={13} /> : <EyeOff size={13} />}
+                    </button>
+                    <button
+                      className="tv-btn h-5 w-5"
+                      style={{ color: 'var(--tv-down)' }}
+                      onClick={() => removeIndicator(activePane.id, ind.id)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div
+          className="mb-1 px-1.5 text-[10px] font-semibold tracking-wider"
+          style={{ color: 'var(--tv-text-muted)' }}
+        >
+          DRAWINGS ({paneDrawings.length})
+        </div>
+        {paneDrawings.length === 0 ? (
+          <div className="px-1.5 py-1 text-[11px]" style={{ color: 'var(--tv-text-muted)' }}>
+            No drawings on {activePane.symbol}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-0.5">
+            {paneDrawings.map((d) => (
+              <div
+                key={d.id}
+                className="flex cursor-pointer items-center justify-between rounded px-2 py-1.5 hover:bg-[var(--tv-bg-hover)]"
+                style={{
+                  backgroundColor:
+                    selectedDrawingId === d.id ? 'var(--tv-bg-active)' : undefined,
+                }}
+                onClick={() => setSelectedDrawingId(d.id)}
+              >
+                <span className="flex items-center gap-2 capitalize">
+                  <span
+                    className="h-2.5 w-2.5 rounded-sm"
+                    style={{ backgroundColor: d.color }}
+                  />
+                  {d.tool}
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    className="tv-btn h-5 w-5"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateDrawing(d.id, { visible: !d.visible });
+                    }}
+                  >
+                    {d.visible ? <Eye size={13} /> : <EyeOff size={13} />}
+                  </button>
+                  <button
+                    className="tv-btn h-5 w-5"
+                    style={{ color: 'var(--tv-down)' }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteDrawing(d.id);
+                    }}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,206 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  --tv-bg-canvas: #131722;
+  --tv-bg-panel: #131722;
+  --tv-bg-elevated: #1e222d;
+  --tv-bg-hover: #2a2e39;
+  --tv-bg-active: rgba(41, 98, 255, 0.18);
+  --tv-bg-active-solid: #2962ff;
+  --tv-bg-tooltip: #2a2e39;
+  --tv-gutter: #2a2e39;
+  --tv-border: #2a2e39;
+  --tv-border-strong: #363a45;
+  --tv-text-primary: #d1d4dc;
+  --tv-text-bright: #f0f3fa;
+  --tv-text-secondary: #787b86;
+  --tv-text-muted: #5d606b;
+  --tv-accent: #2962ff;
+  --tv-accent-hover: #1e53e5;
+  --tv-up: #089981;
+  --tv-up-bg: rgba(8, 153, 129, 0.16);
+  --tv-down: #f23645;
+  --tv-down-bg: rgba(242, 54, 69, 0.16);
+  --tv-grid: rgba(42, 46, 57, 0.45);
+  --tv-crosshair: #758696;
+  --tv-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --tv-modal-backdrop: rgba(12, 15, 22, 0.65);
+  --tv-scrollbar: #363a45;
+  --tv-scrollbar-hover: #4a4e59;
+  --tv-chart-bg: #131722;
+  --tv-chart-text: #b2b5be;
+  --tv-chart-border: #2a2e39;
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --tv-bg-canvas: #ffffff;
+  --tv-bg-panel: #ffffff;
+  --tv-bg-elevated: #f0f3fa;
+  --tv-bg-hover: #f0f3fa;
+  --tv-bg-active: rgba(41, 98, 255, 0.12);
+  --tv-bg-active-solid: #2962ff;
+  --tv-bg-tooltip: #1e222d;
+  --tv-gutter: #e0e3eb;
+  --tv-border: #e0e3eb;
+  --tv-border-strong: #d1d4dc;
+  --tv-text-primary: #131722;
+  --tv-text-bright: #000000;
+  --tv-text-secondary: #6a6d78;
+  --tv-text-muted: #9598a1;
+  --tv-accent: #2962ff;
+  --tv-accent-hover: #1e53e5;
+  --tv-up: #089981;
+  --tv-up-bg: rgba(8, 153, 129, 0.12);
+  --tv-down: #f23645;
+  --tv-down-bg: rgba(242, 54, 69, 0.12);
+  --tv-grid: rgba(224, 227, 235, 0.7);
+  --tv-crosshair: #9598a1;
+  --tv-shadow: 0 8px 24px rgba(19, 23, 34, 0.16);
+  --tv-modal-backdrop: rgba(19, 23, 34, 0.4);
+  --tv-scrollbar: #d1d4dc;
+  --tv-scrollbar-hover: #b2b5be;
+  --tv-chart-bg: #ffffff;
+  --tv-chart-text: #131722;
+  --tv-chart-border: #e0e3eb;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--tv-gutter);
+  color: var(--tv-text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Slim TradingView scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--tv-scrollbar);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--tv-scrollbar-hover);
+}
+
+/* Live price flash animations for watchlist */
+@keyframes price-flash-up {
+  0% {
+    background-color: rgba(8, 153, 129, 0.34);
+    color: #089981;
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes price-flash-down {
+  0% {
+    background-color: rgba(242, 54, 69, 0.34);
+    color: #f23645;
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.flash-up {
+  animation: price-flash-up 550ms ease-out;
+}
+
+.flash-down {
+  animation: price-flash-down 550ms ease-out;
+}
+
+@keyframes tv-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.tv-toast-enter {
+  animation: tv-slide-in 180ms ease-out;
+}
+
+@keyframes tv-fade-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.tv-modal-enter {
+  animation: tv-fade-in 140ms ease-out;
+}
+
+.tv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 4px;
+  color: var(--tv-text-primary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.tv-btn:hover {
+  background-color: var(--tv-bg-hover);
+}
+
+.tv-btn-active {
+  background-color: var(--tv-bg-active);
+  color: var(--tv-accent);
+}
+
+.tv-btn-active:hover {
+  background-color: var(--tv-bg-active);
+}
+
+/* Hide TradingView attribution watermark cleanly if compact, keep layout crisp */
+.tv-lightweight-charts-wrapper a[href*="tradingview.com"] {
+  opacity: 0.45;
+}

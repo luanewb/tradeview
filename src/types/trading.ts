@@ -1,0 +1,183 @@
+export type Interval =
+  | '1m'
+  | '3m'
+  | '5m'
+  | '15m'
+  | '30m'
+  | '1h'
+  | '2h'
+  | '4h'
+  | '6h'
+  | '12h'
+  | '1d'
+  | '3d'
+  | '1w'
+  | '1M';
+
+export type ChartStyle =
+  | 'candles'
+  | 'hollow'
+  | 'bars'
+  | 'line'
+  | 'area'
+  | 'heikinAshi';
+
+export type LayoutMode = '1' | '2v' | '2h' | '2x2';
+
+export type ThemeMode = 'dark' | 'light';
+
+export interface Candle {
+  time: number; // Unix timestamp in seconds
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export type IndicatorType =
+  | 'SMA'
+  | 'EMA'
+  | 'BB'
+  | 'VWAP'
+  | 'VOLUME'
+  | 'RSI'
+  | 'MACD';
+
+export interface IndicatorConfig {
+  id: string;
+  type: IndicatorType;
+  visible: boolean;
+  params: Record<string, number>;
+  color: string;
+  secondaryColor?: string;
+  tertiaryColor?: string;
+}
+
+export type DrawingTool =
+  | 'cursor'
+  | 'trendline'
+  | 'ray'
+  | 'extended'
+  | 'hline'
+  | 'vline'
+  | 'rectangle'
+  | 'fibonacci'
+  | 'measure'
+  | 'text';
+
+export interface DrawingPoint {
+  time: number;
+  price: number;
+}
+
+export interface DrawingObject {
+  id: string;
+  symbol: string;
+  tool: Exclude<DrawingTool, 'cursor'>;
+  points: DrawingPoint[];
+  color: string;
+  lineWidth: number;
+  lineStyle: 'solid' | 'dashed' | 'dotted';
+  text?: string;
+  visible: boolean;
+  locked: boolean;
+}
+
+export interface ChartPaneConfig {
+  id: string;
+  symbol: string;
+  interval: Interval;
+  style: ChartStyle;
+  indicators: IndicatorConfig[];
+  logScale: boolean;
+  percentScale: boolean;
+  autoScale: boolean;
+}
+
+export interface TickerData {
+  symbol: string;
+  price: number;
+  priceChange: number;
+  priceChangePercent: number;
+  highPrice: number;
+  lowPrice: number;
+  volume: number;
+  quoteVolume: number;
+  lastDirection?: 'up' | 'down' | 'flat';
+  updatedAt?: number;
+}
+
+export interface PriceAlert {
+  id: string;
+  symbol: string;
+  condition: 'crossing_up' | 'crossing_down';
+  price: number;
+  message: string;
+  active: boolean;
+  triggeredAt?: number;
+  createdAt: number;
+}
+
+export interface AlertNotification {
+  id: string;
+  title: string;
+  body: string;
+  type: 'alert' | 'order' | 'info';
+  time: number;
+}
+
+export type OrderSide = 'buy' | 'sell';
+export type OrderType = 'market' | 'limit';
+
+export interface PaperPosition {
+  id: string;
+  symbol: string;
+  side: OrderSide;
+  qty: number;
+  entryPrice: number;
+  takeProfit?: number;
+  stopLoss?: number;
+  openedAt: number;
+}
+
+export interface PaperOrder {
+  id: string;
+  symbol: string;
+  side: OrderSide;
+  type: OrderType;
+  qty: number;
+  price: number;
+  takeProfit?: number;
+  stopLoss?: number;
+  createdAt: number;
+}
+
+export interface PaperTradeHistory {
+  id: string;
+  symbol: string;
+  side: OrderSide;
+  qty: number;
+  entryPrice: number;
+  exitPrice: number;
+  pnl: number;
+  reason: 'manual' | 'tp' | 'sl';
+  openedAt: number;
+  closedAt: number;
+}
+
+export interface SymbolInfo {
+  symbol: string;
+  baseAsset: string;
+  quoteAsset: string;
+  description?: string;
+}
+
+export type RightPanelTab = 'watchlist' | 'alerts' | 'order' | 'objects' | null;
+export type BottomPanelTab = 'positions' | 'orders' | 'history' | 'alerts';
+
+export interface CrosshairSyncPayload {
+  sourcePaneId: string;
+  time: number | null;
+  price: number | null;
+}
