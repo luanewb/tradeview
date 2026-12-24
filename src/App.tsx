@@ -251,6 +251,28 @@ export const App: React.FC = () => {
         e.preventDefault();
         const active = panes.find((p) => p.id === activePaneId) ?? panes[0];
         openAlertModal(useTradeStore.getState().tickers[active.symbol]?.price ?? null);
+      } else if (
+        !e.defaultPrevented &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key === 'ArrowDown' || e.key === 'ArrowUp')
+      ) {
+        const state = useTradeStore.getState();
+        const hasOpenModal =
+          state.symbolSearchOpen ||
+          state.indicatorsModalOpen ||
+          state.alertModalOpen ||
+          state.watchlistManagerOpen ||
+          state.layoutManagerOpen ||
+          state.apiSettingsModalOpen ||
+          state.editingIndicator !== null ||
+          state.editingDrawingId !== null;
+        if (!hasOpenModal) {
+          e.preventDefault();
+          state.stepWatchlistSymbol(e.key === 'ArrowDown' ? 'next' : 'prev');
+        }
       }
     };
 

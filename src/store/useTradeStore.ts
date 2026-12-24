@@ -73,6 +73,57 @@ export function getWatchlistSymbols(list: WatchlistList | undefined): string[] {
   return out;
 }
 
+export function getDisplayWatchlistRows(
+  list: WatchlistList | undefined,
+  tickers: Record<string, TickerData>,
+  sort: WatchlistSortKey,
+  sortDir: 'asc' | 'desc'
+): WatchlistItem[] {
+  if (!list) return [];
+  if (sort !== 'manual') {
+    const syms = getWatchlistSymbols(list);
+    syms.sort((a, b) => {
+      const ta = tickers[a];
+      const tb = tickers[b];
+      let cmp = 0;
+      if (sort === 'symbol') cmp = a.localeCompare(b);
+      else if (sort === 'price') cmp = (ta?.price ?? 0) - (tb?.price ?? 0);
+      else cmp = (ta?.priceChangePercent ?? 0) - (tb?.priceChangePercent ?? 0);
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+    return syms.map((symbol): WatchlistItem => ({ type: 'symbol', symbol }));
+  }
+  const out: WatchlistItem[] = [];
+  let isCollapsed = false;
+  for (const item of list.items) {
+    if (item.type === 'section') {
+      out.push(item);
+      isCollapsed = Boolean(item.collapsed);
+    } else if (!isCollapsed) {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+export function getNavigableWatchlistSymbols(
+  list: WatchlistList | undefined,
+  tickers: Record<string, TickerData>,
+  sort: WatchlistSortKey,
+  sortDir: 'asc' | 'desc'
+): string[] {
+  const rows = getDisplayWatchlistRows(list, tickers, sort, sortDir);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rows) {
+    if (item.type === 'symbol' && !seen.has(item.symbol)) {
+      seen.add(item.symbol);
+      out.push(item.symbol);
+    }
+  }
+  return out;
+}
+
 function createDefaultWatchlist(symbols: string[] = DEFAULT_WATCHLIST): WatchlistList {
   return {
     id: 'wl-default',
@@ -393,6 +444,7 @@ interface TradeStore {
   importSymbolsToWatchlist: (listId: string, rawText: string) => number;
   setShowWatchlistChg: (show: boolean) => void;
   setWatchlistSort: (key: WatchlistSortKey, dir?: 'asc' | 'desc') => void;
+  stepWatchlistSymbol: (direction: 'prev' | 'next') => void;
   upsertTickers: (updates: Partial<TickerData>[]) => void;
 
   addAlert: (alert: Omit<PriceAlert, 'id' | 'active' | 'createdAt'>) => void;
@@ -1466,6 +1518,31 @@ export const useTradeStore = create<TradeStore>()(
             dir ?? (s.watchlistSort === key ? (s.watchlistSortDir === 'asc' ? 'desc' : 'asc') : 'desc');
           return { watchlistSort: key, watchlistSortDir: nextDir };
         }),
+      stepWatchlistSymbol: (direction) => {
+        const state = get();
+        const activeList =
+          state.watchlists.find((w) => w.id === state.activeWatchlistId) ?? state.watchlists[0];
+        const orderedSymbols = getNavigableWatchlistSymbols(
+          activeList,
+          state.tickers,
+          state.watchlistSort,
+          state.watchlistSortDir
+        );
+        if (orderedSymbols.length === 0) return;
+        const activePane = state.panes.find((p) => p.id === state.activePaneId) ?? state.panes[0];
+        const currentIdx = orderedSymbols.indexOf(activePane.symbol);
+        const nextIdx =
+          currentIdx === -1
+            ? direction === 'next'
+              ? 0
+              : orderedSymbols.length - 1
+            : direction === 'next'
+            ? (currentIdx + 1) % orderedSymbols.length
+            : (currentIdx - 1 + orderedSymbols.length) % orderedSymbols.length;
+        const nextSymbol = orderedSymbols[nextIdx];
+        if (!nextSymbol || nextSymbol === activePane.symbol) return;
+        state.setActiveSymbol(nextSymbol);
+      },
 
       upsertTickers: (updates) => {
         const state = get();

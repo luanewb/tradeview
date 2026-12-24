@@ -22,8 +22,8 @@ import {
   getSymbolBadgeText,
   getSymbolInfo,
 } from '../../constants/markets';
-import { getWatchlistSymbols, useTradeStore } from '../../store/useTradeStore';
-import type { WatchlistItem, WatchlistSortKey } from '../../types/trading';
+import { getDisplayWatchlistRows, useTradeStore } from '../../store/useTradeStore';
+import type { WatchlistSortKey } from '../../types/trading';
 import { formatPrice, formatVolume } from '../../utils/indicators';
 import { StarIcon } from '../icons/TvIcons';
 
@@ -110,6 +110,11 @@ export const WatchlistPanel: React.FC = () => {
 
   const headerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const activeRowRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    activeRowRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [activeSymbol, activeWatchlistId]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -183,32 +188,10 @@ export const WatchlistPanel: React.FC = () => {
   };
 
   // Apply sorting cleanly (when manual, preserve sections and collapsible groups)
-  const displayRows = useMemo(() => {
-    if (watchlistSort !== 'manual') {
-      const syms = getWatchlistSymbols(activeList);
-      syms.sort((a, b) => {
-        const ta = tickers[a];
-        const tb = tickers[b];
-        let cmp = 0;
-        if (watchlistSort === 'symbol') cmp = a.localeCompare(b);
-        else if (watchlistSort === 'price') cmp = (ta?.price ?? 0) - (tb?.price ?? 0);
-        else cmp = (ta?.priceChangePercent ?? 0) - (tb?.priceChangePercent ?? 0);
-        return watchlistSortDir === 'asc' ? cmp : -cmp;
-      });
-      return syms.map((symbol): WatchlistItem => ({ type: 'symbol', symbol }));
-    }
-    const out: WatchlistItem[] = [];
-    let isCollapsed = false;
-    for (const item of activeList.items) {
-      if (item.type === 'section') {
-        out.push(item);
-        isCollapsed = Boolean(item.collapsed);
-      } else if (!isCollapsed) {
-        out.push(item);
-      }
-    }
-    return out;
-  }, [activeList, tickers, watchlistSort, watchlistSortDir]);
+  const displayRows = useMemo(
+    () => getDisplayWatchlistRows(activeList, tickers, watchlistSort, watchlistSortDir),
+    [activeList, tickers, watchlistSort, watchlistSortDir]
+  );
 
   const activeTicker = tickers[activeSymbol];
   const activeInfo = getSymbolInfo(activeSymbol);
@@ -627,6 +610,7 @@ export const WatchlistPanel: React.FC = () => {
             return (
               <div
                 key={sym}
+                ref={isSelected ? activeRowRef : undefined}
                 className={`group relative grid cursor-pointer ${gridCols} items-center gap-1.5 px-3 py-[8px] text-[13.5px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)]`}
                 style={{
                   backgroundColor: isSelected ? 'var(--tv-bg-active)' : undefined,
