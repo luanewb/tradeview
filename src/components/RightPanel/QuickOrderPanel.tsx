@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { getSymbolInfo } from '../../constants/markets';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { OrderSide, OrderType } from '../../types/trading';
 import { formatCurrency, formatPrice, formatPricePlain } from '../../utils/indicators';
@@ -6,6 +7,7 @@ import { formatCurrency, formatPrice, formatPricePlain } from '../../utils/indic
 export const QuickOrderPanel: React.FC = () => {
   const { activePaneId, panes, tickers, balance, placeOrder } = useTradeStore();
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
+  const activeInfo = getSymbolInfo(activePane.symbol);
   const livePrice = tickers[activePane.symbol]?.price ?? 0;
 
   const [side, setSide] = useState<OrderSide>('buy');
@@ -17,7 +19,7 @@ export const QuickOrderPanel: React.FC = () => {
 
   useEffect(() => {
     if (livePrice > 0 && !limitPrice) {
-      setLimitPrice(formatPricePlain(livePrice));
+      setLimitPrice(formatPricePlain(livePrice, activePane.symbol));
     }
     if (livePrice >= 10000) setQty('0.05');
     else if (livePrice >= 1000) setQty('0.5');
@@ -110,7 +112,7 @@ export const QuickOrderPanel: React.FC = () => {
               onClick={() => {
                 setType(t);
                 if (t === 'limit' && livePrice > 0) {
-                  setLimitPrice(formatPricePlain(livePrice));
+                  setLimitPrice(formatPricePlain(livePrice, activePane.symbol));
                 }
               }}
             >
@@ -122,7 +124,7 @@ export const QuickOrderPanel: React.FC = () => {
         {/* Price */}
         <div>
           <label className="mb-1 block text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
-            Price (USDT)
+            Price ({activeInfo.quoteAsset})
           </label>
           {type === 'market' ? (
             <div
@@ -134,7 +136,7 @@ export const QuickOrderPanel: React.FC = () => {
               }}
             >
               <span>Market Price</span>
-              <span style={{ color: 'var(--tv-text-bright)' }}>{formatPrice(livePrice)}</span>
+              <span style={{ color: 'var(--tv-text-bright)' }}>{formatPrice(livePrice, activePane.symbol)}</span>
             </div>
           ) : (
             <input
@@ -155,7 +157,7 @@ export const QuickOrderPanel: React.FC = () => {
         {/* Quantity */}
         <div>
           <label className="mb-1 block text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
-            Quantity ({activePane.symbol.replace(/USDT$/, '')})
+            Quantity ({activeInfo.baseAsset})
           </label>
           <input
             type="number"

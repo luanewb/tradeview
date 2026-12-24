@@ -17,7 +17,12 @@ import {
   X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import { COIN_COLORS } from '../../constants/defaults';
+import {
+  getSymbolBadgeColor,
+  getSymbolBadgeText,
+  getSymbolInfo,
+  resolveUserSymbolInput,
+} from '../../constants/markets';
 import { getWatchlistSymbols, useTradeStore } from '../../store/useTradeStore';
 import type { WatchlistItem, WatchlistSortKey } from '../../types/trading';
 import { formatPrice, formatVolume } from '../../utils/indicators';
@@ -122,9 +127,8 @@ export const WatchlistPanel: React.FC = () => {
 
   const handleAddSymbol = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = newSymbol.trim().toUpperCase();
-    if (!cleaned) return;
-    const sym = /(USDT|BUSD|USDC|BTC|ETH|BNB)$/.test(cleaned) ? cleaned : `${cleaned}USDT`;
+    const sym = resolveUserSymbolInput(newSymbol);
+    if (!sym) return;
     addToWatchlist(sym);
     setActiveSymbol(sym);
     setNewSymbol('');
@@ -176,9 +180,11 @@ export const WatchlistPanel: React.FC = () => {
   };
 
   const handleExportList = () => {
-    const lines = activeList.items.map((item) =>
-      item.type === 'section' ? `###${item.title}` : `BINANCE:${item.symbol}`
-    );
+    const lines = activeList.items.map((item) => {
+      if (item.type === 'section') return `###${item.title}`;
+      const info = getSymbolInfo(item.symbol);
+      return `${info.exchange}:${item.symbol}`;
+    });
     const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -218,7 +224,7 @@ export const WatchlistPanel: React.FC = () => {
   }, [activeList, tickers, watchlistSort, watchlistSortDir]);
 
   const activeTicker = tickers[activeSymbol];
-  const activeBase = activeSymbol.replace(/USDT$/, '');
+  const activeInfo = getSymbolInfo(activeSymbol);
   const rangeSpan =
     activeTicker && activeTicker.highPrice > activeTicker.lowPrice
       ? activeTicker.highPrice - activeTicker.lowPrice
@@ -499,7 +505,7 @@ export const WatchlistPanel: React.FC = () => {
             name="watchlist-add-symbol"
             autoFocus
             type="text"
-            placeholder="e.g. BTC or NEARUSDT"
+            placeholder="e.g. BTCUSDT, BTCUSDT.P, XAUUSD, NQ, AAPL"
             value={newSymbol}
             onChange={(e) => setNewSymbol(e.target.value)}
             className="h-[26px] flex-1 rounded px-2 text-[12px] outline-none"
@@ -651,8 +657,8 @@ export const WatchlistPanel: React.FC = () => {
             }
 
             const sym = item.symbol;
+            const info = getSymbolInfo(sym);
             const t = tickers[sym];
-            const base = sym.replace(/USDT$/, '');
             const isSelected = activeSymbol === sym;
             const isUp = (t?.priceChangePercent ?? 0) >= 0;
             const flashClass =
@@ -661,7 +667,8 @@ export const WatchlistPanel: React.FC = () => {
                 : t?.lastDirection === 'down'
                 ? 'flash-down'
                 : '';
-            const badgeColor = COIN_COLORS[base] ?? '#2962FF';
+            const badgeColor = getSymbolBadgeColor(info);
+            const badgeText = getSymbolBadgeText(info);
 
             return (
               <div
@@ -676,10 +683,10 @@ export const WatchlistPanel: React.FC = () => {
               >
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span
-                    className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
+                    className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full text-[8.5px] font-bold text-white"
                     style={{ backgroundColor: badgeColor }}
                   >
-                    {base.slice(0, 1)}
+                    {badgeText}
                   </span>
                   <span
                     className="truncate font-semibold"
@@ -695,14 +702,14 @@ export const WatchlistPanel: React.FC = () => {
                   className={`truncate rounded px-0.5 text-right font-medium ${flashClass}`}
                   style={{ color: 'var(--tv-text-primary)' }}
                 >
-                  {t ? formatPrice(t.price) : '—'}
+                  {t ? formatPrice(t.price, sym) : '—'}
                 </span>
                 {showWatchlistChg && (
                   <span
                     className="truncate text-right"
                     style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
                   >
-                    {t ? `${isUp ? '+' : ''}${formatPrice(t.priceChange)}` : '—'}
+                    {t ? `${isUp ? '+' : ''}${formatPrice(t.priceChange, sym)}` : '—'}
                   </span>
                 )}
                 <span
@@ -735,10 +742,10 @@ export const WatchlistPanel: React.FC = () => {
       >
         <div className="mb-1.5 flex items-center gap-2">
           <span
-            className="flex h-[24px] w-[24px] items-center justify-center rounded-full text-[11px] font-bold text-white"
-            style={{ backgroundColor: COIN_COLORS[activeBase] ?? '#2962FF' }}
+            className="flex h-[24px] w-[24px] items-center justify-center rounded-full text-[9.5px] font-bold text-white"
+            style={{ backgroundColor: getSymbolBadgeColor(activeInfo) }}
           >
-            {activeBase.slice(0, 1)}
+            {getSymbolBadgeText(activeInfo)}
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-1.5">
@@ -746,7 +753,7 @@ export const WatchlistPanel: React.FC = () => {
                 {activeSymbol}
               </span>
               <span className="text-[10.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
-                BINANCE
+                {activeInfo.exchange}
               </span>
             </div>
           </div>
@@ -761,10 +768,10 @@ export const WatchlistPanel: React.FC = () => {
             className="text-[22px] font-bold leading-none"
             style={{ color: 'var(--tv-text-bright)' }}
           >
-            {activeTicker ? formatPrice(activeTicker.price) : '—'}
+            {activeTicker ? formatPrice(activeTicker.price, activeSymbol) : '—'}
           </span>
           <span className="text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
-            USDT
+            {activeInfo.quoteAsset}
           </span>
           {activeTicker && (
             <span
@@ -785,8 +792,8 @@ export const WatchlistPanel: React.FC = () => {
               className="mb-1 flex justify-between text-[10.5px] tabular-nums"
               style={{ color: 'var(--tv-text-secondary)' }}
             >
-              <span>L: {formatPrice(activeTicker.lowPrice)}</span>
-              <span>H: {formatPrice(activeTicker.highPrice)}</span>
+              <span>L: {formatPrice(activeTicker.lowPrice, activeSymbol)}</span>
+              <span>H: {formatPrice(activeTicker.highPrice, activeSymbol)}</span>
             </div>
             <div
               className="relative h-[4px] w-full rounded-full"
@@ -810,15 +817,19 @@ export const WatchlistPanel: React.FC = () => {
                 }}
               />
             </div>
-            <div
-              className="mt-1.5 flex justify-between text-[10.5px] tabular-nums"
-              style={{ color: 'var(--tv-text-secondary)' }}
-            >
-              <span>24h Vol</span>
-              <span style={{ color: 'var(--tv-text-primary)' }}>
-                {formatVolume(activeTicker.quoteVolume)} USDT
-              </span>
-            </div>
+            {activeTicker.volume > 0 && (
+              <div
+                className="mt-1.5 flex justify-between text-[10.5px] tabular-nums"
+                style={{ color: 'var(--tv-text-secondary)' }}
+              >
+                <span>{activeInfo.source === 'yahoo' ? 'Volume' : '24h Vol'}</span>
+                <span style={{ color: 'var(--tv-text-primary)' }}>
+                  {activeInfo.source === 'yahoo'
+                    ? formatVolume(activeTicker.volume)
+                    : `${formatVolume(activeTicker.quoteVolume)} ${activeInfo.quoteAsset}`}
+                </span>
+              </div>
+            )}
           </div>
         )}
 

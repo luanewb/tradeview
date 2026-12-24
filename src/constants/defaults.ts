@@ -364,6 +364,10 @@ export const FALLBACK_SYMBOLS: SymbolInfo[] = [
   baseAsset: base,
   quoteAsset: 'USDT',
   description,
+  category: 'spot' as const,
+  exchange: 'BINANCE',
+  source: 'binance_spot' as const,
+  providerSymbol: `${base}USDT`,
 }));
 
 export const COIN_COLORS: Record<string, string> = {

@@ -7,6 +7,7 @@ import {
   createIndicatorConfig,
 } from '../constants/defaults';
 import { extractDrawingStyleDefaults } from '../constants/drawingTools';
+import { resolveUserSymbolInput } from '../constants/markets';
 import { getLayoutIdFromUrl } from '../utils/layoutShare';
 import type {
   AlertNotification,
@@ -187,16 +188,8 @@ function parseWatchlistText(rawText: string): WatchlistItem[] {
         });
         continue;
       }
-      // Strip exchange prefix like BINANCE:BTCUSDT
-      if (cleaned.includes(':')) {
-        cleaned = cleaned.split(':').pop() ?? cleaned;
-      }
-      // Strip perp suffix like .P
-      cleaned = cleaned.replace(/\.P$/i, '').replace(/[^A-Z0-9]/g, '');
+      cleaned = resolveUserSymbolInput(token);
       if (!cleaned || cleaned === 'SYMBOL') continue;
-      if (!/(USDT|BUSD|USDC|BTC|ETH|BNB)$/.test(cleaned)) {
-        cleaned = `${cleaned}USDT`;
-      }
       if (!seen.has(cleaned)) {
         seen.add(cleaned);
         items.push({ type: 'symbol', symbol: cleaned });

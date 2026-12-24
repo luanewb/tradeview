@@ -24,6 +24,7 @@ import {
   INTERVAL_SECONDS,
   RANGE_SHORTCUTS,
 } from '../../constants/defaults';
+import { getSymbolInfo } from '../../constants/markets';
 import { fetchKlines, klineWS } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { Candle, ChartPaneConfig, IndicatorConfig } from '../../types/trading';
@@ -90,6 +91,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       }))
     );
 
+    const symbolInfo = useMemo(() => getSymbolInfo(pane.symbol), [pane.symbol]);
+    const symbolRef = useRef(pane.symbol);
+    symbolRef.current = pane.symbol;
+
     const liveTickerPrice = useTradeStore((s) => s.tickers[pane.symbol]?.price);
     const symbolAlerts = useTradeStore(
       useShallow((s) => s.alerts.filter((a) => a.active && a.symbol === pane.symbol))
@@ -146,28 +151,29 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
     const paintOhlcDom = useCallback((c: Candle | null) => {
       if (!c) return;
+      const sym = symbolRef.current;
       const isUp = c.close >= c.open;
       const color = isUp ? 'var(--tv-up)' : 'var(--tv-down)';
       const delta = c.close - c.open;
       const pct = c.open > 0 ? (delta / c.open) * 100 : 0;
       if (oRef.current) {
-        oRef.current.textContent = formatPrice(c.open);
+        oRef.current.textContent = formatPrice(c.open, sym);
         oRef.current.style.color = color;
       }
       if (hRef.current) {
-        hRef.current.textContent = formatPrice(c.high);
+        hRef.current.textContent = formatPrice(c.high, sym);
         hRef.current.style.color = color;
       }
       if (lRef.current) {
-        lRef.current.textContent = formatPrice(c.low);
+        lRef.current.textContent = formatPrice(c.low, sym);
         lRef.current.style.color = color;
       }
       if (cRef.current) {
-        cRef.current.textContent = formatPrice(c.close);
+        cRef.current.textContent = formatPrice(c.close, sym);
         cRef.current.style.color = color;
       }
       if (chgRef.current) {
-        chgRef.current.textContent = `${isUp ? '+' : ''}${formatPrice(delta)} (${isUp ? '+' : ''}${pct.toFixed(2)}%)`;
+        chgRef.current.textContent = `${isUp ? '+' : ''}${formatPrice(delta, sym)} (${isUp ? '+' : ''}${pct.toFixed(2)}%)`;
         chgRef.current.style.color = color;
       }
       if (volRef.current) {
@@ -327,7 +333,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     // Helper: create main series for chart style
     const createMainSeries = useCallback(
       (chart: IChartApi, style: ChartPaneConfig['style'], samplePrice: number) => {
-        const precision = getPricePrecision(samplePrice);
+        const precision = getPricePrecision(samplePrice, symbolRef.current);
         const minMove = Number((1 / Math.pow(10, precision)).toFixed(precision));
         const priceFormat = {
           type: 'custom' as const,
@@ -1118,7 +1124,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const changeVal = shown ? shown.close - shown.open : 0;
     const changePct = shown && shown.open > 0 ? (changeVal / shown.open) * 100 : 0;
     const isUp = changeVal >= 0;
-    const changeText = `${isUp ? '+' : ''}${formatPrice(changeVal)} (${isUp ? '+' : ''}${changePct.toFixed(2)}%)`;
+    const changeText = `${isUp ? '+' : ''}${formatPrice(changeVal, pane.symbol)} (${isUp ? '+' : ''}${changePct.toFixed(2)}%)`;
     const livePrice = lastCandle?.close ?? liveTickerPrice ?? 0;
 
     return (
@@ -1192,12 +1198,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   className="text-[11px]"
                   style={{ color: 'var(--tv-text-secondary)' }}
                 >
-                  Binance
+                  {symbolInfo.exchange}
                 </span>
                 <span
                   className="inline-block h-2 w-2 rounded-full"
                   style={{ backgroundColor: isDemoMode ? '#FF9800' : '#089981' }}
-                  title={isDemoMode ? 'Simulated fallback data' : 'Live Binance feed'}
+                  title={isDemoMode ? 'Simulated fallback data' : `Live ${symbolInfo.exchange} feed`}
                 />
               </div>
 
@@ -1206,25 +1212,25 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   <span className="inline-flex items-center gap-0.5">
                     <span style={{ color: 'var(--tv-text-secondary)' }}>O</span>
                     <span ref={oRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
-                      {formatPrice(shown.open)}
+                      {formatPrice(shown.open, pane.symbol)}
                     </span>
                   </span>
                   <span className="inline-flex items-center gap-0.5">
                     <span style={{ color: 'var(--tv-text-secondary)' }}>H</span>
                     <span ref={hRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
-                      {formatPrice(shown.high)}
+                      {formatPrice(shown.high, pane.symbol)}
                     </span>
                   </span>
                   <span className="inline-flex items-center gap-0.5">
                     <span style={{ color: 'var(--tv-text-secondary)' }}>L</span>
                     <span ref={lRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
-                      {formatPrice(shown.low)}
+                      {formatPrice(shown.low, pane.symbol)}
                     </span>
                   </span>
                   <span className="inline-flex items-center gap-0.5">
                     <span style={{ color: 'var(--tv-text-secondary)' }}>C</span>
                     <span ref={cRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
-                      {formatPrice(shown.close)}
+                      {formatPrice(shown.close, pane.symbol)}
                     </span>
                   </span>
                   <span ref={chgRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
@@ -1265,7 +1271,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   data-testid="quick-sell-btn"
                 >
                   <span className="text-[11px] font-semibold tabular-nums">
-                    {formatPrice(livePrice)}
+                    {formatPrice(livePrice, pane.symbol)}
                   </span>
                   <span className="text-[9px] font-medium opacity-90">SELL</span>
                 </button>
@@ -1304,7 +1310,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   data-testid="quick-buy-btn"
                 >
                   <span className="text-[11px] font-semibold tabular-nums">
-                    {formatPrice(livePrice)}
+                    {formatPrice(livePrice, pane.symbol)}
                   </span>
                   <span className="text-[9px] font-medium opacity-90">BUY</span>
                 </button>

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+import { getSymbolInfo } from '../../constants/markets';
 import { useTradeStore } from '../../store/useTradeStore';
 import { formatPricePlain } from '../../utils/indicators';
 
@@ -16,6 +17,7 @@ export const AlertModal: React.FC = () => {
 
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
   const [symbol, setSymbol] = useState(activePane.symbol);
+  const symbolInfo = getSymbolInfo(symbol);
   const [condition, setCondition] = useState<'crossing_up' | 'crossing_down'>('crossing_up');
   const [price, setPrice] = useState('');
   const [message, setMessage] = useState('');
@@ -24,7 +26,7 @@ export const AlertModal: React.FC = () => {
     if (!alertModalOpen) return;
     setSymbol(activePane.symbol);
     const live = alertModalDefaultPrice ?? tickers[activePane.symbol]?.price ?? 0;
-    setPrice(live > 0 ? formatPricePlain(live) : '');
+    setPrice(live > 0 ? formatPricePlain(live, activePane.symbol) : '');
     setMessage('');
   }, [alertModalOpen, alertModalDefaultPrice, activePane.symbol, tickers]);
 
@@ -96,7 +98,7 @@ export const AlertModal: React.FC = () => {
 
           <div>
             <label className="mb-1 block text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
-              Trigger Price (USDT)
+              Trigger Price ({symbolInfo.quoteAsset})
             </label>
             <input
               type="number"

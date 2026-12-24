@@ -283,11 +283,20 @@ export interface PaperTradeHistory {
   closedAt: number;
 }
 
+export type MarketCategory = 'spot' | 'futures' | 'forex' | 'commodities' | 'stocks';
+export type DataSource = 'binance_spot' | 'binance_fapi' | 'binance_dapi' | 'yahoo';
+
 export interface SymbolInfo {
   symbol: string;
   baseAsset: string;
   quoteAsset: string;
   description?: string;
+  category: MarketCategory;
+  exchange: string;
+  source: DataSource;
+  providerSymbol: string;
+  keywords?: string[];
+  contractType?: string;
 }
 
 export type RightPanelTab = 'watchlist' | 'alerts' | 'order' | 'objects' | null;

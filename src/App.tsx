@@ -60,18 +60,23 @@ export const App: React.FC = () => {
 
   const paneRefs = useRef<Record<string, ChartPaneHandle | null>>({});
   const watchlistSymbols = useMemo(() => getWatchlistSymbols(activeWatchlist), [activeWatchlist]);
-  const watchlistKey = watchlistSymbols.join(',');
+  const paneSymbolsKey = panes.map((p) => p.symbol).join(',');
+  const subscribedSymbols = useMemo(
+    () => Array.from(new Set([...watchlistSymbols, ...panes.map((p) => p.symbol)])),
+    [watchlistSymbols, paneSymbolsKey]
+  );
+  const subscribedKey = subscribedSymbols.join(',');
 
   // Sync theme attribute on root HTML element
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  // Bootstrap initial 24h tickers + live miniTicker stream
+  // Bootstrap initial 24h tickers + live multi-market ticker streams
   useEffect(() => {
-    const syms = Array.from(new Set([...watchlistSymbols, ...panes.map((p) => p.symbol)]));
-    if (syms.length > 0) {
-      fetch24hTickers(syms).then((initial) => upsertTickers(initial));
+    tickerWS.setSubscribedSymbols(subscribedSymbols);
+    if (subscribedSymbols.length > 0) {
+      fetch24hTickers(subscribedSymbols).then((initial) => upsertTickers(initial));
     }
 
     tickerWS.start((updates) => {
@@ -83,13 +88,14 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Fetch tickers whenever active watchlist changes
+  // Update subscribed streams & fetch tickers whenever active watchlist or pane symbols change
   useEffect(() => {
-    if (watchlistSymbols.length > 0) {
-      fetch24hTickers(watchlistSymbols).then((list) => upsertTickers(list));
+    tickerWS.setSubscribedSymbols(subscribedSymbols);
+    if (subscribedSymbols.length > 0) {
+      fetch24hTickers(subscribedSymbols).then((list) => upsertTickers(list));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [watchlistKey]);
+  }, [subscribedKey]);
 
   // Import shared layout if URL hash contains #layout=...
   useEffect(() => {

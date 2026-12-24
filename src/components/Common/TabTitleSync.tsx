@@ -40,7 +40,7 @@ export const TabTitleSync: React.FC = () => {
   useEffect(() => {
     let nextTitle: string;
     if (typeof price === 'number' && Number.isFinite(price)) {
-      const priceStr = formatPrice(price);
+      const priceStr = formatPrice(price, activeSymbol);
       const pctStr =
         typeof priceChangePercent === 'number' && Number.isFinite(priceChangePercent)
           ? formatTabPercent(priceChangePercent)

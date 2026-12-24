@@ -1,3 +1,4 @@
+import { getSymbolInfo } from '../constants/markets';
 import type { Candle } from '../types/trading';
 
 export interface LinePoint {
@@ -193,7 +194,31 @@ export function calculateHeikinAshi(candles: Candle[]): Candle[] {
   return result;
 }
 
-export function getPricePrecision(price: number): number {
+export function getPricePrecision(price: number, symbol?: string): number {
+  if (symbol) {
+    const info = getSymbolInfo(symbol);
+    if (info.category === 'forex') {
+      if (info.symbol === 'DXY') return 3;
+      if (info.quoteAsset === 'JPY') return 3;
+      if (info.quoteAsset === 'VND' || info.quoteAsset === 'KRW') return 0;
+      return 5;
+    }
+    if (info.category === 'commodities') {
+      if (
+        info.symbol === 'XAGUSD' ||
+        info.symbol === 'NGAS' ||
+        info.symbol === 'COPPER' ||
+        info.symbol === 'RBOB' ||
+        info.symbol === 'HOIL'
+      ) {
+        return 3;
+      }
+      return 2;
+    }
+    if (info.category === 'stocks') {
+      return Math.abs(price) >= 1 || !Number.isFinite(price) ? 2 : 4;
+    }
+  }
   if (!Number.isFinite(price) || price === 0) return 2;
   const abs = Math.abs(price);
   if (abs >= 1000) return 2;
@@ -205,18 +230,18 @@ export function getPricePrecision(price: number): number {
   return 8;
 }
 
-export function formatPrice(price: number): string {
+export function formatPrice(price: number, symbol?: string): string {
   if (!Number.isFinite(price)) return '—';
-  const precision = getPricePrecision(price);
+  const precision = getPricePrecision(price, symbol);
   return price.toLocaleString('en-US', {
     minimumFractionDigits: precision,
     maximumFractionDigits: precision,
   });
 }
 
-export function formatPricePlain(price: number): string {
+export function formatPricePlain(price: number, symbol?: string): string {
   if (!Number.isFinite(price)) return '0';
-  const precision = getPricePrecision(price);
+  const precision = getPricePrecision(price, symbol);
   return price.toFixed(precision);
 }
 

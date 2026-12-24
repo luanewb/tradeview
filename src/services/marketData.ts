@@ -1,0 +1,1359 @@
+import { FALLBACK_SYMBOLS, INTERVAL_SECONDS } from '../constants/defaults';
+import {
+  STATIC_MARKET_SYMBOLS,
+  findStaticByProviderSymbol,
+  getPersistedCustomSymbols,
+  getSymbolInfo,
+  registerSymbol,
+  resolveUserSymbolInput,
+  normalizeSearchText,
+} from '../constants/markets';
+import type { Candle, DataSource, Interval, SymbolInfo, TickerData } from '../types/trading';
+
+export {
+  getSymbolInfo,
+  registerSymbol,
+  resolveUserSymbolInput,
+  normalizeSearchText,
+};
+
+const SPOT_REST_BASES = ['https://api.binance.com', 'https://data-api.binance.vision'];
+const SPOT_WS_BASES = ['wss://stream.binance.com:9443/ws', 'wss://data-stream.binance.vision/ws'];
+
+const FAPI_REST_BASE = 'https://fapi.binance.com';
+const FAPI_WS_BASE = 'wss://fstream.binance.com/ws';
+
+const DAPI_REST_BASE = 'https://dapi.binance.com';
+const DAPI_WS_BASE = 'wss://dstream.binance.com/ws';
+
+const YAHOO_BASES = ['/api/yahoo', '/api/yahoo2'];
+
+const DEMO_BASE_PRICES: Record<string, number> = {
+  BTCUSDT: 94250,
+  ETHUSDT: 3320,
+  SOLUSDT: 196.4,
+  BNBUSDT: 695.2,
+  XRPUSDT: 2.38,
+  DOGEUSDT: 0.342,
+  ADAUSDT: 0.945,
+  AVAXUSDT: 39.8,
+  LINKUSDT: 23.6,
+  SUIUSDT: 4.18,
+  PEPEUSDT: 0.0000192,
+  TONUSDT: 5.65,
+  'BTCUSDT.P': 94250,
+  'ETHUSDT.P': 3320,
+  XAUUSD: 3648,
+  XAGUSD: 42.3,
+  USOIL: 80.9,
+  UKOIL: 87.9,
+  EURUSD: 1.069,
+  GBPUSD: 1.277,
+  USDJPY: 161.78,
+  'NQ1!': 28148,
+  'ES1!': 7451,
+  AAPL: 342,
+};
+
+let cachedSymbols: SymbolInfo[] | null = null;
+let lastExchangeLoadHadBinance = false;
+let lastDemoPriceMap = new Map<string, number>();
+let usingFallbackData = false;
+
+export function isUsingFallbackData(): boolean {
+  return usingFallbackData;
+}
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 10000): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    window.clearTimeout(timer);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${url}`);
+    }
+    return (await res.json()) as T;
+  } catch (err) {
+    window.clearTimeout(timer);
+    throw err;
+  }
+}
+
+async function fetchSpotWithFallback(path: string, timeoutMs = 10000): Promise<Response> {
+  let lastError: unknown;
+  for (const base of SPOT_REST_BASES) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${base}${path}`, { signal: controller.signal });
+      window.clearTimeout(timer);
+      if (res.ok) {
+        usingFallbackData = false;
+        return res;
+      }
+      lastError = new Error(`HTTP ${res.status} from ${base}`);
+    } catch (err) {
+      window.clearTimeout(timer);
+      lastError = err;
+    }
+  }
+  throw lastError ?? new Error('All Binance Spot endpoints failed');
+}
+
+async function fetchYahooJson<T>(path: string, timeoutMs = 10000): Promise<T> {
+  let lastError: unknown;
+  for (const base of YAHOO_BASES) {
+    try {
+      const data = await fetchJsonWithTimeout<T>(`${base}${path}`, timeoutMs);
+      usingFallbackData = false;
+      return data;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError ?? new Error('All Yahoo Finance endpoints failed');
+}
+
+export function generateDemoCandles(
+  symbol: string,
+  interval: Interval,
+  count = 300,
+  endTimeSec?: number
+): Candle[] {
+  const step = INTERVAL_SECONDS[interval];
+  const nowSec = endTimeSec ?? Math.floor(Date.now() / 1000 / step) * step;
+  const basePrice = lastDemoPriceMap.get(symbol) ?? DEMO_BASE_PRICES[symbol] ?? 100;
+  const candles: Candle[] = [];
+  let price = basePrice * (0.94 + Math.random() * 0.05);
+
+  for (let i = count - 1; i >= 0; i--) {
+    const time = nowSec - i * step;
+    const volatility =
+      basePrice * (interval === '1m' ? 0.0022 : interval === '1d' ? 0.025 : 0.006);
+    const drift = (Math.random() - 0.492) * volatility;
+    const open = price;
+    const close = Math.max(basePrice * 0.2, open + drift);
+    const wickUp = Math.random() * volatility * 0.8;
+    const wickDown = Math.random() * volatility * 0.8;
+    const high = Math.max(open, close) + wickUp;
+    const low = Math.max(basePrice * 0.1, Math.min(open, close) - wickDown);
+    const volume =
+      (Math.random() * 800 + 120) * (basePrice < 1 ? 1_000_000 : basePrice < 100 ? 1000 : 12);
+    candles.push({ time, open, high, low, close, volume });
+    price = close;
+  }
+
+  lastDemoPriceMap.set(symbol, price);
+  return candles;
+}
+
+interface YahooChartResponse {
+  chart?: {
+    result?: {
+      meta?: {
+        regularMarketPrice?: number;
+        previousClose?: number;
+        chartPreviousClose?: number;
+        regularMarketDayHigh?: number;
+        regularMarketDayLow?: number;
+        regularMarketVolume?: number;
+        currency?: string;
+        exchangeName?: string;
+        shortName?: string;
+      };
+      timestamp?: number[];
+      indicators?: {
+        quote?: {
+          open?: (number | null)[];
+          high?: (number | null)[];
+          low?: (number | null)[];
+          close?: (number | null)[];
+          volume?: (number | null)[];
+        }[];
+      };
+    }[];
+    error?: { code?: string; description?: string };
+  };
+}
+
+const YAHOO_INTERVAL_CONFIG: Record<
+  Interval,
+  { native: string; range: string; aggSeconds: number; isIntraday: boolean; lookbackSec: number }
+> = {
+  '1m': { native: '1m', range: '7d', aggSeconds: 0, isIntraday: true, lookbackSec: 7 * 86400 },
+  '3m': { native: '1m', range: '7d', aggSeconds: 180, isIntraday: true, lookbackSec: 7 * 86400 },
+  '5m': { native: '5m', range: '60d', aggSeconds: 0, isIntraday: true, lookbackSec: 60 * 86400 },
+  '15m': { native: '15m', range: '60d', aggSeconds: 0, isIntraday: true, lookbackSec: 60 * 86400 },
+  '30m': { native: '30m', range: '60d', aggSeconds: 0, isIntraday: true, lookbackSec: 60 * 86400 },
+  '1h': { native: '1h', range: '730d', aggSeconds: 0, isIntraday: true, lookbackSec: 730 * 86400 },
+  '2h': { native: '1h', range: '730d', aggSeconds: 7200, isIntraday: true, lookbackSec: 730 * 86400 },
+  '4h': { native: '1h', range: '730d', aggSeconds: 14400, isIntraday: true, lookbackSec: 730 * 86400 },
+  '6h': { native: '1h', range: '730d', aggSeconds: 21600, isIntraday: true, lookbackSec: 730 * 86400 },
+  '12h': { native: '1h', range: '730d', aggSeconds: 43200, isIntraday: true, lookbackSec: 730 * 86400 },
+  '1d': { native: '1d', range: '5y', aggSeconds: 0, isIntraday: false, lookbackSec: 5 * 365 * 86400 },
+  '3d': { native: '1d', range: '10y', aggSeconds: 259200, isIntraday: false, lookbackSec: 10 * 365 * 86400 },
+  '1w': { native: '1wk', range: '10y', aggSeconds: 0, isIntraday: false, lookbackSec: 10 * 365 * 86400 },
+  '1M': { native: '1mo', range: 'max', aggSeconds: 0, isIntraday: false, lookbackSec: 20 * 365 * 86400 },
+};
+
+function parseYahooCandles(data: YahooChartResponse, aggSeconds: number): Candle[] {
+  const result = data.chart?.result?.[0];
+  if (!result || !Array.isArray(result.timestamp) || result.timestamp.length === 0) return [];
+  const quote = result.indicators?.quote?.[0];
+  if (!quote) return [];
+
+  const opens = quote.open ?? [];
+  const highs = quote.high ?? [];
+  const lows = quote.low ?? [];
+  const closes = quote.close ?? [];
+  const volumes = quote.volume ?? [];
+
+  const dedup = new Map<number, Candle>();
+  for (let i = 0; i < result.timestamp.length; i++) {
+    const t = result.timestamp[i];
+    const o = opens[i];
+    const h = highs[i];
+    const l = lows[i];
+    const c = closes[i];
+    if (
+      typeof t !== 'number' ||
+      typeof o !== 'number' ||
+      typeof h !== 'number' ||
+      typeof l !== 'number' ||
+      typeof c !== 'number' ||
+      !Number.isFinite(o) ||
+      !Number.isFinite(h) ||
+      !Number.isFinite(l) ||
+      !Number.isFinite(c)
+    ) {
+      continue;
+    }
+    const v = typeof volumes[i] === 'number' && Number.isFinite(volumes[i]) ? (volumes[i] as number) : 0;
+    dedup.set(t, { time: t, open: o, high: h, low: l, close: c, volume: v });
+  }
+
+  const raw = Array.from(dedup.values()).sort((a, b) => a.time - b.time);
+  if (aggSeconds <= 0) return raw;
+
+  const bucketed = new Map<number, Candle>();
+  for (const bar of raw) {
+    const bucketTime = Math.floor(bar.time / aggSeconds) * aggSeconds;
+    const existing = bucketed.get(bucketTime);
+    if (!existing) {
+      bucketed.set(bucketTime, {
+        time: bucketTime,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+      });
+    } else {
+      existing.high = Math.max(existing.high, bar.high);
+      existing.low = Math.min(existing.low, bar.low);
+      existing.close = bar.close;
+      existing.volume += bar.volume;
+    }
+  }
+  return Array.from(bucketed.values()).sort((a, b) => a.time - b.time);
+}
+
+function parseBinanceKlines(raw: unknown[][]): Candle[] {
+  const map = new Map<number, Candle>();
+  for (const k of raw) {
+    const time = Math.floor(Number(k[0]) / 1000);
+    map.set(time, {
+      time,
+      open: Number(k[1]),
+      high: Number(k[2]),
+      low: Number(k[3]),
+      close: Number(k[4]),
+      volume: Number(k[5]),
+    });
+  }
+  return Array.from(map.values()).sort((a, b) => a.time - b.time);
+}
+
+async function fetchYahooKlines(
+  symbol: string,
+  providerSymbol: string,
+  interval: Interval,
+  endTimeMs?: number
+): Promise<{ candles: Candle[]; isDemo: boolean }> {
+  const cfg = YAHOO_INTERVAL_CONFIG[interval];
+  if (endTimeMs !== undefined && cfg.isIntraday) {
+    // Initial request already fetches Yahoo's maximum retention window for intraday bars
+    return { candles: [], isDemo: false };
+  }
+
+  let query = `interval=${cfg.native}&includePrePost=false`;
+  if (endTimeMs !== undefined) {
+    const period2 = Math.floor(endTimeMs / 1000);
+    const period1 = Math.max(0, period2 - cfg.lookbackSec);
+    if (period2 <= 0) return { candles: [], isDemo: false };
+    query += `&period1=${period1}&period2=${period2}`;
+  } else {
+    query += `&range=${cfg.range}`;
+  }
+
+  try {
+    const data = await fetchYahooJson<YahooChartResponse>(
+      `/v8/finance/chart/${encodeURIComponent(providerSymbol)}?${query}`,
+      12000
+    );
+    const candles = parseYahooCandles(data, cfg.aggSeconds);
+    if (candles.length > 0) {
+      lastDemoPriceMap.set(symbol, candles[candles.length - 1].close);
+    }
+    return { candles, isDemo: false };
+  } catch {
+    if (endTimeMs !== undefined) {
+      return { candles: [], isDemo: false };
+    }
+    usingFallbackData = true;
+    const endSec = undefined;
+    return {
+      candles: generateDemoCandles(symbol, interval, 300, endSec),
+      isDemo: true,
+    };
+  }
+}
+
+export async function fetchKlines(
+  symbol: string,
+  interval: Interval,
+  limit = 500,
+  endTimeMs?: number
+): Promise<{ candles: Candle[]; isDemo: boolean }> {
+  const info = getSymbolInfo(symbol);
+
+  if (info.source === 'yahoo') {
+    return fetchYahooKlines(info.symbol, info.providerSymbol, interval, endTimeMs);
+  }
+
+  const params = new URLSearchParams({
+    symbol: info.providerSymbol.toUpperCase(),
+    interval,
+    limit: String(limit),
+  });
+  if (endTimeMs !== undefined) {
+    params.set('endTime', String(Math.floor(endTimeMs)));
+  }
+
+  try {
+    let raw: unknown[][];
+    if (info.source === 'binance_fapi') {
+      raw = await fetchJsonWithTimeout<unknown[][]>(
+        `${FAPI_REST_BASE}/fapi/v1/klines?${params.toString()}`,
+        10000
+      );
+      usingFallbackData = false;
+    } else if (info.source === 'binance_dapi') {
+      raw = await fetchJsonWithTimeout<unknown[][]>(
+        `${DAPI_REST_BASE}/dapi/v1/klines?${params.toString()}`,
+        10000
+      );
+      usingFallbackData = false;
+    } else {
+      const res = await fetchSpotWithFallback(`/api/v3/klines?${params.toString()}`);
+      raw = (await res.json()) as unknown[][];
+    }
+    const candles = parseBinanceKlines(raw);
+    if (candles.length > 0) {
+      lastDemoPriceMap.set(info.symbol, candles[candles.length - 1].close);
+    }
+    return { candles, isDemo: false };
+  } catch {
+    usingFallbackData = true;
+    const endSec = endTimeMs !== undefined ? Math.floor(endTimeMs / 1000) : undefined;
+    return {
+      candles: generateDemoCandles(info.symbol, interval, Math.min(limit, 300), endSec),
+      isDemo: true,
+    };
+  }
+}
+
+function getTradFiKeywords(baseAsset: string): string[] | undefined {
+  const b = baseAsset.toUpperCase();
+  if (b === 'XAU') return ['gold', 'vang', 'vàng', 'xau', 'metals', 'perp'];
+  if (b === 'XAG') return ['silver', 'bac', 'bạc', 'xag', 'metals', 'perp'];
+  if (b === 'CL' || b === 'BZ') return ['oil', 'dau', 'dầu', 'crude', 'energy', 'perp'];
+  if (b === 'NATGAS') return ['gas', 'natural gas', 'khi tu nhien', 'energy', 'perp'];
+  if (b === 'COPPER') return ['copper', 'dong', 'đồng', 'metals', 'perp'];
+  if (b === 'XPT') return ['platinum', 'bach kim', 'bạch kim', 'metals', 'perp'];
+  if (b === 'XPD') return ['palladium', 'metals', 'perp'];
+  return undefined;
+}
+
+const QUOTE_PRIORITY: Record<string, number> = {
+  USDT: 1,
+  USDC: 2,
+  FDUSD: 3,
+  USD1: 4,
+  USD: 5,
+  BTC: 6,
+  ETH: 7,
+  BNB: 8,
+  EUR: 9,
+  JPY: 10,
+  TRY: 11,
+};
+
+export async function fetchExchangeSymbols(): Promise<SymbolInfo[]> {
+  if (cachedSymbols && cachedSymbols.length > 0 && lastExchangeLoadHadBinance) {
+    return cachedSymbols;
+  }
+
+  const descMap = new Map(FALLBACK_SYMBOLS.map((s) => [s.symbol, s.description]));
+  const topOrder = new Map(FALLBACK_SYMBOLS.map((s, idx) => [s.symbol, idx]));
+
+  const [spotRes, fapiRes, dapiRes] = await Promise.allSettled([
+    fetchSpotWithFallback('/api/v3/exchangeInfo?permissions=SPOT', 15000).then(
+      (r) =>
+        r.json() as Promise<{
+          symbols: {
+            symbol: string;
+            status: string;
+            baseAsset: string;
+            quoteAsset: string;
+          }[];
+        }>
+    ),
+    fetchJsonWithTimeout<{
+      symbols: {
+        symbol: string;
+        status: string;
+        baseAsset: string;
+        quoteAsset: string;
+        contractType?: string;
+      }[];
+    }>(`${FAPI_REST_BASE}/fapi/v1/exchangeInfo`, 12000),
+    fetchJsonWithTimeout<{
+      symbols: {
+        symbol: string;
+        contractStatus: string;
+        baseAsset: string;
+        quoteAsset: string;
+        contractType?: string;
+      }[];
+    }>(`${DAPI_REST_BASE}/dapi/v1/exchangeInfo`, 12000),
+  ]);
+
+  let spotSymbols: SymbolInfo[] = [];
+  let loadedAnyBinance = false;
+
+  if (spotRes.status === 'fulfilled' && Array.isArray(spotRes.value?.symbols)) {
+    loadedAnyBinance = true;
+    spotSymbols = spotRes.value.symbols
+      .filter((s) => s.status === 'TRADING')
+      .map(
+        (s): SymbolInfo => ({
+          symbol: s.symbol,
+          baseAsset: s.baseAsset,
+          quoteAsset: s.quoteAsset,
+          description: descMap.get(s.symbol) ?? `${s.baseAsset} / ${s.quoteAsset}`,
+          category: 'spot',
+          exchange: 'BINANCE',
+          source: 'binance_spot',
+          providerSymbol: s.symbol,
+        })
+      )
+      .sort((a, b) => {
+        const aTop = topOrder.get(a.symbol) ?? 99999;
+        const bTop = topOrder.get(b.symbol) ?? 99999;
+        if (aTop !== bTop) return aTop - bTop;
+        const aQ = QUOTE_PRIORITY[a.quoteAsset] ?? 50;
+        const bQ = QUOTE_PRIORITY[b.quoteAsset] ?? 50;
+        if (aQ !== bQ) return aQ - bQ;
+        return a.symbol.localeCompare(b.symbol);
+      });
+  } else {
+    spotSymbols = [...FALLBACK_SYMBOLS];
+  }
+
+  const futuresSymbols: SymbolInfo[] = [];
+  if (fapiRes.status === 'fulfilled' && Array.isArray(fapiRes.value?.symbols)) {
+    loadedAnyBinance = true;
+    const fapiList = fapiRes.value.symbols
+      .filter((s) => s.status === 'TRADING')
+      .map((s): SymbolInfo => {
+        const isPerp =
+          s.contractType === 'PERPETUAL' || s.contractType === 'TRADIFI_PERPETUAL';
+        const canonical = isPerp ? `${s.symbol}.P` : s.symbol;
+        const isTradFi = s.contractType === 'TRADIFI_PERPETUAL';
+        const kw = isTradFi ? getTradFiKeywords(s.baseAsset) : undefined;
+        return {
+          symbol: canonical,
+          baseAsset: s.baseAsset,
+          quoteAsset: s.quoteAsset,
+          description: isTradFi
+            ? `${s.baseAsset} / ${s.quoteAsset} TradFi Perpetual`
+            : isPerp
+            ? `${s.baseAsset} / ${s.quoteAsset} Perpetual`
+            : `${s.baseAsset} / ${s.quoteAsset} Futures (${s.contractType ?? 'DELIVERY'})`,
+          category: 'futures',
+          exchange: isPerp ? 'BINANCE PERP' : 'BINANCE FUTURES',
+          source: 'binance_fapi',
+          providerSymbol: s.symbol,
+          contractType: s.contractType,
+          keywords: kw
+            ? [...kw, s.symbol.toLowerCase()]
+            : ['perp', 'futures', s.symbol.toLowerCase()],
+        };
+      })
+      .sort((a, b) => {
+        const aTop = topOrder.get(a.providerSymbol) ?? 99999;
+        const bTop = topOrder.get(b.providerSymbol) ?? 99999;
+        if (aTop !== bTop) return aTop - bTop;
+        const aQ = QUOTE_PRIORITY[a.quoteAsset] ?? 50;
+        const bQ = QUOTE_PRIORITY[b.quoteAsset] ?? 50;
+        if (aQ !== bQ) return aQ - bQ;
+        return a.symbol.localeCompare(b.symbol);
+      });
+    futuresSymbols.push(...fapiList);
+  }
+
+  if (dapiRes.status === 'fulfilled' && Array.isArray(dapiRes.value?.symbols)) {
+    loadedAnyBinance = true;
+    const dapiList = dapiRes.value.symbols
+      .filter((s) => s.contractStatus === 'TRADING')
+      .map(
+        (s): SymbolInfo => ({
+          symbol: s.symbol,
+          baseAsset: s.baseAsset,
+          quoteAsset: s.quoteAsset,
+          description: `${s.baseAsset} / ${s.quoteAsset} COIN-M ${
+            s.contractType === 'PERPETUAL' ? 'Perpetual' : 'Futures'
+          }`,
+          category: 'futures',
+          exchange: 'BINANCE COIN-M',
+          source: 'binance_dapi',
+          providerSymbol: s.symbol,
+          contractType: s.contractType,
+          keywords: ['coin-m', 'futures', 'perp', s.baseAsset.toLowerCase()],
+        })
+      )
+      .sort((a, b) => a.symbol.localeCompare(b.symbol));
+    futuresSymbols.push(...dapiList);
+  }
+
+  const merged: SymbolInfo[] = [];
+  const seen = new Set<string>();
+  const addList = (list: SymbolInfo[]) => {
+    for (const item of list) {
+      const key = item.symbol.toUpperCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      registerSymbol(item, false);
+      merged.push(item);
+    }
+  };
+
+  addList(spotSymbols);
+  addList(futuresSymbols);
+  addList(STATIC_MARKET_SYMBOLS);
+  addList(getPersistedCustomSymbols());
+
+  lastExchangeLoadHadBinance = loadedAnyBinance;
+  cachedSymbols = merged;
+  return merged;
+}
+
+interface YahooSearchResponse {
+  quotes?: {
+    symbol?: string;
+    shortname?: string;
+    longname?: string;
+    exchange?: string;
+    exchDisp?: string;
+    quoteType?: string;
+  }[];
+}
+
+export async function searchYahooSymbols(query: string): Promise<SymbolInfo[]> {
+  const q = query.trim();
+  if (!q) return [];
+  try {
+    const data = await fetchYahooJson<YahooSearchResponse>(
+      `/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=20&newsCount=0`,
+      8000
+    );
+    const quotes = data.quotes ?? [];
+    const allowedTypes = new Set(['EQUITY', 'ETF', 'INDEX', 'FUTURE', 'CURRENCY']);
+    const out: SymbolInfo[] = [];
+    const seen = new Set<string>();
+
+    for (const item of quotes) {
+      if (!item.symbol || !item.quoteType || !allowedTypes.has(item.quoteType)) continue;
+      const provUpper = item.symbol.toUpperCase();
+
+      const staticHit = findStaticByProviderSymbol(provUpper);
+      if (staticHit) {
+        if (!seen.has(staticHit.symbol)) {
+          seen.add(staticHit.symbol);
+          out.push(staticHit);
+        }
+        continue;
+      }
+
+      let category: SymbolInfo['category'] = 'stocks';
+      let canonical = provUpper;
+      let baseAsset = provUpper;
+      let quoteAsset = 'USD';
+      let exchange = (item.exchDisp || item.exchange || 'US').toUpperCase();
+
+      if (item.quoteType === 'CURRENCY') {
+        category = 'forex';
+        exchange = 'FX';
+        if (canonical.endsWith('=X')) {
+          canonical = canonical.slice(0, -2);
+          baseAsset = canonical.slice(0, 3);
+          quoteAsset = canonical.slice(3, 6) || 'USD';
+        }
+      } else if (item.quoteType === 'FUTURE') {
+        category = 'commodities';
+      } else if (item.quoteType === 'INDEX') {
+        category = 'stocks';
+        exchange = 'INDEX';
+      } else {
+        if (exchange.includes('NASDAQ') || exchange === 'NMS' || exchange === 'NGM' || exchange === 'NCM') {
+          exchange = 'NASDAQ';
+        } else if (exchange.includes('NYSE') || exchange === 'NYQ' || exchange === 'PCX') {
+          exchange = 'NYSE';
+        }
+      }
+
+      if (seen.has(canonical)) continue;
+      seen.add(canonical);
+
+      const info: SymbolInfo = {
+        symbol: canonical,
+        baseAsset,
+        quoteAsset,
+        description: item.longname || item.shortname || canonical,
+        category,
+        exchange,
+        source: 'yahoo',
+        providerSymbol: item.symbol,
+      };
+      registerSymbol(info, false);
+      out.push(info);
+    }
+
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// ---------- Ticker caches ----------
+interface Binance24hRaw {
+  symbol: string;
+  lastPrice: string;
+  priceChange: string;
+  priceChangePercent: string;
+  highPrice: string;
+  lowPrice: string;
+  volume: string;
+  quoteVolume: string;
+}
+
+const spotAllCache: { ts: number; map: Map<string, Binance24hRaw> } = { ts: 0, map: new Map() };
+const fapiAllCache: { ts: number; map: Map<string, Binance24hRaw> } = { ts: 0, map: new Map() };
+const dapiAllCache: { ts: number; map: Map<string, Binance24hRaw> } = { ts: 0, map: new Map() };
+const yahooTickerCache = new Map<string, { ts: number; ticker: TickerData }>();
+
+function mapBinance24h(canonicalSymbol: string, d: Binance24hRaw): TickerData {
+  const price = Number(d.lastPrice);
+  lastDemoPriceMap.set(canonicalSymbol, price);
+  return {
+    symbol: canonicalSymbol,
+    price,
+    priceChange: Number(d.priceChange),
+    priceChangePercent: Number(d.priceChangePercent),
+    highPrice: Number(d.highPrice),
+    lowPrice: Number(d.lowPrice),
+    volume: Number(d.volume),
+    quoteVolume: Number(d.quoteVolume),
+    lastDirection: 'flat',
+    updatedAt: Date.now(),
+  };
+}
+
+function makeDemoTicker(sym: string): TickerData {
+  const base = lastDemoPriceMap.get(sym) ?? DEMO_BASE_PRICES[sym] ?? 100;
+  const pct = (Math.random() - 0.45) * 2.5;
+  const chg = (base * pct) / 100;
+  return {
+    symbol: sym,
+    price: base,
+    priceChange: chg,
+    priceChangePercent: pct,
+    highPrice: base * 1.015,
+    lowPrice: base * 0.985,
+    volume: 125000,
+    quoteVolume: 125000 * base,
+    lastDirection: 'flat',
+    updatedAt: Date.now(),
+  };
+}
+
+async function fetchSpotTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]> {
+  if (infos.length === 0) return [];
+  const results: TickerData[] = [];
+  const chunks: SymbolInfo[][] = [];
+  for (let i = 0; i < infos.length; i += 100) {
+    chunks.push(infos.slice(i, i + 100));
+  }
+
+  for (const chunk of chunks) {
+    try {
+      const encoded = encodeURIComponent(JSON.stringify(chunk.map((c) => c.providerSymbol.toUpperCase())));
+      const res = await fetchSpotWithFallback(`/api/v3/ticker/24hr?symbols=${encoded}`);
+      const data = (await res.json()) as Binance24hRaw[];
+      for (const d of data) {
+        results.push(mapBinance24h(d.symbol, d));
+      }
+    } catch {
+      // Fallback to cached all-tickers endpoint (handles invalid/mixed symbol 400 errors)
+      try {
+        if (Date.now() - spotAllCache.ts > 4000 || spotAllCache.map.size === 0) {
+          const res = await fetchSpotWithFallback('/api/v3/ticker/24hr', 12000);
+          const all = (await res.json()) as Binance24hRaw[];
+          spotAllCache.map = new Map(all.map((x) => [x.symbol, x]));
+          spotAllCache.ts = Date.now();
+        }
+        for (const info of chunk) {
+          const hit = spotAllCache.map.get(info.providerSymbol.toUpperCase());
+          if (hit) results.push(mapBinance24h(info.symbol, hit));
+        }
+      } catch {
+        for (const info of chunk) results.push(makeDemoTicker(info.symbol));
+      }
+    }
+  }
+  return results;
+}
+
+async function fetchFapiTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]> {
+  if (infos.length === 0) return [];
+  try {
+    if (infos.length === 1) {
+      const info = infos[0];
+      const d = await fetchJsonWithTimeout<Binance24hRaw>(
+        `${FAPI_REST_BASE}/fapi/v1/ticker/24hr?symbol=${encodeURIComponent(info.providerSymbol.toUpperCase())}`,
+        8000
+      );
+      return [mapBinance24h(info.symbol, d)];
+    }
+    if (Date.now() - fapiAllCache.ts > 4000 || fapiAllCache.map.size === 0) {
+      const all = await fetchJsonWithTimeout<Binance24hRaw[]>(`${FAPI_REST_BASE}/fapi/v1/ticker/24hr`, 10000);
+      fapiAllCache.map = new Map(all.map((x) => [x.symbol, x]));
+      fapiAllCache.ts = Date.now();
+    }
+    const out: TickerData[] = [];
+    for (const info of infos) {
+      const hit = fapiAllCache.map.get(info.providerSymbol.toUpperCase());
+      if (hit) out.push(mapBinance24h(info.symbol, hit));
+    }
+    return out;
+  } catch {
+    return infos.map((info) => makeDemoTicker(info.symbol));
+  }
+}
+
+async function fetchDapiTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]> {
+  if (infos.length === 0) return [];
+  try {
+    if (Date.now() - dapiAllCache.ts > 4000 || dapiAllCache.map.size === 0) {
+      const all = await fetchJsonWithTimeout<Binance24hRaw[]>(`${DAPI_REST_BASE}/dapi/v1/ticker/24hr`, 10000);
+      dapiAllCache.map = new Map(all.map((x) => [x.symbol, x]));
+      dapiAllCache.ts = Date.now();
+    }
+    const out: TickerData[] = [];
+    for (const info of infos) {
+      const hit = dapiAllCache.map.get(info.providerSymbol.toUpperCase());
+      if (hit) out.push(mapBinance24h(info.symbol, hit));
+    }
+    return out;
+  } catch {
+    return infos.map((info) => makeDemoTicker(info.symbol));
+  }
+}
+
+async function fetchSingleYahooTicker(info: SymbolInfo): Promise<TickerData | null> {
+  const cached = yahooTickerCache.get(info.symbol);
+  if (cached && Date.now() - cached.ts < 5000) {
+    return cached.ticker;
+  }
+  try {
+    const data = await fetchYahooJson<YahooChartResponse>(
+      `/v8/finance/chart/${encodeURIComponent(info.providerSymbol)}?interval=1d&range=5d`,
+      8000
+    );
+    const res = data.chart?.result?.[0];
+    const meta = res?.meta;
+    if (!meta || typeof meta.regularMarketPrice !== 'number') return null;
+
+    const price = meta.regularMarketPrice;
+    const rawCloses = (res?.indicators?.quote?.[0]?.close ?? []).filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v)
+    );
+    const prevClose =
+      rawCloses.length >= 2
+        ? rawCloses[rawCloses.length - 2]
+        : typeof meta.previousClose === 'number'
+        ? meta.previousClose
+        : typeof meta.chartPreviousClose === 'number'
+        ? meta.chartPreviousClose
+        : price;
+
+    const priceChange = price - prevClose;
+    const priceChangePercent = prevClose > 0 ? (priceChange / prevClose) * 100 : 0;
+    const highs = (res?.indicators?.quote?.[0]?.high ?? []).filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v)
+    );
+    const lows = (res?.indicators?.quote?.[0]?.low ?? []).filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v)
+    );
+    const vols = (res?.indicators?.quote?.[0]?.volume ?? []).filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v)
+    );
+
+    const highPrice =
+      typeof meta.regularMarketDayHigh === 'number'
+        ? meta.regularMarketDayHigh
+        : highs.length > 0
+        ? highs[highs.length - 1]
+        : price;
+    const lowPrice =
+      typeof meta.regularMarketDayLow === 'number'
+        ? meta.regularMarketDayLow
+        : lows.length > 0
+        ? lows[lows.length - 1]
+        : price;
+    const volume =
+      typeof meta.regularMarketVolume === 'number'
+        ? meta.regularMarketVolume
+        : vols.length > 0
+        ? vols[vols.length - 1]
+        : 0;
+
+    lastDemoPriceMap.set(info.symbol, price);
+    const ticker: TickerData = {
+      symbol: info.symbol,
+      price,
+      priceChange,
+      priceChangePercent,
+      highPrice,
+      lowPrice,
+      volume,
+      quoteVolume: volume * price,
+      lastDirection: 'flat',
+      updatedAt: Date.now(),
+    };
+    yahooTickerCache.set(info.symbol, { ts: Date.now(), ticker });
+    return ticker;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchYahooTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]> {
+  if (infos.length === 0) return [];
+  const out: TickerData[] = [];
+  const concurrency = 6;
+  let idx = 0;
+
+  async function worker() {
+    while (idx < infos.length) {
+      const current = infos[idx++];
+      const t = await fetchSingleYahooTicker(current);
+      if (t) out.push(t);
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(concurrency, infos.length) }, () => worker());
+  await Promise.all(workers);
+  return out;
+}
+
+export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> {
+  if (symbols.length === 0) return [];
+  const unique = Array.from(new Set(symbols.map((s) => s.toUpperCase())));
+  const groups: Record<DataSource, SymbolInfo[]> = {
+    binance_spot: [],
+    binance_fapi: [],
+    binance_dapi: [],
+    yahoo: [],
+  };
+
+  for (const sym of unique) {
+    const info = getSymbolInfo(sym);
+    groups[info.source].push(info);
+  }
+
+  const [spot, fapi, dapi, yahoo] = await Promise.all([
+    fetchSpotTickersBatch(groups.binance_spot),
+    fetchFapiTickersBatch(groups.binance_fapi),
+    fetchDapiTickersBatch(groups.binance_dapi),
+    fetchYahooTickersBatch(groups.yahoo),
+  ]);
+
+  return [...spot, ...fapi, ...dapi, ...yahoo];
+}
+
+// ---------- WebSocket & Polling Realtime Managers ----------
+type KlineCallback = (candle: Candle, isClosed: boolean) => void;
+
+interface KlineSubEntry {
+  ws: WebSocket | null;
+  callbacks: Set<KlineCallback>;
+  retries: number;
+  baseIdx: number;
+  reconnectTimer: number | null;
+  pollTimer: number | null;
+  demoTimer: number | null;
+  closedByUs: boolean;
+}
+
+function safeCloseWs(ws: WebSocket | null) {
+  if (!ws) return;
+  ws.onmessage = null;
+  ws.onerror = null;
+  ws.onclose = null;
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.close();
+  } else if (ws.readyState === WebSocket.CONNECTING) {
+    ws.onopen = () => ws.close();
+  }
+}
+
+class KlineWebSocketManager {
+  private subs = new Map<string, KlineSubEntry>();
+
+  subscribe(symbol: string, interval: Interval, cb: KlineCallback): () => void {
+    const info = getSymbolInfo(symbol);
+    const key = `${info.source}:${info.symbol.toLowerCase()}@kline_${interval}`;
+    let entry = this.subs.get(key);
+    if (!entry) {
+      entry = {
+        ws: null,
+        callbacks: new Set(),
+        retries: 0,
+        baseIdx: 0,
+        reconnectTimer: null,
+        pollTimer: null,
+        demoTimer: null,
+        closedByUs: false,
+      };
+      this.subs.set(key, entry);
+      if (info.source === 'yahoo') {
+        this.startYahooPoll(info, interval, entry);
+      } else {
+        this.connectBinance(info, interval, entry);
+      }
+    }
+    entry.callbacks.add(cb);
+
+    return () => {
+      const cur = this.subs.get(key);
+      if (!cur) return;
+      cur.callbacks.delete(cb);
+      if (cur.callbacks.size === 0) {
+        cur.closedByUs = true;
+        if (cur.reconnectTimer) window.clearTimeout(cur.reconnectTimer);
+        if (cur.pollTimer) window.clearInterval(cur.pollTimer);
+        if (cur.demoTimer) window.clearInterval(cur.demoTimer);
+        safeCloseWs(cur.ws);
+        this.subs.delete(key);
+      }
+    };
+  }
+
+  private startYahooPoll(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
+    const cfg = YAHOO_INTERVAL_CONFIG[interval];
+    const pollRange =
+      cfg.native === '1d' || cfg.native === '1wk' || cfg.native === '1mo'
+        ? cfg.range
+        : cfg.aggSeconds > 0
+        ? '5d'
+        : '1d';
+
+    const poll = async () => {
+      if (entry.closedByUs || (typeof document !== 'undefined' && document.hidden)) return;
+      try {
+        const data = await fetchYahooJson<YahooChartResponse>(
+          `/v8/finance/chart/${encodeURIComponent(info.providerSymbol)}?interval=${cfg.native}&range=${pollRange}&includePrePost=false`,
+          7000
+        );
+        const bars = parseYahooCandles(data, cfg.aggSeconds);
+        const latest = bars[bars.length - 1];
+        if (!latest || entry.closedByUs) return;
+        lastDemoPriceMap.set(info.symbol, latest.close);
+        entry.callbacks.forEach((cb) => cb(latest, false));
+      } catch {
+        // Silent retry on next interval tick
+      }
+    };
+
+    entry.pollTimer = window.setInterval(() => {
+      void poll();
+    }, 5000);
+  }
+
+  private connectBinance(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
+    if (entry.closedByUs) return;
+    const bases =
+      info.source === 'binance_fapi'
+        ? [FAPI_WS_BASE]
+        : info.source === 'binance_dapi'
+        ? [DAPI_WS_BASE]
+        : SPOT_WS_BASES;
+    const base = bases[entry.baseIdx % bases.length];
+    const stream = `${info.providerSymbol.toLowerCase()}@kline_${interval}`;
+
+    try {
+      const ws = new WebSocket(`${base}/${stream}`);
+      entry.ws = ws;
+
+      ws.onopen = () => {
+        entry.retries = 0;
+        if (entry.demoTimer) {
+          window.clearInterval(entry.demoTimer);
+          entry.demoTimer = null;
+        }
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data as string) as {
+            k?: {
+              t: number;
+              o: string;
+              h: string;
+              l: string;
+              c: string;
+              v: string;
+              x: boolean;
+            };
+          };
+          if (!msg.k) return;
+          const k = msg.k;
+          const candle: Candle = {
+            time: Math.floor(k.t / 1000),
+            open: Number(k.o),
+            high: Number(k.h),
+            low: Number(k.l),
+            close: Number(k.c),
+            volume: Number(k.v),
+          };
+          lastDemoPriceMap.set(info.symbol, candle.close);
+          entry.callbacks.forEach((cb) => cb(candle, k.x));
+        } catch {
+          // Ignore malformed WS message
+        }
+      };
+
+      ws.onerror = () => {
+        ws.close();
+      };
+
+      ws.onclose = () => {
+        if (entry.closedByUs) return;
+        entry.retries += 1;
+        entry.baseIdx += 1;
+        if (entry.retries >= 4 && !entry.demoTimer) {
+          this.startDemoTicks(info.symbol, interval, entry);
+        }
+        const delay = Math.min(15000, 1000 * Math.pow(1.6, entry.retries));
+        entry.reconnectTimer = window.setTimeout(() => {
+          this.connectBinance(info, interval, entry);
+        }, delay);
+      };
+    } catch {
+      if (!entry.demoTimer) {
+        this.startDemoTicks(info.symbol, interval, entry);
+      }
+    }
+  }
+
+  private startDemoTicks(symbol: string, interval: Interval, entry: KlineSubEntry) {
+    const step = INTERVAL_SECONDS[interval];
+    let currentTime = Math.floor(Date.now() / 1000 / step) * step;
+    let open = lastDemoPriceMap.get(symbol) ?? DEMO_BASE_PRICES[symbol] ?? 100;
+    let close = open;
+    let high = open;
+    let low = open;
+    let volume = 100;
+
+    entry.demoTimer = window.setInterval(() => {
+      if (entry.closedByUs) return;
+      const nowBucket = Math.floor(Date.now() / 1000 / step) * step;
+      if (nowBucket > currentTime) {
+        currentTime = nowBucket;
+        open = close;
+        high = close;
+        low = close;
+        volume = 10;
+      }
+      const delta = close * (Math.random() - 0.5) * 0.0012;
+      close = Math.max(open * 0.5, close + delta);
+      high = Math.max(high, close);
+      low = Math.min(low, close);
+      volume += Math.random() * 15;
+      lastDemoPriceMap.set(symbol, close);
+      const candle: Candle = { time: currentTime, open, high, low, close, volume };
+      entry.callbacks.forEach((cb) => cb(candle, false));
+    }, 1500);
+  }
+}
+
+export const klineWS = new KlineWebSocketManager();
+
+type TickerCallback = (updates: Partial<TickerData>[]) => void;
+
+interface WsStreamState {
+  ws: WebSocket | null;
+  baseIdx: number;
+  retries: number;
+  reconnectTimer: number | null;
+}
+
+class TickerWebSocketManager {
+  private cb: TickerCallback | null = null;
+  private closed = true;
+
+  private spotSymbols = new Set<string>();
+  private fapiProviderToCanonicals = new Map<string, string[]>();
+  private dapiSymbols = new Set<string>();
+  private yahooInfos = new Map<string, SymbolInfo>();
+
+  private spotState: WsStreamState = { ws: null, baseIdx: 0, retries: 0, reconnectTimer: null };
+  private fapiState: WsStreamState = { ws: null, baseIdx: 0, retries: 0, reconnectTimer: null };
+  private dapiState: WsStreamState = { ws: null, baseIdx: 0, retries: 0, reconnectTimer: null };
+  private yahooPollTimer: number | null = null;
+
+  start(cb: TickerCallback) {
+    this.cb = cb;
+    this.closed = false;
+    this.syncStreams();
+  }
+
+  setSubscribedSymbols(symbols: string[]) {
+    const nextSpot = new Set<string>();
+    const nextFapi = new Map<string, string[]>();
+    const nextDapi = new Set<string>();
+    const nextYahoo = new Map<string, SymbolInfo>();
+
+    for (const raw of symbols) {
+      const sym = raw.toUpperCase();
+      const info = getSymbolInfo(sym);
+      if (info.source === 'binance_spot') {
+        nextSpot.add(info.providerSymbol.toUpperCase());
+      } else if (info.source === 'binance_fapi') {
+        const prov = info.providerSymbol.toUpperCase();
+        const arr = nextFapi.get(prov) ?? [];
+        if (!arr.includes(info.symbol)) arr.push(info.symbol);
+        nextFapi.set(prov, arr);
+      } else if (info.source === 'binance_dapi') {
+        nextDapi.add(info.providerSymbol.toUpperCase());
+      } else {
+        nextYahoo.set(info.symbol, info);
+      }
+    }
+
+    this.spotSymbols = nextSpot;
+    this.fapiProviderToCanonicals = nextFapi;
+    this.dapiSymbols = nextDapi;
+    this.yahooInfos = nextYahoo;
+
+    if (!this.closed) {
+      this.syncStreams();
+    }
+  }
+
+  stop() {
+    this.closed = true;
+    this.closeState(this.spotState);
+    this.closeState(this.fapiState);
+    this.closeState(this.dapiState);
+    if (this.yahooPollTimer) {
+      window.clearInterval(this.yahooPollTimer);
+      this.yahooPollTimer = null;
+    }
+  }
+
+  private closeState(state: WsStreamState) {
+    if (state.reconnectTimer) {
+      window.clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    safeCloseWs(state.ws);
+    state.ws = null;
+  }
+
+  private syncStreams() {
+    if (this.closed) return;
+
+    // Spot stream: keep open if subscribed or no symbols configured yet
+    if (this.spotSymbols.size > 0 || (this.fapiProviderToCanonicals.size === 0 && this.dapiSymbols.size === 0 && this.yahooInfos.size === 0)) {
+      if (!this.spotState.ws && !this.spotState.reconnectTimer) {
+        this.connectMiniTicker('spot', SPOT_WS_BASES, this.spotState);
+      }
+    } else {
+      this.closeState(this.spotState);
+    }
+
+    // FAPI stream: lazy open only when Futures USD-M symbols are subscribed
+    if (this.fapiProviderToCanonicals.size > 0) {
+      if (!this.fapiState.ws && !this.fapiState.reconnectTimer) {
+        this.connectMiniTicker('fapi', [FAPI_WS_BASE], this.fapiState);
+      }
+    } else {
+      this.closeState(this.fapiState);
+    }
+
+    // DAPI stream: lazy open only when Futures COIN-M symbols are subscribed
+    if (this.dapiSymbols.size > 0) {
+      if (!this.dapiState.ws && !this.dapiState.reconnectTimer) {
+        this.connectMiniTicker('dapi', [DAPI_WS_BASE], this.dapiState);
+      }
+    } else {
+      this.closeState(this.dapiState);
+    }
+
+    // Yahoo polling timer: active only when Yahoo symbols are subscribed
+    if (this.yahooInfos.size > 0) {
+      if (!this.yahooPollTimer) {
+        this.yahooPollTimer = window.setInterval(() => {
+          void this.pollYahooTickers();
+        }, 15000);
+      }
+    } else if (this.yahooPollTimer) {
+      window.clearInterval(this.yahooPollTimer);
+      this.yahooPollTimer = null;
+    }
+  }
+
+  private async pollYahooTickers() {
+    if (this.closed || !this.cb || this.yahooInfos.size === 0) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const infos = Array.from(this.yahooInfos.values());
+    const tickers = await fetchYahooTickersBatch(infos);
+    if (tickers.length > 0 && !this.closed && this.cb) {
+      this.cb(tickers);
+    }
+  }
+
+  private connectMiniTicker(
+    kind: 'spot' | 'fapi' | 'dapi',
+    bases: string[],
+    state: WsStreamState
+  ) {
+    if (this.closed) return;
+    const base = bases[state.baseIdx % bases.length];
+    try {
+      const ws = new WebSocket(`${base}/!miniTicker@arr`);
+      state.ws = ws;
+
+      ws.onopen = () => {
+        state.retries = 0;
+      };
+
+      ws.onmessage = (event) => {
+        if (!this.cb) return;
+        try {
+          const arr = JSON.parse(event.data as string) as {
+            s: string;
+            c: string;
+            o: string;
+            h: string;
+            l: string;
+            v: string;
+            q: string;
+          }[];
+          if (!Array.isArray(arr)) return;
+          const updates: Partial<TickerData>[] = [];
+          for (const item of arr) {
+            const symUpper = item.s.toUpperCase();
+            const close = Number(item.c);
+            const open = Number(item.o);
+            const change = close - open;
+            const pct = open > 0 ? (change / open) * 100 : 0;
+
+            if (kind === 'spot') {
+              if (this.spotSymbols.size > 0 && !this.spotSymbols.has(symUpper)) continue;
+              updates.push({
+                symbol: symUpper,
+                price: close,
+                priceChange: change,
+                priceChangePercent: pct,
+                highPrice: Number(item.h),
+                lowPrice: Number(item.l),
+                volume: Number(item.v),
+                quoteVolume: Number(item.q),
+              });
+            } else if (kind === 'fapi') {
+              const canonicals = this.fapiProviderToCanonicals.get(symUpper);
+              if (!canonicals || canonicals.length === 0) continue;
+              for (const canonical of canonicals) {
+                updates.push({
+                  symbol: canonical,
+                  price: close,
+                  priceChange: change,
+                  priceChangePercent: pct,
+                  highPrice: Number(item.h),
+                  lowPrice: Number(item.l),
+                  volume: Number(item.v),
+                  quoteVolume: Number(item.q),
+                });
+              }
+            } else {
+              if (!this.dapiSymbols.has(symUpper)) continue;
+              updates.push({
+                symbol: symUpper,
+                price: close,
+                priceChange: change,
+                priceChangePercent: pct,
+                highPrice: Number(item.h),
+                lowPrice: Number(item.l),
+                volume: Number(item.v),
+                quoteVolume: Number(item.q),
+              });
+            }
+          }
+          if (updates.length > 0) this.cb(updates);
+        } catch {
+          // ignore
+        }
+      };
+
+      ws.onerror = () => ws.close();
+
+      ws.onclose = () => {
+        state.ws = null;
+        if (this.closed) return;
+        const stillNeeded =
+          kind === 'spot'
+            ? this.spotSymbols.size > 0
+            : kind === 'fapi'
+            ? this.fapiProviderToCanonicals.size > 0
+            : this.dapiSymbols.size > 0;
+        if (!stillNeeded) return;
+        state.retries += 1;
+        state.baseIdx += 1;
+        const delay = Math.min(15000, 1500 * Math.pow(1.5, state.retries));
+        state.reconnectTimer = window.setTimeout(() => {
+          state.reconnectTimer = null;
+          this.connectMiniTicker(kind, bases, state);
+        }, delay);
+      };
+    } catch {
+      state.ws = null;
+    }
+  }
+}
+
+export const tickerWS = new TickerWebSocketManager();
