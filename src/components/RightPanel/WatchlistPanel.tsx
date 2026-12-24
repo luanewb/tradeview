@@ -228,8 +228,8 @@ export const WatchlistPanel: React.FC = () => {
     : 50;
 
   const gridCols = showWatchlistChg
-    ? 'grid-cols-[minmax(96px,1.32fr)_minmax(72px,1.04fr)_minmax(68px,0.92fr)_minmax(50px,0.72fr)]'
-    : 'grid-cols-[minmax(112px,1.5fr)_minmax(80px,1fr)_minmax(58px,0.78fr)]';
+    ? 'grid-cols-[minmax(92px,1.25fr)_minmax(72px,1.02fr)_minmax(64px,0.9fr)_minmax(54px,0.78fr)]'
+    : 'grid-cols-[minmax(112px,1.5fr)_minmax(80px,1fr)_minmax(62px,0.82fr)]';
 
   const sortOptions: { key: WatchlistSortKey; label: string }[] = [
     { key: 'manual', label: 'Manual order' },
@@ -522,8 +522,11 @@ export const WatchlistPanel: React.FC = () => {
 
       {/* Column headers */}
       <div
-        className={`grid ${gridCols} items-center gap-1.5 px-3 py-1.5 text-[11px]`}
-        style={{ color: 'var(--tv-text-secondary)' }}
+        className={`grid ${gridCols} items-center gap-1.5 px-3 py-2 text-[12.5px]`}
+        style={{
+          color: 'var(--tv-text-secondary)',
+          borderBottom: '1px solid var(--tv-border)',
+        }}
       >
         <button
           className="text-left hover:text-[var(--tv-text-primary)]"
@@ -571,7 +574,7 @@ export const WatchlistPanel: React.FC = () => {
                   className="group/sec flex items-center justify-between px-2.5 py-[6px] text-[10.5px] font-semibold tracking-wider hover:bg-[var(--tv-bg-hover)]"
                   style={{
                     color: 'var(--tv-text-secondary)',
-                    borderTop: '1px solid var(--tv-border)',
+                    borderBottom: '1px solid var(--tv-border)',
                   }}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -663,16 +666,17 @@ export const WatchlistPanel: React.FC = () => {
             return (
               <div
                 key={sym}
-                className={`group relative grid cursor-pointer ${gridCols} items-center gap-1.5 px-3 py-[7px] text-[12px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)]`}
+                className={`group relative grid cursor-pointer ${gridCols} items-center gap-1.5 px-3 py-[8px] text-[13.5px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)]`}
                 style={{
                   backgroundColor: isSelected ? 'var(--tv-bg-active)' : undefined,
+                  borderBottom: '1px solid var(--tv-border)',
                 }}
                 onClick={() => setActiveSymbol(sym)}
                 data-testid={`watchlist-row-${sym}`}
               >
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span
-                    className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white"
+                    className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
                     style={{ backgroundColor: badgeColor }}
                   >
                     {base.slice(0, 1)}
@@ -688,21 +692,21 @@ export const WatchlistPanel: React.FC = () => {
                 </div>
                 <span
                   key={`${sym}-${t?.price ?? 0}`}
-                  className={`rounded px-0.5 text-right font-medium ${flashClass}`}
+                  className={`truncate rounded px-0.5 text-right font-medium ${flashClass}`}
                   style={{ color: 'var(--tv-text-primary)' }}
                 >
                   {t ? formatPrice(t.price) : '—'}
                 </span>
                 {showWatchlistChg && (
                   <span
-                    className="truncate text-right text-[11px]"
+                    className="truncate text-right"
                     style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
                   >
                     {t ? `${isUp ? '+' : ''}${formatPrice(t.priceChange)}` : '—'}
                   </span>
                 )}
                 <span
-                  className="text-right text-[11.5px] font-medium"
+                  className="text-right font-medium"
                   style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
                 >
                   {t ? `${isUp ? '+' : ''}${t.priceChangePercent.toFixed(2)}%` : '—'}
