@@ -10,7 +10,9 @@ import { extractDrawingStyleDefaults } from '../constants/drawingTools';
 import { resolveUserSymbolInput } from '../constants/markets';
 import { getLayoutIdFromUrl } from '../utils/layoutShare';
 import type {
+  AlertLogEntry,
   AlertNotification,
+  AlertsPanelTab,
   BottomPanelTab,
   ChartPaneConfig,
   ChartStyle,
@@ -40,6 +42,7 @@ import type {
   WatchlistList,
   WatchlistSortKey,
 } from '../types/trading';
+import { getAlertConditionMeta } from '../utils/alerts';
 import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
 import { getDefaultTimezone } from '../utils/timezones';
@@ -209,6 +212,7 @@ interface TradeStore {
   layout: LayoutMode;
   syncCrosshair: boolean;
   rightPanelTab: RightPanelTab;
+  alertsPanelTab: AlertsPanelTab;
   rightSidebarWidth: number;
   bottomPanelOpen: boolean;
   bottomPanelTab: BottomPanelTab;
@@ -222,6 +226,13 @@ interface TradeStore {
   indicatorsModalOpen: boolean;
   alertModalOpen: boolean;
   alertModalDefaultPrice: number | null;
+  alertModalDefaults: {
+    symbol?: string;
+    interval?: Interval;
+    sourceDrawingId?: string;
+    sourceDrawingTool?: Exclude<DrawingTool, 'cursor'>;
+  } | null;
+  editingAlertId: string | null;
   watchlistManagerOpen: boolean;
   layoutManagerOpen: boolean;
   apiSettingsModalOpen: boolean;
@@ -267,6 +278,8 @@ interface TradeStore {
 
   // Alerts
   alerts: PriceAlert[];
+  alertLogs: AlertLogEntry[];
+  highlightedAlertLogIds: string[];
   notifications: AlertNotification[];
 
   // Paper Trading
@@ -283,6 +296,7 @@ interface TradeStore {
   setLayout: (layout: LayoutMode) => void;
   setSyncCrosshair: (sync: boolean) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
+  setAlertsPanelTab: (tab: AlertsPanelTab) => void;
   setRightSidebarWidth: (width: number) => void;
   setBottomPanelOpen: (open: boolean) => void;
   setBottomPanelTab: (tab: BottomPanelTab) => void;
@@ -292,7 +306,16 @@ interface TradeStore {
 
   setSymbolSearchOpen: (open: boolean, mode?: SymbolSearchMode) => void;
   setIndicatorsModalOpen: (open: boolean) => void;
-  openAlertModal: (defaultPrice?: number | null) => void;
+  openAlertModal: (
+    defaultPrice?: number | null,
+    options?: {
+      symbol?: string;
+      interval?: Interval;
+      sourceDrawingId?: string;
+      sourceDrawingTool?: Exclude<DrawingTool, 'cursor'>;
+    }
+  ) => void;
+  openEditAlertModal: (alertId: string) => void;
   closeAlertModal: () => void;
   setWatchlistManagerOpen: (open: boolean) => void;
   setLayoutManagerOpen: (open: boolean) => void;
@@ -373,8 +396,19 @@ interface TradeStore {
   upsertTickers: (updates: Partial<TickerData>[]) => void;
 
   addAlert: (alert: Omit<PriceAlert, 'id' | 'active' | 'createdAt'>) => void;
+  updateAlert: (
+    id: string,
+    patch: Partial<Omit<PriceAlert, 'id' | 'createdAt'>>
+  ) => void;
   toggleAlert: (id: string) => void;
   deleteAlert: (id: string) => void;
+  restartAllAlerts: () => void;
+  stopAllAlerts: () => void;
+  removeInactiveAlerts: () => void;
+  removeAllAlerts: () => void;
+  markAllAlertLogsRead: () => void;
+  deleteAlertLog: (id: string) => void;
+  clearAlertLogs: () => void;
   pushNotification: (title: string, body: string, type?: AlertNotification['type']) => void;
   dismissNotification: (id: string) => void;
   clearNotifications: () => void;
@@ -404,6 +438,7 @@ export const useTradeStore = create<TradeStore>()(
       layout: '1',
       syncCrosshair: true,
       rightPanelTab: 'watchlist',
+      alertsPanelTab: 'alerts',
       rightSidebarWidth: 315,
       bottomPanelOpen: false,
       bottomPanelTab: 'positions',
@@ -416,6 +451,8 @@ export const useTradeStore = create<TradeStore>()(
       indicatorsModalOpen: false,
       alertModalOpen: false,
       alertModalDefaultPrice: null,
+      alertModalDefaults: null,
+      editingAlertId: null,
       watchlistManagerOpen: false,
       layoutManagerOpen: false,
       apiSettingsModalOpen: false,
@@ -456,6 +493,8 @@ export const useTradeStore = create<TradeStore>()(
       tickers: {},
 
       alerts: [],
+      alertLogs: [],
+      highlightedAlertLogIds: [],
       notifications: [],
 
       balance: INITIAL_BALANCE,
@@ -477,7 +516,50 @@ export const useTradeStore = create<TradeStore>()(
       setLayout: (layout) => set((s) => withLayoutSync(s, { layout })),
       setSyncCrosshair: (syncCrosshair) => set((s) => withLayoutSync(s, { syncCrosshair })),
       setRightPanelTab: (tab) =>
-        set((s) => ({ rightPanelTab: s.rightPanelTab === tab ? null : tab })),
+        set((s) => {
+          const next = s.rightPanelTab === tab ? null : tab;
+          if (next === 'alerts') {
+            const unreadIds = s.alertLogs.filter((l) => !l.read).map((l) => l.id);
+            if (unreadIds.length > 0) {
+              return {
+                rightPanelTab: 'alerts',
+                alertsPanelTab: 'log',
+                highlightedAlertLogIds: unreadIds,
+                alertLogs: s.alertLogs.map((l) => (l.read ? l : { ...l, read: true })),
+              };
+            }
+            if (s.alertsPanelTab === 'log') {
+              return {
+                rightPanelTab: 'alerts',
+                highlightedAlertLogIds: [],
+              };
+            }
+            return { rightPanelTab: 'alerts' };
+          }
+          return {
+            rightPanelTab: next,
+            highlightedAlertLogIds: [],
+          };
+        }),
+      setAlertsPanelTab: (tab) =>
+        set((s) => {
+          if (tab === 'log') {
+            const unreadIds = s.alertLogs.filter((l) => !l.read).map((l) => l.id);
+            return {
+              alertsPanelTab: 'log',
+              highlightedAlertLogIds:
+                unreadIds.length > 0 ? unreadIds : s.highlightedAlertLogIds,
+              alertLogs:
+                unreadIds.length > 0
+                  ? s.alertLogs.map((l) => (l.read ? l : { ...l, read: true }))
+                  : s.alertLogs,
+            };
+          }
+          return {
+            alertsPanelTab: 'alerts',
+            highlightedAlertLogIds: [],
+          };
+        }),
       setRightSidebarWidth: (width) =>
         set({ rightSidebarWidth: Math.max(260, Math.min(480, Math.round(width))) }),
       setBottomPanelOpen: (bottomPanelOpen) => set({ bottomPanelOpen }),
@@ -493,9 +575,27 @@ export const useTradeStore = create<TradeStore>()(
           symbolSearchMode: symbolSearchOpen ? (mode ?? 'chart') : s.symbolSearchMode,
         })),
       setIndicatorsModalOpen: (indicatorsModalOpen) => set({ indicatorsModalOpen }),
-      openAlertModal: (defaultPrice = null) =>
-        set({ alertModalOpen: true, alertModalDefaultPrice: defaultPrice }),
-      closeAlertModal: () => set({ alertModalOpen: false, alertModalDefaultPrice: null }),
+      openAlertModal: (defaultPrice = null, options) =>
+        set({
+          alertModalOpen: true,
+          editingAlertId: null,
+          alertModalDefaultPrice: defaultPrice,
+          alertModalDefaults: options ?? null,
+        }),
+      openEditAlertModal: (alertId) =>
+        set({
+          alertModalOpen: true,
+          editingAlertId: alertId,
+          alertModalDefaultPrice: null,
+          alertModalDefaults: null,
+        }),
+      closeAlertModal: () =>
+        set({
+          alertModalOpen: false,
+          editingAlertId: null,
+          alertModalDefaultPrice: null,
+          alertModalDefaults: null,
+        }),
       setWatchlistManagerOpen: (watchlistManagerOpen) => set({ watchlistManagerOpen }),
       setLayoutManagerOpen: (layoutManagerOpen) => set({ layoutManagerOpen }),
       setApiSettingsModalOpen: (apiSettingsModalOpen) => set({ apiSettingsModalOpen }),
@@ -1424,25 +1524,108 @@ export const useTradeStore = create<TradeStore>()(
         const alert: PriceAlert = {
           ...alertInput,
           symbol: alertInput.symbol.toUpperCase(),
+          frequency: alertInput.frequency ?? 'once',
           id: `alert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           active: true,
           createdAt: Date.now(),
         };
         set((s) => ({ alerts: [alert, ...s.alerts] }));
+        const meta = getAlertConditionMeta(alert.condition);
         get().pushNotification(
           `Alert created · ${alert.symbol}`,
-          `${alert.condition === 'crossing_up' ? 'Crossing up' : 'Crossing down'} ${formatPrice(alert.price)}`,
+          `${meta.shortLabel} ${formatPrice(alert.price)}`,
+          'info'
+        );
+      },
+      updateAlert: (id, patch) => {
+        const existing = get().alerts.find((a) => a.id === id);
+        if (!existing) return;
+        const nextSymbol = (patch.symbol ?? existing.symbol).toUpperCase();
+        const nextActive = patch.active ?? existing.active;
+        const shouldClearTriggered =
+          patch.active === true && !existing.active && Boolean(existing.triggeredAt);
+        const now = Date.now();
+        const nextExpiration =
+          patch.expiration !== undefined
+            ? patch.expiration
+            : nextActive && existing.expiration && now >= existing.expiration
+            ? null
+            : existing.expiration;
+        set((s) => ({
+          alerts: s.alerts.map((a) =>
+            a.id === id
+              ? {
+                  ...a,
+                  ...patch,
+                  symbol: nextSymbol,
+                  active: nextActive,
+                  expiration: nextExpiration,
+                  triggeredAt: shouldClearTriggered ? undefined : (patch.triggeredAt ?? a.triggeredAt),
+                }
+              : a
+          ),
+        }));
+        const nextPrice = patch.price ?? existing.price;
+        const nextCondition = patch.condition ?? existing.condition;
+        const meta = getAlertConditionMeta(nextCondition);
+        get().pushNotification(
+          `Alert updated · ${nextSymbol}`,
+          `${meta.shortLabel} ${formatPrice(nextPrice)}`,
           'info'
         );
       },
       toggleAlert: (id) =>
-        set((s) => ({
-          alerts: s.alerts.map((a) =>
-            a.id === id ? { ...a, active: !a.active, triggeredAt: !a.active ? undefined : a.triggeredAt } : a
-          ),
-        })),
+        set((s) => {
+          const now = Date.now();
+          return {
+            alerts: s.alerts.map((a) => {
+              if (a.id !== id) return a;
+              const nextActive = !a.active;
+              return {
+                ...a,
+                active: nextActive,
+                triggeredAt: nextActive ? undefined : a.triggeredAt,
+                expiration:
+                  nextActive && a.expiration && now >= a.expiration ? null : a.expiration,
+              };
+            }),
+          };
+        }),
       deleteAlert: (id) =>
         set((s) => ({ alerts: s.alerts.filter((a) => a.id !== id) })),
+      restartAllAlerts: () =>
+        set((s) => {
+          const now = Date.now();
+          return {
+            alerts: s.alerts.map((a) =>
+              a.active
+                ? a
+                : {
+                    ...a,
+                    active: true,
+                    triggeredAt: undefined,
+                    expiration: a.expiration && now >= a.expiration ? null : a.expiration,
+                  }
+            ),
+          };
+        }),
+      stopAllAlerts: () =>
+        set((s) => ({
+          alerts: s.alerts.map((a) => (a.active ? { ...a, active: false } : a)),
+        })),
+      removeInactiveAlerts: () =>
+        set((s) => ({ alerts: s.alerts.filter((a) => a.active) })),
+      removeAllAlerts: () => set({ alerts: [] }),
+      markAllAlertLogsRead: () =>
+        set((s) => ({
+          alertLogs: s.alertLogs.map((l) => (l.read ? l : { ...l, read: true })),
+        })),
+      deleteAlertLog: (id) =>
+        set((s) => ({
+          alertLogs: s.alertLogs.filter((l) => l.id !== id),
+          highlightedAlertLogIds: s.highlightedAlertLogIds.filter((hid) => hid !== id),
+        })),
+      clearAlertLogs: () => set({ alertLogs: [], highlightedAlertLogIds: [] }),
       pushNotification: (title, body, type = 'info') => {
         const id = `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         set((s) => ({
@@ -1558,20 +1741,86 @@ export const useTradeStore = create<TradeStore>()(
 
         const state = get();
         const activeAlerts = state.alerts.filter((a) => a.active && a.symbol === symbol);
-        if (activeAlerts.length > 0 && prev !== undefined) {
+        if (activeAlerts.length > 0) {
+          const now = Date.now();
           for (const alert of activeAlerts) {
-            const hitUp = alert.condition === 'crossing_up' && prev < alert.price && price >= alert.price;
-            const hitDown = alert.condition === 'crossing_down' && prev > alert.price && price <= alert.price;
-            if (hitUp || hitDown) {
+            if (alert.expiration && now >= alert.expiration) {
               set((s) => ({
                 alerts: s.alerts.map((a) =>
-                  a.id === alert.id ? { ...a, active: false, triggeredAt: Date.now() } : a
+                  a.id === alert.id ? { ...a, active: false } : a
                 ),
+              }));
+              continue;
+            }
+            const freq = alert.frequency ?? 'once';
+            let triggered = false;
+            switch (alert.condition) {
+              case 'crossing':
+                triggered =
+                  prev !== undefined &&
+                  ((prev < alert.price && price >= alert.price) ||
+                    (prev > alert.price && price <= alert.price));
+                break;
+              case 'crossing_up':
+                triggered = prev !== undefined && prev < alert.price && price >= alert.price;
+                break;
+              case 'crossing_down':
+                triggered = prev !== undefined && prev > alert.price && price <= alert.price;
+                break;
+              case 'greater_than':
+                triggered =
+                  price >= alert.price &&
+                  (freq === 'once' ||
+                    !alert.triggeredAt ||
+                    (prev !== undefined && prev < alert.price) ||
+                    now - alert.triggeredAt >= 15000);
+                break;
+              case 'less_than':
+                triggered =
+                  price <= alert.price &&
+                  (freq === 'once' ||
+                    !alert.triggeredAt ||
+                    (prev !== undefined && prev > alert.price) ||
+                    now - alert.triggeredAt >= 15000);
+                break;
+            }
+
+            if (triggered) {
+              const latest = get();
+              const isViewingLog =
+                latest.rightPanelTab === 'alerts' && latest.alertsPanelTab === 'log';
+              const meta = getAlertConditionMeta(alert.condition);
+              const message =
+                alert.message || `${symbol} ${meta.verb} ${formatPrice(alert.price)}`;
+              const logEntry: AlertLogEntry = {
+                id: `alog-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                alertId: alert.id,
+                symbol: alert.symbol,
+                interval: alert.interval,
+                name: alert.name,
+                condition: alert.condition,
+                targetPrice: alert.price,
+                triggerPrice: price,
+                message,
+                triggeredAt: now,
+                read: isViewingLog,
+              };
+              set((s) => ({
+                alerts: s.alerts.map((a) =>
+                  a.id === alert.id
+                    ? {
+                        ...a,
+                        active: freq === 'every_time',
+                        triggeredAt: now,
+                      }
+                    : a
+                ),
+                alertLogs: [logEntry, ...s.alertLogs].slice(0, 200),
               }));
               playChime('alert');
               get().pushNotification(
-                `Alert triggered · ${symbol}`,
-                alert.message || `Price crossed ${formatPrice(alert.price)}`,
+                alert.name ? `${alert.name} · ${symbol}` : `Alert triggered · ${symbol}`,
+                message,
                 'alert'
               );
             }
@@ -1689,6 +1938,13 @@ export const useTradeStore = create<TradeStore>()(
           typeof persisted.timezone === 'string' && persisted.timezone.trim().length > 0
             ? persisted.timezone
             : getDefaultTimezone();
+        merged.alertLogs = Array.isArray(persisted.alertLogs)
+          ? (persisted.alertLogs as AlertLogEntry[])
+          : [];
+        merged.alertsPanelTab = 'alerts';
+        merged.editingAlertId = null;
+        merged.alertModalDefaults = null;
+        merged.highlightedAlertLogIds = [];
         return merged;
       },
       partialize: (state) => ({
@@ -1726,6 +1982,7 @@ export const useTradeStore = create<TradeStore>()(
         watchlistSort: state.watchlistSort,
         watchlistSortDir: state.watchlistSortDir,
         alerts: state.alerts,
+        alertLogs: state.alertLogs,
         balance: state.balance,
         realizedPnl: state.realizedPnl,
         positions: state.positions,

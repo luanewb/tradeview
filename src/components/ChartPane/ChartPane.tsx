@@ -31,6 +31,7 @@ import { useTradeStore } from '../../store/useTradeStore';
 import type { Candle, ChartPaneConfig, IndicatorConfig, Interval } from '../../types/trading';
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
 import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
+import { getAlertConditionMeta } from '../../utils/alerts';
 import {
   calculateBollingerBands,
   calculateEMA,
@@ -1080,6 +1081,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
       // Alerts
       for (const a of symbolAlerts) {
+        const meta = getAlertConditionMeta(a.condition);
         priceLinesRef.current.push(
           series.createPriceLine({
             price: a.price,
@@ -1087,7 +1089,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             lineWidth: 1,
             lineStyle: LineStyle.Dashed,
             axisLabelVisible: true,
-            title: `Alert ${a.condition === 'crossing_up' ? '▲' : '▼'}`,
+            title: a.name?.trim() ? `Alert: ${a.name.trim()}` : `Alert ${meta.symbol}`,
           })
         );
       }

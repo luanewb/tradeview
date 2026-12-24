@@ -227,15 +227,45 @@ export interface TickerData {
   updatedAt?: number;
 }
 
+export type AlertCondition =
+  | 'crossing'
+  | 'crossing_up'
+  | 'crossing_down'
+  | 'greater_than'
+  | 'less_than';
+
+export type AlertTriggerFrequency = 'once' | 'every_time';
+export type AlertsPanelTab = 'alerts' | 'log';
+
 export interface PriceAlert {
   id: string;
   symbol: string;
-  condition: 'crossing_up' | 'crossing_down';
+  interval?: Interval;
+  name?: string;
+  condition: AlertCondition;
   price: number;
+  frequency?: AlertTriggerFrequency; // default 'once'
+  expiration?: number | null; // Unix ms timestamp, null/undefined = open-ended
+  sourceDrawingTool?: Exclude<DrawingTool, 'cursor'>;
+  sourceDrawingId?: string;
   message: string;
   active: boolean;
   triggeredAt?: number;
   createdAt: number;
+}
+
+export interface AlertLogEntry {
+  id: string;
+  alertId: string;
+  symbol: string;
+  interval?: Interval;
+  name?: string;
+  condition: AlertCondition;
+  targetPrice: number;
+  triggerPrice: number;
+  message: string;
+  triggeredAt: number;
+  read: boolean;
 }
 
 export interface AlertNotification {

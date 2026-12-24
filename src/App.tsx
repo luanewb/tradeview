@@ -40,6 +40,7 @@ export const App: React.FC = () => {
     setLayoutManagerOpen,
     setApiSettingsModalOpen,
     openAlertModal,
+    activeAlertSymbolsKey,
   } = useTradeStore(
     useShallow((s) => ({
       theme: s.theme,
@@ -58,6 +59,11 @@ export const App: React.FC = () => {
       setLayoutManagerOpen: s.setLayoutManagerOpen,
       setApiSettingsModalOpen: s.setApiSettingsModalOpen,
       openAlertModal: s.openAlertModal,
+      activeAlertSymbolsKey: Array.from(
+        new Set(s.alerts.filter((a) => a.active).map((a) => a.symbol))
+      )
+        .sort()
+        .join(','),
     }))
   );
 
@@ -65,8 +71,15 @@ export const App: React.FC = () => {
   const watchlistSymbols = useMemo(() => getWatchlistSymbols(activeWatchlist), [activeWatchlist]);
   const paneSymbolsKey = panes.map((p) => p.symbol).join(',');
   const subscribedSymbols = useMemo(
-    () => Array.from(new Set([...watchlistSymbols, ...panes.map((p) => p.symbol)])),
-    [watchlistSymbols, paneSymbolsKey]
+    () =>
+      Array.from(
+        new Set([
+          ...watchlistSymbols,
+          ...panes.map((p) => p.symbol),
+          ...(activeAlertSymbolsKey ? activeAlertSymbolsKey.split(',') : []),
+        ])
+      ),
+    [watchlistSymbols, paneSymbolsKey, activeAlertSymbolsKey]
   );
   const subscribedKey = subscribedSymbols.join(',');
 
@@ -183,6 +196,7 @@ export const App: React.FC = () => {
         setWatchlistManagerOpen(false);
         setLayoutManagerOpen(false);
         setApiSettingsModalOpen(false);
+        useTradeStore.getState().closeAlertModal();
         useTradeStore.getState().setSelectedDrawingId(null);
         return;
       }

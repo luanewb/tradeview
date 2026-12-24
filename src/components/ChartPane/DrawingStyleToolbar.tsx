@@ -625,7 +625,15 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
         className={btnCls(false)}
         onClick={() => {
           setOpenPop(null);
-          openAlertModal(drawing.points[0]?.price ?? null);
+          const state = useTradeStore.getState();
+          const activePane =
+            state.panes.find((p) => p.id === state.activePaneId) ?? state.panes[0];
+          openAlertModal(drawing.points[0]?.price ?? null, {
+            symbol: drawing.symbol,
+            interval: activePane?.interval,
+            sourceDrawingId: drawing.id,
+            sourceDrawingTool: drawing.tool,
+          });
         }}
         title="Add alert on this line"
       >

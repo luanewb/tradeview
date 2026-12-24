@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { ChevronDown, ChevronUp, RotateCcw, X } from 'lucide-react';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BottomPanelTab } from '../../types/trading';
+import { formatAlertInterval, getAlertConditionMeta } from '../../utils/alerts';
 import { formatCurrency, formatPrice } from '../../utils/indicators';
 
 export const TradingPanel: React.FC = () => {
@@ -17,7 +18,7 @@ export const TradingPanel: React.FC = () => {
     positions,
     openOrders,
     orderHistory,
-    alerts,
+    alertLogs,
     tickers,
     closePosition,
     cancelOrder,
@@ -58,7 +59,7 @@ export const TradingPanel: React.FC = () => {
     { id: 'positions', label: `Positions (${positions.length})` },
     { id: 'orders', label: `Orders (${openOrders.length})` },
     { id: 'history', label: `History (${orderHistory.length})` },
-    { id: 'alerts', label: `Alerts Log (${alerts.length})` },
+    { id: 'alerts', label: `Alerts Log (${alertLogs.length})` },
   ];
 
   return (
@@ -426,40 +427,61 @@ export const TradingPanel: React.FC = () => {
 
           {bottomPanelTab === 'alerts' && (
             <div className="p-2">
-              {alerts.length === 0 ? (
+              {alertLogs.length === 0 ? (
                 <div
                   className="py-8 text-center text-[12px]"
                   style={{ color: 'var(--tv-text-muted)' }}
                 >
-                  No alerts logged.
+                  No alerts triggered yet.
                 </div>
               ) : (
-                <div className="flex flex-col gap-1">
-                  {alerts.map((a) => (
-                    <div
-                      key={a.id}
-                      className="flex items-center justify-between rounded px-3 py-1.5 text-[12px] hover:bg-[var(--tv-bg-hover)]"
-                      style={{ borderBottom: '1px solid var(--tv-border)' }}
-                    >
-                      <span>
-                        <strong style={{ color: 'var(--tv-text-bright)' }}>{a.symbol}</strong>{' '}
-                        {a.condition === 'crossing_up' ? 'crossing up' : 'crossing down'}{' '}
-                        <span className="tabular-nums font-medium">{formatPrice(a.price)}</span>
-                      </span>
-                      <span
-                        className="text-[11px]"
-                        style={{
-                          color: a.active
-                            ? 'var(--tv-up)'
-                            : a.triggeredAt
-                            ? '#FF9800'
-                            : 'var(--tv-text-muted)',
-                        }}
+                <div className="flex flex-col">
+                  {alertLogs.map((entry) => {
+                    const meta = getAlertConditionMeta(entry.condition);
+                    const tf = formatAlertInterval(entry.interval);
+                    return (
+                      <div
+                        key={entry.id}
+                        className="flex cursor-pointer items-center justify-between gap-3 rounded px-3 py-1.5 text-[12px] hover:bg-[var(--tv-bg-hover)]"
+                        style={{ borderBottom: '1px solid var(--tv-border)' }}
+                        onClick={() => setActiveSymbol(entry.symbol)}
                       >
-                        {a.active ? 'Active' : a.triggeredAt ? 'Triggered' : 'Paused'}
-                      </span>
-                    </div>
-                  ))}
+                        <div className="min-w-0 flex-1 truncate">
+                          <strong style={{ color: 'var(--tv-text-bright)' }}>
+                            {entry.symbol}
+                            {tf ? `, ${tf}` : ''}
+                          </strong>{' '}
+                          <span style={{ color: 'var(--tv-text-secondary)' }}>
+                            {meta.shortLabel.toLowerCase()}
+                          </span>{' '}
+                          <span className="tabular-nums font-medium">
+                            {formatPrice(entry.targetPrice)}
+                          </span>
+                          {entry.message && (
+                            <span
+                              className="ml-2 text-[11px]"
+                              style={{ color: 'var(--tv-text-muted)' }}
+                            >
+                              — {entry.message}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-3 tabular-nums text-[11px]">
+                          <span style={{ color: '#FF9800' }}>
+                            @ {formatPrice(entry.triggerPrice)}
+                          </span>
+                          <span style={{ color: 'var(--tv-text-secondary)' }}>
+                            {new Date(entry.triggeredAt).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                              hour12: false,
+                            })}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

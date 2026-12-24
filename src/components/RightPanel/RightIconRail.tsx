@@ -9,11 +9,11 @@ import {
 } from '../icons/TvIcons';
 
 export const RightIconRail: React.FC = () => {
-  const { rightPanelTab, setRightPanelTab, activeAlertCount } = useTradeStore(
+  const { rightPanelTab, setRightPanelTab, unreadAlertCount } = useTradeStore(
     useShallow((s) => ({
       rightPanelTab: s.rightPanelTab,
       setRightPanelTab: s.setRightPanelTab,
-      activeAlertCount: s.alerts.filter((a) => a.active).length,
+      unreadAlertCount: s.alertLogs.filter((l) => !l.read).length,
     }))
   );
 
@@ -44,12 +44,13 @@ export const RightIconRail: React.FC = () => {
         data-testid="rail-alerts"
       >
         <AlertClockIcon size={26} />
-        {activeAlertCount > 0 && (
+        {unreadAlertCount > 0 && (
           <span
-            className="absolute right-1 top-1 flex h-[14px] min-w-[14px] items-center justify-center rounded-full px-0.5 text-[9px] font-bold text-white"
+            className="absolute right-0.5 top-0.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-1 text-[9.5px] font-bold leading-none text-white"
             style={{ backgroundColor: '#F23645' }}
+            data-testid="rail-alerts-badge"
           >
-            {activeAlertCount}
+            {unreadAlertCount > 99 ? '99+' : unreadAlertCount}
           </span>
         )}
       </button>
