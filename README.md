@@ -1,4 +1,4 @@
-# TradeView (`v1.0.17`)
+# TradeView (`v1.0.18`)
 
 A TradingView Supercharts-inspired multi-market charting web application built with **React 19 + TypeScript + Vite + Tailwind CSS + Lightweight Charts v5**, powered by live **Binance Spot & Futures REST/WebSocket** and **Yahoo Finance** market data.
 
@@ -6,7 +6,7 @@ A TradingView Supercharts-inspired multi-market charting web application built w
 
 - **TradingView-faithful layout & icons**: Dark/Light theme, 4px panel gutters, exact toolbar placement, custom SVG tool icons, tabular price typography.
 - **Multi-Market Data & Search**: Full **Binance Spot** (~1,389 pairs across all quotes), **Binance Futures** USDⓈ-M & COIN-M (~868 contracts, `.P` perpetuals & TradFi perps), **Forex** (~42 pairs + `DXY`), **Commodities** (`XAUUSD` Gold, `XAGUSD` Silver, `USOIL`/`UKOIL` Crude Oil, Natural Gas, Copper, Platinum, Palladium), **US Index Futures** (`NQ1!`, `ES1!`, `YM1!`, `RTY1!`, `MNQ1!`, `MES1!`), US Indices, ETFs, 110+ top US stocks, plus live Yahoo Finance search for any US equity ticker.
-- **Realtime Charts**: Live Binance Spot/Futures kline WebSocket streams + Yahoo Finance auto-polling, infinite scroll historical loading, candle countdown timer, `% / log / auto` scales, and date range shortcuts (`1D`–`All`).
+- **Realtime Charts**: Live Binance Spot/Futures kline WebSocket streams + Yahoo Finance auto-polling, infinite scroll historical loading, candle countdown timer, TradingView-style timezone selector (`UTC`, `Exchange`, global cities), `% / log / auto` scales, and date range shortcuts (`1D`–`All`).
 - **Chart Styles**: Bars, Candles, Hollow Candles, Line, Area, Heikin Ashi.
 - **Timeframes**: `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`, `1D`, `3D`, `1W`, `1M`.
 - **Technical Indicators**:

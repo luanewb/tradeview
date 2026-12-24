@@ -10,6 +10,7 @@ import {
   LineSeries,
   LineStyle,
   PriceScaleMode,
+  TickMarkType,
   createChart,
   type IChartApi,
   type IPriceLine,
@@ -43,7 +44,13 @@ import {
   formatVolume,
   getPricePrecision,
 } from '../../utils/indicators';
+import {
+  formatChartCrosshairTime,
+  formatChartTickMark,
+  resolveEffectiveTimezone,
+} from '../../utils/timezones';
 import { DrawingOverlay } from './DrawingOverlay';
+import { TimezoneMenu } from './TimezoneMenu';
 
 export interface ChartPaneHandle {
   takeScreenshot: () => HTMLCanvasElement | null;
@@ -56,32 +63,8 @@ interface ChartPaneProps {
   showActiveBorder: boolean;
 }
 
-const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
 function isIntradayInterval(interval: Interval): boolean {
   return interval !== '1d' && interval !== '3d' && interval !== '1w' && interval !== '1M';
-}
-
-function formatChartCrosshairTime(time: Time, includeTime: boolean): string {
-  let d: Date;
-  if (typeof time === 'number') {
-    d = new Date(time * 1000);
-  } else if (typeof time === 'string') {
-    d = new Date(time);
-  } else {
-    d = new Date(Date.UTC(time.year, time.month - 1, time.day));
-  }
-  if (Number.isNaN(d.getTime())) return '';
-  const wd = WEEKDAY_SHORT[d.getUTCDay()];
-  const dd = d.getUTCDate();
-  const mon = MONTH_SHORT[d.getUTCMonth()];
-  const yyyy = d.getUTCFullYear();
-  const datePart = `${wd} ${dd} ${mon} ${yyyy}`;
-  if (!includeTime) return datePart;
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mm = String(d.getUTCMinutes()).padStart(2, '0');
-  return `${datePart}  ${hh}:${mm}`;
 }
 
 function getIndicatorLabel(ind: IndicatorConfig): string {
@@ -95,6 +78,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
   ({ pane, isActive, showActiveBorder }, ref) => {
     const {
       theme,
+      timezone,
+      setTimezone,
       setActivePaneId,
       updatePane,
       toggleIndicatorVisibility,
@@ -107,6 +92,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     } = useTradeStore(
       useShallow((s) => ({
         theme: s.theme,
+        timezone: s.timezone,
+        setTimezone: s.setTimezone,
         setActivePaneId: s.setActivePaneId,
         updatePane: s.updatePane,
         toggleIndicatorVisibility: s.toggleIndicatorVisibility,
@@ -120,6 +107,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     );
 
     const symbolInfo = useMemo(() => getSymbolInfo(pane.symbol), [pane.symbol]);
+    const effectiveTimezone = useMemo(
+      () => resolveEffectiveTimezone(timezone, symbolInfo),
+      [timezone, symbolInfo]
+    );
+    const effectiveTimezoneRef = useRef(effectiveTimezone);
+    effectiveTimezoneRef.current = effectiveTimezone;
     const symbolRef = useRef(pane.symbol);
     symbolRef.current = pane.symbol;
 
@@ -164,7 +157,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const [lastCandle, setLastCandle] = useState<Candle | null>(null);
     const [prevClose, setPrevClose] = useState<number | null>(null);
     const [countdown, setCountdown] = useState<string>('');
-    const [clockStr, setClockStr] = useState<string>('');
     const [pane0Size, setPane0Size] = useState<{ width: number; height: number }>({
       width: 0,
       height: 0,
@@ -274,13 +266,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       [scrollToRecent]
     );
 
-    // Live countdown & clock
+    // Live countdown
     useEffect(() => {
       const step = INTERVAL_SECONDS[pane.interval];
       const tick = () => {
-        const now = new Date();
-        const pad = (n: number) => n.toString().padStart(2, '0');
-        setClockStr(`${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`);
         const barTime = lastBarTimeRef.current;
         if (barTime > 0) {
           const rem = barTime + step - Math.floor(Date.now() / 1000);
@@ -338,10 +327,21 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           rightOffset: 8,
           barSpacing: 7,
           minBarSpacing: 1.5,
+          tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
+            formatChartTickMark(
+              time,
+              tickMarkType,
+              isIntradayInterval(paneIntervalRef.current),
+              effectiveTimezoneRef.current
+            ),
         },
         localization: {
           timeFormatter: (time: Time) =>
-            formatChartCrosshairTime(time, isIntradayInterval(paneIntervalRef.current)),
+            formatChartCrosshairTime(
+              time,
+              isIntradayInterval(paneIntervalRef.current),
+              effectiveTimezoneRef.current
+            ),
         },
       };
     }, []);
@@ -862,18 +862,24 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       chartRef.current?.applyOptions(getChartThemeOptions(theme));
     }, [theme, getChartThemeOptions]);
 
-    // Update crosshair time format when timeframe changes (show weekday + time on intraday, weekday + date on D/W/M)
+    // Update axis tick marks and crosshair time format when timeframe or timezone changes
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
       const intraday = isIntradayInterval(pane.interval);
       chart.applyOptions({
-        timeScale: { timeVisible: intraday, secondsVisible: false },
+        timeScale: {
+          timeVisible: intraday,
+          secondsVisible: false,
+          tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) =>
+            formatChartTickMark(time, tickMarkType, intraday, effectiveTimezone),
+        },
         localization: {
-          timeFormatter: (time: Time) => formatChartCrosshairTime(time, intraday),
+          timeFormatter: (time: Time) =>
+            formatChartCrosshairTime(time, intraday, effectiveTimezone),
         },
       });
-    }, [pane.interval]);
+    }, [pane.interval, effectiveTimezone]);
 
     // Apply price scale mode (log / percent / auto)
     useEffect(() => {
@@ -1551,12 +1557,16 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             ))}
           </div>
           <div className="flex items-center gap-1">
+            <TimezoneMenu
+              effectiveTimezone={effectiveTimezone}
+              selectedTimezone={timezone}
+              onSelect={setTimezone}
+              theme={theme}
+            />
             <span
-              className="mr-2 hidden tabular-nums sm:inline"
-              style={{ color: 'var(--tv-text-secondary)' }}
-            >
-              {clockStr}
-            </span>
+              className="mx-1 h-3.5 w-px shrink-0"
+              style={{ backgroundColor: 'var(--tv-border-strong)' }}
+            />
             <button
               className={`tv-btn h-[20px] px-1.5 text-[11px] font-medium ${
                 pane.percentScale ? 'tv-btn-active' : ''

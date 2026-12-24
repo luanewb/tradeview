@@ -26,6 +26,8 @@ export type LayoutMode = '1' | '2v' | '2h' | '2x2';
 
 export type ThemeMode = 'dark' | 'light';
 
+export type ChartTimezone = 'UTC' | 'exchange' | (string & {});
+
 export interface Candle {
   time: number; // Unix timestamp in seconds
   open: number;

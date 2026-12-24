@@ -14,6 +14,7 @@ import type {
   BottomPanelTab,
   ChartPaneConfig,
   ChartStyle,
+  ChartTimezone,
   DrawingObject,
   DrawingTemplate,
   DrawingTool,
@@ -41,6 +42,7 @@ import type {
 } from '../types/trading';
 import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
+import { getDefaultTimezone } from '../utils/timezones';
 
 const INITIAL_BALANCE = 100000;
 
@@ -203,6 +205,7 @@ function parseWatchlistText(rawText: string): WatchlistItem[] {
 interface TradeStore {
   // UI & Theme
   theme: ThemeMode;
+  timezone: ChartTimezone;
   layout: LayoutMode;
   syncCrosshair: boolean;
   rightPanelTab: RightPanelTab;
@@ -276,6 +279,7 @@ interface TradeStore {
   // Actions
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
+  setTimezone: (timezone: ChartTimezone) => void;
   setLayout: (layout: LayoutMode) => void;
   setSyncCrosshair: (sync: boolean) => void;
   setRightPanelTab: (tab: RightPanelTab) => void;
@@ -396,6 +400,7 @@ export const useTradeStore = create<TradeStore>()(
   persist(
     (set, get) => ({
       theme: 'dark',
+      timezone: getDefaultTimezone(),
       layout: '1',
       syncCrosshair: true,
       rightPanelTab: 'watchlist',
@@ -468,6 +473,7 @@ export const useTradeStore = create<TradeStore>()(
         document.documentElement.setAttribute('data-theme', next);
         set({ theme: next });
       },
+      setTimezone: (timezone) => set({ timezone }),
       setLayout: (layout) => set((s) => withLayoutSync(s, { layout })),
       setSyncCrosshair: (syncCrosshair) => set((s) => withLayoutSync(s, { syncCrosshair })),
       setRightPanelTab: (tab) =>
@@ -1679,10 +1685,15 @@ export const useTradeStore = create<TradeStore>()(
             ? (persisted.drawingToolDefaults as TradeStore['drawingToolDefaults'])
             : {};
         merged.magnetStrength = persisted.magnetStrength === 'strong' ? 'strong' : 'weak';
+        merged.timezone =
+          typeof persisted.timezone === 'string' && persisted.timezone.trim().length > 0
+            ? persisted.timezone
+            : getDefaultTimezone();
         return merged;
       },
       partialize: (state) => ({
         theme: state.theme,
+        timezone: state.timezone,
         layout: state.layout,
         syncCrosshair: state.syncCrosshair,
         rightPanelTab: state.rightPanelTab,
