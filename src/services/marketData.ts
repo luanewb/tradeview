@@ -772,6 +772,25 @@ export async function fetchKlines(
     const candles = parseBinanceKlines(raw);
     if (candles.length > 0) {
       lastDemoPriceMap.set(info.symbol, candles[candles.length - 1].close);
+      if (
+        interval === '1d' &&
+        endTimeMs === undefined &&
+        (info.source === 'binance_spot' ||
+          info.source === 'binance_fapi' ||
+          info.source === 'binance_dapi')
+      ) {
+        const last = candles[candles.length - 1];
+        if (getUtcDayStartMs(last.time * 1000) === getUtcDayStartMs()) {
+          recordBinanceDailyRef(
+            info.source,
+            info.providerSymbol,
+            last.time * 1000,
+            last.open,
+            last.high,
+            last.low
+          );
+        }
+      }
     }
     return { candles, isDemo: false };
   } catch {
@@ -1102,9 +1121,192 @@ export async function searchYahooSymbols(query: string): Promise<SymbolInfo[]> {
 }
 
 // ---------- Ticker caches ----------
+type BinanceSource = 'binance_spot' | 'binance_fapi' | 'binance_dapi';
+
+const UTC_DAY_MS = 86_400_000;
+const DAILY_REF_RETRY_COOLDOWN_MS = 30_000;
+
+function getUtcDayStartMs(nowMs = Date.now()): number {
+  return Math.floor(nowMs / UTC_DAY_MS) * UTC_DAY_MS;
+}
+
+interface BinanceDailyRef {
+  dayStartMs: number;
+  open: number;
+  high: number;
+  low: number;
+}
+
+const binanceDailyRefCache = new Map<string, BinanceDailyRef>();
+const binanceDailyRefInflight = new Map<string, Promise<BinanceDailyRef | null>>();
+const binanceDailyRefFailedAt = new Map<string, number>();
+
+function getBinanceDailyKey(source: BinanceSource, providerSymbol: string): string {
+  return `${source}:${providerSymbol.toUpperCase()}`;
+}
+
+function recordBinanceDailyRef(
+  source: BinanceSource,
+  providerSymbol: string,
+  dayStartMs: number,
+  open: number,
+  high: number,
+  low: number
+): BinanceDailyRef | null {
+  if (!Number.isFinite(open) || open <= 0) return null;
+  const upper = providerSymbol.toUpperCase();
+  const key = getBinanceDailyKey(source, upper);
+  const normalizedDay = getUtcDayStartMs(dayStartMs);
+  const safeHigh = Number.isFinite(high) ? high : open;
+  const safeLow = Number.isFinite(low) ? low : open;
+  const prev = binanceDailyRefCache.get(key);
+  const next: BinanceDailyRef =
+    prev && prev.dayStartMs === normalizedDay
+      ? {
+          dayStartMs: normalizedDay,
+          open,
+          high: Math.max(prev.high, safeHigh),
+          low: Math.min(prev.low, safeLow),
+        }
+      : {
+          dayStartMs: normalizedDay,
+          open,
+          high: safeHigh,
+          low: safeLow,
+        };
+  binanceDailyRefFailedAt.delete(key);
+  binanceDailyRefCache.set(key, next);
+  return next;
+}
+
+function applyBinanceDailyRef(
+  source: BinanceSource,
+  providerSymbol: string,
+  price: number,
+  fallbackChange: number,
+  fallbackPct: number,
+  fallbackHigh: number,
+  fallbackLow: number
+): { priceChange: number; priceChangePercent: number; highPrice: number; lowPrice: number } {
+  const ref = binanceDailyRefCache.get(getBinanceDailyKey(source, providerSymbol));
+  if (ref && ref.dayStartMs === getUtcDayStartMs() && ref.open > 0) {
+    ref.high = Math.max(ref.high, price);
+    ref.low = Math.min(ref.low, price);
+    const priceChange = price - ref.open;
+    const priceChangePercent = (priceChange / ref.open) * 100;
+    return {
+      priceChange,
+      priceChangePercent,
+      highPrice: ref.high,
+      lowPrice: ref.low,
+    };
+  }
+  return {
+    priceChange: fallbackChange,
+    priceChangePercent: fallbackPct,
+    highPrice: fallbackHigh,
+    lowPrice: fallbackLow,
+  };
+}
+
+async function fetchSingleBinanceDailyRef(
+  source: BinanceSource,
+  providerSymbol: string
+): Promise<BinanceDailyRef | null> {
+  const upper = providerSymbol.toUpperCase();
+  const key = getBinanceDailyKey(source, upper);
+  const todayStart = getUtcDayStartMs();
+  const cached = binanceDailyRefCache.get(key);
+  if (cached && cached.dayStartMs === todayStart) return cached;
+
+  const failedAt = binanceDailyRefFailedAt.get(key) ?? 0;
+  if (Date.now() - failedAt < DAILY_REF_RETRY_COOLDOWN_MS) return null;
+
+  const inflight = binanceDailyRefInflight.get(key);
+  if (inflight) return inflight;
+
+  const promise = (async () => {
+    try {
+      const pathQuery = `symbol=${encodeURIComponent(upper)}&interval=1d&limit=1`;
+      let raw: unknown[][];
+      if (source === 'binance_spot') {
+        const res = await fetchSpotWithFallback(`/api/v3/klines?${pathQuery}`, 8000);
+        raw = (await res.json()) as unknown[][];
+      } else if (source === 'binance_fapi') {
+        raw = await fetchJsonWithFallback<unknown[][]>(
+          FAPI_REST_BASES,
+          `/fapi/v1/klines?${pathQuery}`,
+          8000
+        );
+      } else {
+        raw = await fetchJsonWithFallback<unknown[][]>(
+          DAPI_REST_BASES,
+          `/dapi/v1/klines?${pathQuery}`,
+          8000
+        );
+      }
+      if (!Array.isArray(raw) || raw.length === 0) {
+        binanceDailyRefFailedAt.set(key, Date.now());
+        return null;
+      }
+      const k = raw[raw.length - 1];
+      const openTime = Number(k[0]);
+      const open = Number(k[1]);
+      const high = Number(k[2]);
+      const low = Number(k[3]);
+      const recorded = recordBinanceDailyRef(source, upper, openTime, open, high, low);
+      if (!recorded) {
+        binanceDailyRefFailedAt.set(key, Date.now());
+      }
+      return recorded;
+    } catch {
+      binanceDailyRefFailedAt.set(key, Date.now());
+      return null;
+    } finally {
+      binanceDailyRefInflight.delete(key);
+    }
+  })();
+
+  binanceDailyRefInflight.set(key, promise);
+  return promise;
+}
+
+async function ensureBinanceDailyRefsBatch(
+  source: BinanceSource,
+  infos: SymbolInfo[]
+): Promise<void> {
+  if (infos.length === 0) return;
+  const todayStart = getUtcDayStartMs();
+  const missing: string[] = [];
+  const seen = new Set<string>();
+  for (const info of infos) {
+    const upper = info.providerSymbol.toUpperCase();
+    if (seen.has(upper)) continue;
+    seen.add(upper);
+    const cached = binanceDailyRefCache.get(getBinanceDailyKey(source, upper));
+    if (!cached || cached.dayStartMs !== todayStart) {
+      missing.push(upper);
+    }
+  }
+  if (missing.length === 0) return;
+
+  const concurrency = 6;
+  let idx = 0;
+  async function worker() {
+    while (idx < missing.length) {
+      const sym = missing[idx++];
+      await fetchSingleBinanceDailyRef(source, sym);
+    }
+  }
+  const workers = Array.from({ length: Math.min(concurrency, missing.length) }, () => worker());
+  await Promise.all(workers);
+}
+
 interface Binance24hRaw {
   symbol: string;
   lastPrice: string;
+  openPrice?: string;
+  openTime?: number;
   priceChange: string;
   priceChangePercent: string;
   highPrice: string;
@@ -1118,16 +1320,41 @@ const fapiAllCache: { ts: number; map: Map<string, Binance24hRaw> } = { ts: 0, m
 const dapiAllCache: { ts: number; map: Map<string, Binance24hRaw> } = { ts: 0, map: new Map() };
 const yahooTickerCache = new Map<string, { ts: number; ticker: TickerData }>();
 
-function mapBinance24h(canonicalSymbol: string, d: Binance24hRaw): TickerData {
+function mapBinance24h(
+  canonicalSymbol: string,
+  d: Binance24hRaw,
+  source?: BinanceSource,
+  providerSymbol?: string
+): TickerData {
   const price = Number(d.lastPrice);
+  const fallbackChange = Number(d.priceChange);
+  const fallbackPct = Number(d.priceChangePercent);
+  const fallbackHigh = Number(d.highPrice);
+  const fallbackLow = Number(d.lowPrice);
+  const daily = source
+    ? applyBinanceDailyRef(
+        source,
+        providerSymbol ?? d.symbol,
+        price,
+        fallbackChange,
+        fallbackPct,
+        fallbackHigh,
+        fallbackLow
+      )
+    : {
+        priceChange: fallbackChange,
+        priceChangePercent: fallbackPct,
+        highPrice: fallbackHigh,
+        lowPrice: fallbackLow,
+      };
   lastDemoPriceMap.set(canonicalSymbol, price);
   return {
     symbol: canonicalSymbol,
     price,
-    priceChange: Number(d.priceChange),
-    priceChangePercent: Number(d.priceChangePercent),
-    highPrice: Number(d.highPrice),
-    lowPrice: Number(d.lowPrice),
+    priceChange: daily.priceChange,
+    priceChangePercent: daily.priceChangePercent,
+    highPrice: daily.highPrice,
+    lowPrice: daily.lowPrice,
     volume: Number(d.volume),
     quoteVolume: Number(d.quoteVolume),
     lastDirection: 'flat',
@@ -1164,10 +1391,18 @@ async function fetchSpotTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]>
   for (const chunk of chunks) {
     try {
       const encoded = encodeURIComponent(JSON.stringify(chunk.map((c) => c.providerSymbol.toUpperCase())));
-      const res = await fetchSpotWithFallback(`/api/v3/ticker/24hr?symbols=${encoded}`);
+      const res = await fetchSpotWithFallback(`/api/v3/ticker/tradingDay?symbols=${encoded}`);
       const data = (await res.json()) as Binance24hRaw[];
       for (const d of data) {
-        results.push(mapBinance24h(d.symbol, d));
+        recordBinanceDailyRef(
+          'binance_spot',
+          d.symbol,
+          typeof d.openTime === 'number' ? d.openTime : Date.now(),
+          Number(d.openPrice),
+          Number(d.highPrice),
+          Number(d.lowPrice)
+        );
+        results.push(mapBinance24h(d.symbol, d, 'binance_spot', d.symbol));
       }
     } catch {
       // Fallback to cached all-tickers endpoint (handles invalid/mixed symbol 400 errors)
@@ -1178,9 +1413,17 @@ async function fetchSpotTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]>
           spotAllCache.map = new Map(all.map((x) => [x.symbol, x]));
           spotAllCache.ts = Date.now();
         }
+        const matched: { info: SymbolInfo; hit: Binance24hRaw }[] = [];
         for (const info of chunk) {
           const hit = spotAllCache.map.get(info.providerSymbol.toUpperCase());
-          if (hit) results.push(mapBinance24h(info.symbol, hit));
+          if (hit) matched.push({ info, hit });
+        }
+        await ensureBinanceDailyRefsBatch(
+          'binance_spot',
+          matched.map((m) => m.info)
+        );
+        for (const { info, hit } of matched) {
+          results.push(mapBinance24h(info.symbol, hit, 'binance_spot', info.providerSymbol));
         }
       } catch {
         for (const info of chunk) results.push(makeDemoTicker(info.symbol));
@@ -1193,28 +1436,37 @@ async function fetchSpotTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]>
 async function fetchFapiTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]> {
   if (infos.length === 0) return [];
   try {
+    const dailyPromise = ensureBinanceDailyRefsBatch('binance_fapi', infos);
     if (infos.length === 1) {
       const info = infos[0];
-      const d = await fetchJsonWithFallback<Binance24hRaw>(
-        FAPI_REST_BASES,
-        `/fapi/v1/ticker/24hr?symbol=${encodeURIComponent(info.providerSymbol.toUpperCase())}`,
-        8000
-      );
-      return [mapBinance24h(info.symbol, d)];
+      const [d] = await Promise.all([
+        fetchJsonWithFallback<Binance24hRaw>(
+          FAPI_REST_BASES,
+          `/fapi/v1/ticker/24hr?symbol=${encodeURIComponent(info.providerSymbol.toUpperCase())}`,
+          8000
+        ),
+        dailyPromise,
+      ]);
+      return [mapBinance24h(info.symbol, d, 'binance_fapi', info.providerSymbol)];
     }
     if (Date.now() - fapiAllCache.ts > 4000 || fapiAllCache.map.size === 0) {
-      const all = await fetchJsonWithFallback<Binance24hRaw[]>(
-        FAPI_REST_BASES,
-        '/fapi/v1/ticker/24hr',
-        10000
-      );
+      const [all] = await Promise.all([
+        fetchJsonWithFallback<Binance24hRaw[]>(
+          FAPI_REST_BASES,
+          '/fapi/v1/ticker/24hr',
+          10000
+        ),
+        dailyPromise,
+      ]);
       fapiAllCache.map = new Map(all.map((x) => [x.symbol, x]));
       fapiAllCache.ts = Date.now();
+    } else {
+      await dailyPromise;
     }
     const out: TickerData[] = [];
     for (const info of infos) {
       const hit = fapiAllCache.map.get(info.providerSymbol.toUpperCase());
-      if (hit) out.push(mapBinance24h(info.symbol, hit));
+      if (hit) out.push(mapBinance24h(info.symbol, hit, 'binance_fapi', info.providerSymbol));
     }
     return out;
   } catch {
@@ -1225,19 +1477,25 @@ async function fetchFapiTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]>
 async function fetchDapiTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]> {
   if (infos.length === 0) return [];
   try {
+    const dailyPromise = ensureBinanceDailyRefsBatch('binance_dapi', infos);
     if (Date.now() - dapiAllCache.ts > 4000 || dapiAllCache.map.size === 0) {
-      const all = await fetchJsonWithFallback<Binance24hRaw[]>(
-        DAPI_REST_BASES,
-        '/dapi/v1/ticker/24hr',
-        10000
-      );
+      const [all] = await Promise.all([
+        fetchJsonWithFallback<Binance24hRaw[]>(
+          DAPI_REST_BASES,
+          '/dapi/v1/ticker/24hr',
+          10000
+        ),
+        dailyPromise,
+      ]);
       dapiAllCache.map = new Map(all.map((x) => [x.symbol, x]));
       dapiAllCache.ts = Date.now();
+    } else {
+      await dailyPromise;
     }
     const out: TickerData[] = [];
     for (const info of infos) {
       const hit = dapiAllCache.map.get(info.providerSymbol.toUpperCase());
-      if (hit) out.push(mapBinance24h(info.symbol, hit));
+      if (hit) out.push(mapBinance24h(info.symbol, hit, 'binance_dapi', info.providerSymbol));
     }
     return out;
   } catch {
@@ -1574,6 +1832,21 @@ class KlineWebSocketManager {
             volume: Number(k.v),
           };
           lastDemoPriceMap.set(info.symbol, candle.close);
+          if (
+            interval === '1d' &&
+            (info.source === 'binance_spot' ||
+              info.source === 'binance_fapi' ||
+              info.source === 'binance_dapi')
+          ) {
+            recordBinanceDailyRef(
+              info.source,
+              info.providerSymbol,
+              k.t,
+              candle.open,
+              candle.high,
+              candle.low
+            );
+          }
           entry.callbacks.forEach((cb) => cb(candle, k.x));
         } catch {
           // Ignore malformed WS message
@@ -1837,52 +2110,59 @@ class TickerWebSocketManager {
             q: string;
           }[];
           if (!Array.isArray(arr)) return;
+          const source: BinanceSource =
+            kind === 'spot'
+              ? 'binance_spot'
+              : kind === 'fapi'
+              ? 'binance_fapi'
+              : 'binance_dapi';
+          const todayStart = getUtcDayStartMs();
           const updates: Partial<TickerData>[] = [];
           for (const item of arr) {
             const symUpper = item.s.toUpperCase();
-            const close = Number(item.c);
-            const open = Number(item.o);
-            const change = close - open;
-            const pct = open > 0 ? (change / open) * 100 : 0;
-
+            let targetSymbols: string[] | null = null;
             if (kind === 'spot') {
               if (this.spotSymbols.size > 0 && !this.spotSymbols.has(symUpper)) continue;
-              updates.push({
-                symbol: symUpper,
-                price: close,
-                priceChange: change,
-                priceChangePercent: pct,
-                highPrice: Number(item.h),
-                lowPrice: Number(item.l),
-                volume: Number(item.v),
-                quoteVolume: Number(item.q),
-              });
+              targetSymbols = [symUpper];
             } else if (kind === 'fapi') {
               const canonicals = this.fapiProviderToCanonicals.get(symUpper);
               if (!canonicals || canonicals.length === 0) continue;
-              for (const canonical of canonicals) {
-                updates.push({
-                  symbol: canonical,
-                  price: close,
-                  priceChange: change,
-                  priceChangePercent: pct,
-                  highPrice: Number(item.h),
-                  lowPrice: Number(item.l),
-                  volume: Number(item.v),
-                  quoteVolume: Number(item.q),
-                });
-              }
+              targetSymbols = canonicals;
             } else {
               if (!this.dapiSymbols.has(symUpper)) continue;
+              targetSymbols = [symUpper];
+            }
+
+            const close = Number(item.c);
+            const open = Number(item.o);
+            const cachedRef = binanceDailyRefCache.get(getBinanceDailyKey(source, symUpper));
+            if (!cachedRef || cachedRef.dayStartMs !== todayStart) {
+              void fetchSingleBinanceDailyRef(source, symUpper);
+            }
+            const fallbackChange = close - open;
+            const fallbackPct = open > 0 ? (fallbackChange / open) * 100 : 0;
+            const daily = applyBinanceDailyRef(
+              source,
+              symUpper,
+              close,
+              fallbackChange,
+              fallbackPct,
+              Number(item.h),
+              Number(item.l)
+            );
+            const vol = Number(item.v);
+            const qVol = Number(item.q);
+
+            for (const sym of targetSymbols) {
               updates.push({
-                symbol: symUpper,
+                symbol: sym,
                 price: close,
-                priceChange: change,
-                priceChangePercent: pct,
-                highPrice: Number(item.h),
-                lowPrice: Number(item.l),
-                volume: Number(item.v),
-                quoteVolume: Number(item.q),
+                priceChange: daily.priceChange,
+                priceChangePercent: daily.priceChangePercent,
+                highPrice: daily.highPrice,
+                lowPrice: daily.lowPrice,
+                volume: vol,
+                quoteVolume: qVol,
               });
             }
           }

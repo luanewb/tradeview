@@ -1,4 +1,4 @@
-# TradeView (`v1.0.21`)
+# TradeView (`v1.0.22`)
 
 A TradingView Supercharts-inspired multi-market charting web application built with **React 19 + TypeScript + Vite + Tailwind CSS + Lightweight Charts v5**, powered by live **Binance Spot & Futures REST/WebSocket** and **Yahoo Finance** market data.
 
