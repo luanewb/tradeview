@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
+import { isFibGannTool } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { DrawingTool, FavoriteDrawingTool } from '../../types/trading';
 import {
@@ -8,13 +9,27 @@ import {
   CrosshairIcon,
   ExtendedLineIcon,
   EyeIcon,
+  FibArcsIcon,
+  FibChannelIcon,
+  FibCirclesIcon,
+  FibExtensionIcon,
   FibRetracementIcon,
+  FibSpeedFanIcon,
+  FibSpiralIcon,
+  FibTimeZoneIcon,
+  FibTrendTimeIcon,
+  FibWedgeIcon,
+  GannBoxIcon,
+  GannFanIcon,
+  GannSquareFixedIcon,
+  GannSquareIcon,
   HorizontalLineIcon,
   HorizontalRayIcon,
   InfoLineIcon,
   LockIcon,
   MagnetIcon,
   MeasureIcon,
+  PitchfanIcon,
   RayIcon,
   RectangleIcon,
   StarIcon,
@@ -26,12 +41,14 @@ import {
   VerticalLineIcon,
 } from '../icons/TvIcons';
 
-const LINE_TOOLS: {
+interface FlyoutToolItem {
   tool: FavoriteDrawingTool;
   label: string;
   shortcut?: string;
   renderIcon: (size: number) => React.ReactNode;
-}[] = [
+}
+
+const LINE_TOOLS: FlyoutToolItem[] = [
   { tool: 'trendline', label: 'Trendline', shortcut: 'Alt + T', renderIcon: (s) => <TrendLineIcon size={s} /> },
   { tool: 'ray', label: 'Ray', renderIcon: (s) => <RayIcon size={s} /> },
   { tool: 'infoline', label: 'Info line', renderIcon: (s) => <InfoLineIcon size={s} /> },
@@ -42,6 +59,29 @@ const LINE_TOOLS: {
   { tool: 'vline', label: 'Vertical line', shortcut: 'Alt + V', renderIcon: (s) => <VerticalLineIcon size={s} /> },
   { tool: 'crossline', label: 'Crossline', shortcut: 'Alt + C', renderIcon: (s) => <CrossLineIcon size={s} /> },
 ];
+
+const FIB_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'fibonacci', label: 'Fib retracement', shortcut: 'Alt + F', renderIcon: (s) => <FibRetracementIcon size={s} /> },
+  { tool: 'fib_extension', label: 'Trend-based fib extension', renderIcon: (s) => <FibExtensionIcon size={s} /> },
+  { tool: 'fib_channel', label: 'Fib channel', renderIcon: (s) => <FibChannelIcon size={s} /> },
+  { tool: 'fib_timezone', label: 'Fib time zone', renderIcon: (s) => <FibTimeZoneIcon size={s} /> },
+  { tool: 'fib_speed_fan', label: 'Fib speed resistance fan', renderIcon: (s) => <FibSpeedFanIcon size={s} /> },
+  { tool: 'fib_trend_time', label: 'Trend-based fib time', renderIcon: (s) => <FibTrendTimeIcon size={s} /> },
+  { tool: 'fib_circles', label: 'Fib circles', renderIcon: (s) => <FibCirclesIcon size={s} /> },
+  { tool: 'fib_spiral', label: 'Fib spiral', renderIcon: (s) => <FibSpiralIcon size={s} /> },
+  { tool: 'fib_arcs', label: 'Fib speed resistance arcs', renderIcon: (s) => <FibArcsIcon size={s} /> },
+  { tool: 'fib_wedge', label: 'Fib wedge', renderIcon: (s) => <FibWedgeIcon size={s} /> },
+  { tool: 'pitchfan', label: 'Pitchfan', renderIcon: (s) => <PitchfanIcon size={s} /> },
+];
+
+const GANN_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'gann_box', label: 'Gann box', renderIcon: (s) => <GannBoxIcon size={s} /> },
+  { tool: 'gann_square_fixed', label: 'Gann square fixed', renderIcon: (s) => <GannSquareFixedIcon size={s} /> },
+  { tool: 'gann_square', label: 'Gann square', renderIcon: (s) => <GannSquareIcon size={s} /> },
+  { tool: 'gann_fan', label: 'Gann fan', renderIcon: (s) => <GannFanIcon size={s} /> },
+];
+
+const ALL_FIB_GANN_ITEMS: FlyoutToolItem[] = [...FIB_MENU_ITEMS, ...GANN_MENU_ITEMS];
 
 export const DrawingToolbar: React.FC = () => {
   const {
@@ -90,12 +130,15 @@ export const DrawingToolbar: React.FC = () => {
   );
 
   const [lastLineTool, setLastLineTool] = useState<DrawingTool>('trendline');
-  const [openFlyout, setOpenFlyout] = useState<'lines' | 'trash' | null>(null);
+  const [lastFibGannTool, setLastFibGannTool] = useState<DrawingTool>('fibonacci');
+  const [openFlyout, setOpenFlyout] = useState<'lines' | 'fibgann' | 'trash' | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (LINE_TOOLS.some((l) => l.tool === activeTool)) {
       setLastLineTool(activeTool);
+    } else if (isFibGannTool(activeTool)) {
+      setLastFibGannTool(activeTool);
     }
   }, [activeTool]);
 
@@ -113,8 +156,56 @@ export const DrawingToolbar: React.FC = () => {
   const lineIcon = lineMeta ? lineMeta.renderIcon(28) : <TrendLineIcon size={28} />;
   const isLineActive = LINE_TOOLS.some((l) => l.tool === activeTool);
 
+  const fibGannMeta = ALL_FIB_GANN_ITEMS.find((l) => l.tool === lastFibGannTool);
+  const fibGannIcon = fibGannMeta ? fibGannMeta.renderIcon(28) : <FibRetracementIcon size={28} />;
+  const isFibGannActive = isFibGannTool(activeTool);
+
   const btnCls = (active: boolean) =>
     `tv-btn tv-tool-btn relative h-[38px] w-[40px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`;
+
+  const renderFlyoutRow = (item: FlyoutToolItem, onPick: () => void, testIdPrefix: string) => {
+    const isFav = favoriteTools.includes(item.tool);
+    const isCur = activeTool === item.tool;
+    return (
+      <div
+        key={item.tool}
+        className="group/row flex cursor-pointer items-center gap-2.5 px-3 py-[6px] text-[13px] transition-colors hover:bg-[var(--tv-bg-hover)]"
+        style={{
+          color: isCur ? 'var(--tv-accent)' : 'var(--tv-text-primary)',
+        }}
+        onClick={onPick}
+        data-testid={`${testIdPrefix}-${item.tool}`}
+      >
+        <span className="shrink-0">{item.renderIcon(24)}</span>
+        <span className="flex-1 truncate font-medium">{item.label}</span>
+        {item.shortcut && (
+          <span
+            className="shrink-0 text-[11px]"
+            style={{ color: 'var(--tv-text-muted)' }}
+          >
+            {item.shortcut}
+          </span>
+        )}
+        <button
+          type="button"
+          className={`ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded transition-opacity hover:bg-[var(--tv-bg-panel)] ${
+            isFav ? 'opacity-100' : 'opacity-0 group-hover/row:opacity-100'
+          }`}
+          style={{
+            color: isFav ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleFavoriteTool(item.tool);
+          }}
+          title={isFav ? 'Remove from favorites' : 'Add to favorites'}
+          data-testid={`star-tool-${item.tool}`}
+        >
+          <StarIcon size={16} filled={isFav} />
+        </button>
+      </div>
+    );
+  };
 
   const handleStarContext = (e: React.MouseEvent, tool: FavoriteDrawingTool) => {
     e.preventDefault();
@@ -233,16 +324,80 @@ export const DrawingToolbar: React.FC = () => {
         )}
       </div>
 
-      {/* Fib Retracement */}
-      <button
-        className={btnCls(activeTool === 'fibonacci')}
-        onClick={() => setActiveTool('fibonacci')}
-        onContextMenu={(e) => handleStarContext(e, 'fibonacci')}
-        title="Fib Retracement ( Alt+F ) · Right-click to ★ Favorite"
-        data-testid="tool-fibonacci"
-      >
-        <FibRetracementIcon size={28} />
-      </button>
+      {/* Fib & Gann Group (11 FIBONACCI + 4 GANN) */}
+      <div className="group relative flex items-center">
+        <button
+          className={btnCls(isFibGannActive)}
+          onClick={() => setActiveTool(lastFibGannTool)}
+          title={fibGannMeta?.label ?? 'Fib retracement (Alt + F)'}
+          data-testid="tool-fibgann-group"
+        >
+          {fibGannIcon}
+        </button>
+        <button
+          className="absolute -right-[7px] flex h-[30px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100"
+          style={{
+            color: 'var(--tv-text-secondary)',
+            opacity: openFlyout === 'fibgann' ? 1 : undefined,
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpenFlyout(openFlyout === 'fibgann' ? null : 'fibgann');
+          }}
+          title="Fib & Gann menu"
+          data-testid="tool-fibgann-flyout-btn"
+        >
+          <ChevronRight size={11} />
+        </button>
+
+        {openFlyout === 'fibgann' && (
+          <div
+            className="tv-modal-enter absolute left-[52px] top-0 z-50 max-h-[calc(100vh-80px)] w-[290px] overflow-y-auto rounded-md py-1.5"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border-strong)',
+              boxShadow: 'var(--tv-shadow)',
+            }}
+            data-testid="fibgann-flyout-menu"
+          >
+            <div
+              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
+              style={{ color: 'var(--tv-text-muted)' }}
+            >
+              FIBONACCI
+            </div>
+            {FIB_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastFibGannTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'fibgann-tool'
+              )
+            )}
+            <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+            <div
+              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
+              style={{ color: 'var(--tv-text-muted)' }}
+            >
+              GANN
+            </div>
+            {GANN_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastFibGannTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'fibgann-tool'
+              )
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Rectangle */}
       <button

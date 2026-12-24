@@ -1,4 +1,4 @@
-# TradeView (`v1.0.4`)
+# TradeView (`v1.0.5`)
 
 A TradingView Supercharts-inspired crypto charting web application built with **React 19 + TypeScript + Vite + Tailwind CSS + Lightweight Charts v5**, powered by live **Binance REST & WebSocket** market data.
 
@@ -12,7 +12,7 @@ A TradingView Supercharts-inspired crypto charting web application built with **
   - Overlays: `SMA`, `EMA`, `Bollinger Bands`, `VWAP`, `Volume`.
   - Oscillators (native sub-panes): `RSI`, `MACD`.
   - Hover eye/settings/remove controls and inline parameter editor.
-- **Interactive Drawing Tools**: Trend Line, Ray, Extended Line, Horizontal Line, Vertical Line, Fibonacci Retracement, Rectangle, Text, Measure ruler, Weak Magnet, Stay in Drawing Mode, Lock/Hide, Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), and inline style toolbar.
+- **Interactive Drawing Tools**: 9 Line tools (Trend Line, Ray, Info Line, Extended Line, Trend Angle, Horizontal Line, Horizontal Ray, Vertical Line, Crossline), 11 Fibonacci tools (Retracement, Trend-based Extension, Channel, Time Zone, Speed Resistance Fan, Trend-based Time, Circles, Spiral, Speed Resistance Arcs, Wedge, Pitchfan), 4 Gann tools (Box, Square Fixed, Square, Fan), Rectangle, Text, Measure ruler, Favorites toolbar, Weak Magnet, Stay in Drawing Mode, Lock/Hide, Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), inline style toolbar, and full per-level settings modal.
 - **Multi-Chart Layouts**: `1`, `2V`, `2H`, and `2×2` with optional crosshair sync.
 - **Right Sidebar**: Live Watchlist with flash animations & Symbol Details, Price Alerts (with chart lines, sound chime & toast), Order Ticket, and Object Tree.
 - **Paper Trading**: `$100,000` simulated account with Market/Limit orders, TP/SL auto-execution, instant chart `SELL`/`BUY` buttons, Entry/TP/SL lines on chart, Positions, Open Orders, and Trade History.

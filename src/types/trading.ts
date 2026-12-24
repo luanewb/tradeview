@@ -67,10 +67,30 @@ export type DrawingTool =
   | 'crossline'
   | 'rectangle'
   | 'fibonacci'
+  | 'fib_extension'
+  | 'fib_channel'
+  | 'fib_timezone'
+  | 'fib_speed_fan'
+  | 'fib_trend_time'
+  | 'fib_circles'
+  | 'fib_spiral'
+  | 'fib_arcs'
+  | 'fib_wedge'
+  | 'pitchfan'
+  | 'gann_box'
+  | 'gann_square_fixed'
+  | 'gann_square'
+  | 'gann_fan'
   | 'measure'
   | 'text';
 
 export type FavoriteDrawingTool = Exclude<DrawingTool, 'cursor'>;
+
+export interface FibLevelConfig {
+  level: number;
+  enabled: boolean;
+  color: string;
+}
 
 export interface DrawingPoint {
   time: number;
@@ -119,6 +139,11 @@ export interface DrawingObject {
   showPriceLabel?: boolean; // default true
   extendLeft?: boolean;
   extendRight?: boolean;
+  showBackground?: boolean; // default true
+  bgOpacity?: number; // 0..100, default 12
+  showLabels?: boolean; // default true
+  reverse?: boolean; // default false
+  customLevels?: FibLevelConfig[];
   visibility?: DrawingVisibility;
   visible: boolean;
   locked: boolean;

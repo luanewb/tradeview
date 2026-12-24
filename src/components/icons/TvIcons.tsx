@@ -304,3 +304,163 @@ export const StarIcon: React.FC<IconProps & { filled?: boolean }> = ({
     <path d="M12 3.2l2.68 5.43 6 .87-4.34 4.23 1.02 5.97L12 16.88l-5.36 2.82 1.02-5.97-4.34-4.23 6-.87L12 3.2z" />
   </svg>
 );
+
+export const FibExtensionIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.8 14.2L12.6 7.5" />
+    <path d="M12.2 7.8L9 17.5" />
+    <path d="M11 18.5H23.5" />
+    <path d="M4.5 14H23.5" strokeOpacity="0.65" />
+    <path d="M11 22.5H23.5" />
+    <circle cx="5.5" cy="15.5" r="1.9" fill="none" />
+    <circle cx="13.5" cy="6" r="1.9" fill="none" />
+    <circle cx="8.5" cy="19" r="1.9" fill="none" />
+  </svg>
+);
+
+export const FibChannelIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+    <path d="M7 15.5L17.5 6.5" />
+    <path d="M9.5 19L20.5 9.5" />
+    <path d="M12 22.5L23.5 12.5" />
+    <circle cx="5.5" cy="16.8" r="1.9" fill="none" />
+    <circle cx="19" cy="5.2" r="1.9" fill="none" />
+    <circle cx="8.2" cy="20.3" r="1.9" fill="none" />
+  </svg>
+);
+
+export const FibTimeZoneIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+    <path d="M5.5 5V23" />
+    <path d="M10.5 5V23" />
+    <path d="M16.5 5V23" />
+    <path d="M22.5 5V23" />
+    <path d="M6.8 10.5L15.2 17.5" strokeOpacity="0.7" />
+    <circle cx="5.5" cy="9.5" r="1.8" fill="none" />
+    <circle cx="16.5" cy="18.5" r="1.8" fill="none" />
+  </svg>
+);
+
+export const FibSpeedFanIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.5 21.5H23" />
+    <path d="M6.5 21.5V5.5" />
+    <path d="M13 6V21.5" strokeOpacity="0.55" />
+    <path d="M6.5 13H22" strokeOpacity="0.55" />
+    <path d="M8 20L19.5 8.5" />
+    <path d="M8 20.5L22.5 14" />
+    <path d="M7.5 19.5L14 6.5" />
+    <circle cx="6.5" cy="21.5" r="1.9" fill="none" />
+    <circle cx="21" cy="7" r="1.9" fill="none" />
+  </svg>
+);
+
+export const FibTrendTimeIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5.5 6.5L8.2 17.5" />
+    <path d="M10.2 18.8L13.6 15.6" />
+    <path d="M15.5 5.5V22.5" />
+    <path d="M19 5.5V22.5" />
+    <path d="M22.5 5.5V22.5" />
+    <circle cx="5.2" cy="5.5" r="1.7" fill="none" />
+    <circle cx="8.8" cy="19.5" r="1.7" fill="none" />
+    <circle cx="15.2" cy="14.2" r="1.7" fill="none" />
+  </svg>
+);
+
+export const FibCirclesIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+    <circle cx="13.5" cy="14.5" r="3" />
+    <circle cx="13.5" cy="14.5" r="6" />
+    <circle cx="13.5" cy="14.5" r="9.2" />
+    <circle cx="19.5" cy="7.5" r="1.8" fill="none" />
+  </svg>
+);
+
+export const FibSpiralIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M14 14.5c0-1.2 1-2.2 2.2-2.2 2 0 3.5 1.8 3.5 4 0 3.1-2.7 5.5-6 5.5-4.3 0-7.7-3.6-7.7-8.1 0-5.4 4.4-9.5 10-9.5 1.4 0 2.7.2 3.8.7" />
+    <circle cx="14" cy="14.5" r="1.6" fill="none" />
+    <circle cx="21.2" cy="5.8" r="1.8" fill="none" />
+  </svg>
+);
+
+export const FibArcsIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+    <path d="M5 10a9 9 0 0 0 18 0" />
+    <path d="M8.2 10a5.8 5.8 0 0 0 11.6 0" />
+    <path d="M11.3 10a2.7 2.7 0 0 0 5.4 0" />
+    <circle cx="14" cy="10" r="1.5" fill="none" />
+    <circle cx="14" cy="19" r="1.7" fill="none" />
+  </svg>
+);
+
+export const FibWedgeIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+    <path d="M6.5 6.5V21.5" />
+    <path d="M6.5 21.5H21.5" />
+    <path d="M6.5 15.5a6 6 0 0 1 6 6" />
+    <path d="M6.5 11.5a10 10 0 0 1 10 10" />
+    <path d="M6.5 7.5a14 14 0 0 1 14 14" />
+    <circle cx="6.5" cy="5.5" r="1.7" fill="none" />
+    <circle cx="6.5" cy="21.5" r="1.7" fill="none" />
+    <circle cx="22" cy="21.5" r="1.7" fill="none" />
+  </svg>
+);
+
+export const PitchfanIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+    <path d="M7 20.5L13.5 6.5" />
+    <path d="M7 20.5L18.5 8.5" />
+    <path d="M7 20.5L22.5 13" />
+    <path d="M7 20.5L22.5 19" />
+    <path d="M12.5 10L20.5 16" strokeOpacity="0.65" />
+    <circle cx="5.8" cy="21.2" r="1.8" fill="none" />
+    <circle cx="11.5" cy="9" r="1.8" fill="none" />
+    <circle cx="21.5" cy="17" r="1.8" fill="none" />
+  </svg>
+);
+
+export const GannBoxIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="6" y="6" width="16" height="16" rx="0.5" />
+    <path d="M11.3 6V22M16.7 6V22M6 11.3H22M6 16.7H22" />
+    <circle cx="6" cy="22" r="1.9" fill="none" />
+    <circle cx="22" cy="6" r="1.9" fill="none" />
+  </svg>
+);
+
+export const GannSquareFixedIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="6" y="6" width="16" height="16" rx="0.5" />
+    <path d="M6 22L22 6M6 6L22 22" strokeOpacity="0.7" />
+    <path d="M14 6V22M6 14H22" strokeOpacity="0.7" />
+    <path d="M6 22A16 16 0 0 1 22 6" strokeOpacity="0.65" />
+    <circle cx="6" cy="22" r="1.9" fill="none" />
+    <circle cx="22" cy="6" r="1.9" fill="none" />
+  </svg>
+);
+
+export const GannSquareIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <rect x="5.5" y="6.5" width="17" height="15" rx="0.5" />
+    <path d="M5.5 21.5L22.5 6.5" />
+    <path d="M5.5 21.5L14 6.5M5.5 21.5L22.5 14" strokeOpacity="0.7" />
+    <path d="M5.5 14H22.5M14 6.5V21.5" strokeOpacity="0.6" />
+    <path d="M5.5 11.5A12 10 0 0 1 18 21.5" strokeOpacity="0.6" />
+    <circle cx="5.5" cy="21.5" r="1.9" fill="none" />
+    <circle cx="22.5" cy="6.5" r="1.9" fill="none" />
+  </svg>
+);
+
+export const GannFanIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round">
+    <path d="M6.8 20.5L10.5 5.5" />
+    <path d="M7.2 20.5L15 6" />
+    <path d="M7.5 20.2L20.2 7.5" />
+    <path d="M7.5 20.8L22.5 13" />
+    <path d="M7.8 21.2L22.5 18.2" />
+    <circle cx="6" cy="21.5" r="1.9" fill="none" />
+    <circle cx="21.2" cy="6.5" r="1.9" fill="none" />
+  </svg>
+);

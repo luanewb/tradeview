@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
 import { useShallow } from 'zustand/react/shallow';
-import { FIB_LEVELS, INTERVAL_SECONDS } from '../../constants/defaults';
+import { INTERVAL_SECONDS } from '../../constants/defaults';
+import { getRequiredPointCount, isFibGannTool } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { Candle, DrawingObject, DrawingPoint, Interval } from '../../types/trading';
 import { formatPrice } from '../../utils/indicators';
 import { DrawingStyleToolbar } from './DrawingStyleToolbar';
+import { renderFibGannShape } from './FibGannRenderer';
 
 interface DrawingOverlayProps {
   chart: IChartApi | null;
@@ -38,6 +40,43 @@ function isVisibleOnInterval(d: DrawingObject, interval: Interval): boolean {
   return true;
 }
 
+function timeToXCoord(
+  time: number,
+  chart: IChartApi,
+  candles: Candle[],
+  stepSec: number
+): number | null {
+  if (candles.length === 0) return null;
+
+  const first = candles[0].time;
+  const lastIdx = candles.length - 1;
+  const last = candles[lastIdx].time;
+
+  let logical: number;
+  if (time <= first) {
+    logical = (time - first) / stepSec;
+  } else if (time >= last) {
+    logical = lastIdx + (time - last) / stepSec;
+  } else {
+    let lo = 0;
+    let hi = lastIdx;
+    while (lo < hi - 1) {
+      const mid = (lo + hi) >> 1;
+      if (candles[mid].time <= time) lo = mid;
+      else hi = mid;
+    }
+    const span = candles[hi].time - candles[lo].time || stepSec;
+    logical = lo + (time - candles[lo].time) / span;
+  }
+
+  const x = chart
+    .timeScale()
+    .logicalToCoordinate(
+      logical as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]
+    );
+  return x === null ? null : x;
+}
+
 function pointToXY(
   pt: DrawingPoint,
   chart: IChartApi,
@@ -47,33 +86,7 @@ function pointToXY(
 ): { x: number; y: number } | null {
   const y = series.priceToCoordinate(pt.price);
   if (y === null || candles.length === 0) return null;
-
-  const first = candles[0].time;
-  const lastIdx = candles.length - 1;
-  const last = candles[lastIdx].time;
-
-  let logical: number;
-  if (pt.time <= first) {
-    logical = (pt.time - first) / stepSec;
-  } else if (pt.time >= last) {
-    logical = lastIdx + (pt.time - last) / stepSec;
-  } else {
-    let lo = 0;
-    let hi = lastIdx;
-    while (lo < hi - 1) {
-      const mid = (lo + hi) >> 1;
-      if (candles[mid].time <= pt.time) lo = mid;
-      else hi = mid;
-    }
-    const span = candles[hi].time - candles[lo].time || stepSec;
-    logical = lo + (pt.time - candles[lo].time) / span;
-  }
-
-  const x = chart
-    .timeScale()
-    .logicalToCoordinate(
-      logical as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]
-    );
+  const x = timeToXCoord(pt.time, chart, candles, stepSec);
   if (x === null) return null;
   return { x, y };
 }
@@ -286,6 +299,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, magnetMode);
     if (!pt) return;
 
+    const required = getRequiredPointCount(activeTool);
+
     if (
       activeTool === 'hline' ||
       activeTool === 'hray' ||
@@ -328,20 +343,22 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       return;
     }
 
-    if (draftPoints.length === 0) {
-      setDraftPoints([pt]);
+    if (draftPoints.length + 1 < required) {
+      setDraftPoints([...draftPoints, pt]);
       setHoverPoint(pt);
     } else {
+      const fibGann = isFibGannTool(activeTool);
       addDrawing({
         id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         symbol,
         tool: activeTool,
-        points: [draftPoints[0], pt],
+        points: [...draftPoints, pt],
         color: '#2962FF',
         opacity: 100,
-        lineWidth: activeTool === 'fibonacci' ? 1 : 2,
+        lineWidth: fibGann ? 1 : 2,
         lineStyle: 'solid',
         showPriceLabel: true,
+        ...(fibGann ? { showBackground: true, bgOpacity: 12, showLabels: true } : {}),
         visible: true,
         locked: false,
       });
@@ -384,7 +401,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       return;
     }
 
-    if (activeTool !== 'cursor' && draftPoints.length === 1) {
+    if (activeTool !== 'cursor' && draftPoints.length > 0) {
       const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, magnetMode);
       setHoverPoint(pt);
     }
@@ -733,6 +750,25 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     }
 
     if (coords.length < 2) return null;
+
+    if (isFibGannTool(d.tool)) {
+      return renderFibGannShape({
+        d,
+        coords,
+        width,
+        height,
+        priceToY: (price) => mainSeries.priceToCoordinate(price),
+        timeToX: (time) => timeToXCoord(time, chart, candles, stepSec),
+        isDraft,
+        interactiveClass,
+        strokeOpacity,
+        dash,
+        renderHandle,
+        startHandleDrag,
+        openSettings,
+      });
+    }
+
     const [p1, p2] = coords;
 
     if (d.tool === 'infoline') {
@@ -962,81 +998,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       );
     }
 
-    if (d.tool === 'fibonacci') {
-      const left = Math.min(p1.x, p2.x);
-      const right = Math.max(p1.x, p2.x);
-      const w = Math.max(80, right - left);
-      const priceDiff = d.points[1].price - d.points[0].price;
-
-      return (
-        <g key={d.id}>
-          <rect
-            x={left}
-            y={Math.min(p1.y, p2.y)}
-            width={w}
-            height={Math.max(10, Math.abs(p2.y - p1.y))}
-            fill="transparent"
-            className={interactiveClass}
-            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onDoubleClick={(e) => openSettings(e, d)}
-            onClick={(e) => e.stopPropagation()}
-          />
-          {FIB_LEVELS.map((fib, idx) => {
-            const levelPrice = d.points[1].price - priceDiff * fib.level;
-            const y = mainSeries.priceToCoordinate(levelPrice);
-            if (y === null) return null;
-            const nextFib = FIB_LEVELS[idx + 1];
-            const nextPrice = nextFib ? d.points[1].price - priceDiff * nextFib.level : null;
-            const nextY = nextPrice !== null ? mainSeries.priceToCoordinate(nextPrice) : null;
-            return (
-              <g key={fib.level} className="pointer-events-none">
-                {nextY !== null && (
-                  <rect
-                    x={left}
-                    y={Math.min(y, nextY)}
-                    width={w}
-                    height={Math.abs(nextY - y)}
-                    fill={fib.bg}
-                  />
-                )}
-                <line
-                  x1={left}
-                  y1={y}
-                  x2={left + w}
-                  y2={y}
-                  stroke={fib.color}
-                  strokeOpacity={strokeOpacity}
-                  strokeWidth={1}
-                />
-                <text
-                  x={left + 4}
-                  y={y - 3}
-                  fontSize={10.5}
-                  fontWeight={500}
-                  fill={fib.color}
-                  className="tabular-nums"
-                >
-                  {fib.level} ({formatPrice(levelPrice)})
-                </text>
-              </g>
-            );
-          })}
-          <line
-            x1={p1.x}
-            y1={p1.y}
-            x2={p2.x}
-            y2={p2.y}
-            stroke="#787B86"
-            strokeWidth={1}
-            strokeDasharray="4 4"
-            className="pointer-events-none"
-          />
-          {renderHandle(p1.x, p1.y, 0)}
-          {renderHandle(p2.x, p2.y, 1)}
-        </g>
-      );
-    }
-
     if (d.tool === 'measure') {
       const priceDelta = d.points[1].price - d.points[0].price;
       const pct = d.points[0].price !== 0 ? (priceDelta / d.points[0].price) * 100 : 0;
@@ -1130,7 +1091,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
   const selectedDrawing = symbolDrawings.find((d) => d.id === selectedDrawingId);
   const draftObject: DrawingObject | null =
-    draftPoints.length === 1 &&
+    draftPoints.length > 0 &&
     hoverPoint &&
     activeTool !== 'cursor' &&
     activeTool !== 'hline' &&
@@ -1142,11 +1103,14 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           id: 'draft',
           symbol,
           tool: activeTool,
-          points: [draftPoints[0], hoverPoint],
+          points: [...draftPoints, hoverPoint],
           color: '#2962FF',
           opacity: 100,
-          lineWidth: 1.5,
+          lineWidth: isFibGannTool(activeTool) ? 1 : 1.5,
           lineStyle: 'solid',
+          showBackground: true,
+          bgOpacity: 12,
+          showLabels: true,
           visible: true,
           locked: false,
         }

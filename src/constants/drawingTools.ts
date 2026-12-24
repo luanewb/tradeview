@@ -1,0 +1,277 @@
+import type { DrawingTool, FavoriteDrawingTool, FibLevelConfig } from '../types/trading';
+
+export const FIB_TOOL_IDS: FavoriteDrawingTool[] = [
+  'fibonacci',
+  'fib_extension',
+  'fib_channel',
+  'fib_timezone',
+  'fib_speed_fan',
+  'fib_trend_time',
+  'fib_circles',
+  'fib_spiral',
+  'fib_arcs',
+  'fib_wedge',
+  'pitchfan',
+];
+
+export const GANN_TOOL_IDS: FavoriteDrawingTool[] = [
+  'gann_box',
+  'gann_square_fixed',
+  'gann_square',
+  'gann_fan',
+];
+
+export const FIB_GANN_TOOL_IDS: FavoriteDrawingTool[] = [...FIB_TOOL_IDS, ...GANN_TOOL_IDS];
+
+const FIB_GANN_SET = new Set<string>(FIB_GANN_TOOL_IDS);
+
+export function isFibGannTool(tool: DrawingTool): boolean {
+  return FIB_GANN_SET.has(tool);
+}
+
+export function getRequiredPointCount(tool: Exclude<DrawingTool, 'cursor'>): 1 | 2 | 3 {
+  if (
+    tool === 'hline' ||
+    tool === 'hray' ||
+    tool === 'vline' ||
+    tool === 'crossline' ||
+    tool === 'text'
+  ) {
+    return 1;
+  }
+  if (
+    tool === 'fib_extension' ||
+    tool === 'fib_channel' ||
+    tool === 'fib_trend_time' ||
+    tool === 'fib_wedge' ||
+    tool === 'pitchfan'
+  ) {
+    return 3;
+  }
+  return 2;
+}
+
+export const DRAWING_TOOL_NAMES: Record<Exclude<DrawingTool, 'cursor'>, string> = {
+  trendline: 'Trendline',
+  ray: 'Ray',
+  infoline: 'Info line',
+  extended: 'Extended line',
+  trendangle: 'Trend angle',
+  hline: 'Horizontal line',
+  hray: 'Horizontal ray',
+  vline: 'Vertical line',
+  crossline: 'Crossline',
+  rectangle: 'Rectangle',
+  fibonacci: 'Fib retracement',
+  fib_extension: 'Trend-based fib extension',
+  fib_channel: 'Fib channel',
+  fib_timezone: 'Fib time zone',
+  fib_speed_fan: 'Fib speed resistance fan',
+  fib_trend_time: 'Trend-based fib time',
+  fib_circles: 'Fib circles',
+  fib_spiral: 'Fib spiral',
+  fib_arcs: 'Fib speed resistance arcs',
+  fib_wedge: 'Fib wedge',
+  pitchfan: 'Pitchfan',
+  gann_box: 'Gann box',
+  gann_square_fixed: 'Gann square fixed',
+  gann_square: 'Gann square',
+  gann_fan: 'Gann fan',
+  measure: 'Measure',
+  text: 'Text',
+};
+
+const COLOR_MAP = {
+  gray: '#787B86',
+  red: '#F23645',
+  orange: '#FF9800',
+  green: '#4CAF50',
+  teal: '#089981',
+  cyan: '#00BCD4',
+  blue: '#2962FF',
+  purple: '#9C27B0',
+  pink: '#E91E63',
+  indigo: '#5C6BC0',
+  amber: '#FFC107',
+};
+
+const GANN_RATIO_LABELS: Array<[number, string]> = [
+  [0.125, '1/8'],
+  [0.25, '1/4'],
+  [0.3333, '1/3'],
+  [0.5, '1/2'],
+  [1, '1/1'],
+  [2, '2/1'],
+  [3, '3/1'],
+  [4, '4/1'],
+  [8, '8/1'],
+];
+
+export function formatGannRatio(level: number): string {
+  for (const [val, label] of GANN_RATIO_LABELS) {
+    if (Math.abs(level - val) < 0.01) return label;
+  }
+  return String(level);
+}
+
+export function getDefaultLevelsForTool(tool: Exclude<DrawingTool, 'cursor'>): FibLevelConfig[] {
+  switch (tool) {
+    case 'fibonacci':
+      return [
+        { level: 0, enabled: true, color: COLOR_MAP.gray },
+        { level: 0.236, enabled: true, color: COLOR_MAP.red },
+        { level: 0.382, enabled: true, color: COLOR_MAP.orange },
+        { level: 0.5, enabled: true, color: COLOR_MAP.green },
+        { level: 0.618, enabled: true, color: COLOR_MAP.teal },
+        { level: 0.786, enabled: true, color: COLOR_MAP.cyan },
+        { level: 1, enabled: true, color: COLOR_MAP.gray },
+        { level: 1.618, enabled: false, color: COLOR_MAP.blue },
+        { level: 2.618, enabled: false, color: COLOR_MAP.purple },
+      ];
+    case 'fib_extension':
+      return [
+        { level: 0, enabled: true, color: COLOR_MAP.gray },
+        { level: 0.236, enabled: true, color: COLOR_MAP.red },
+        { level: 0.382, enabled: true, color: COLOR_MAP.orange },
+        { level: 0.5, enabled: true, color: COLOR_MAP.green },
+        { level: 0.618, enabled: true, color: COLOR_MAP.teal },
+        { level: 0.786, enabled: true, color: COLOR_MAP.cyan },
+        { level: 1, enabled: true, color: COLOR_MAP.gray },
+        { level: 1.618, enabled: true, color: COLOR_MAP.blue },
+        { level: 2.618, enabled: true, color: COLOR_MAP.purple },
+        { level: 3.618, enabled: false, color: COLOR_MAP.pink },
+        { level: 4.236, enabled: false, color: COLOR_MAP.amber },
+      ];
+    case 'fib_channel':
+      return [
+        { level: 0, enabled: true, color: COLOR_MAP.gray },
+        { level: 0.236, enabled: true, color: COLOR_MAP.red },
+        { level: 0.382, enabled: true, color: COLOR_MAP.orange },
+        { level: 0.5, enabled: true, color: COLOR_MAP.green },
+        { level: 0.618, enabled: true, color: COLOR_MAP.teal },
+        { level: 0.786, enabled: true, color: COLOR_MAP.cyan },
+        { level: 1, enabled: true, color: COLOR_MAP.gray },
+        { level: 1.618, enabled: true, color: COLOR_MAP.blue },
+        { level: 2.618, enabled: false, color: COLOR_MAP.purple },
+      ];
+    case 'fib_timezone':
+      return [
+        { level: 0, enabled: true, color: COLOR_MAP.gray },
+        { level: 1, enabled: true, color: COLOR_MAP.red },
+        { level: 2, enabled: true, color: COLOR_MAP.orange },
+        { level: 3, enabled: true, color: COLOR_MAP.green },
+        { level: 5, enabled: true, color: COLOR_MAP.teal },
+        { level: 8, enabled: true, color: COLOR_MAP.cyan },
+        { level: 13, enabled: true, color: COLOR_MAP.blue },
+        { level: 21, enabled: true, color: COLOR_MAP.indigo },
+        { level: 34, enabled: true, color: COLOR_MAP.purple },
+        { level: 55, enabled: true, color: COLOR_MAP.pink },
+        { level: 89, enabled: true, color: COLOR_MAP.amber },
+      ];
+    case 'fib_speed_fan':
+      return [
+        { level: 0.25, enabled: true, color: COLOR_MAP.red },
+        { level: 0.382, enabled: true, color: COLOR_MAP.orange },
+        { level: 0.5, enabled: true, color: COLOR_MAP.green },
+        { level: 0.618, enabled: true, color: COLOR_MAP.teal },
+        { level: 0.75, enabled: true, color: COLOR_MAP.cyan },
+        { level: 1, enabled: true, color: COLOR_MAP.blue },
+      ];
+    case 'fib_trend_time':
+      return [
+        { level: 0, enabled: true, color: COLOR_MAP.gray },
+        { level: 0.382, enabled: true, color: COLOR_MAP.orange },
+        { level: 0.5, enabled: true, color: COLOR_MAP.green },
+        { level: 0.618, enabled: true, color: COLOR_MAP.teal },
+        { level: 1, enabled: true, color: COLOR_MAP.gray },
+        { level: 1.382, enabled: true, color: COLOR_MAP.cyan },
+        { level: 1.618, enabled: true, color: COLOR_MAP.blue },
+        { level: 2, enabled: true, color: COLOR_MAP.indigo },
+        { level: 2.618, enabled: true, color: COLOR_MAP.purple },
+      ];
+    case 'fib_circles':
+    case 'fib_arcs':
+      return [
+        { level: 0.236, enabled: true, color: COLOR_MAP.red },
+        { level: 0.382, enabled: true, color: COLOR_MAP.orange },
+        { level: 0.5, enabled: true, color: COLOR_MAP.green },
+        { level: 0.618, enabled: true, color: COLOR_MAP.teal },
+        { level: 0.786, enabled: true, color: COLOR_MAP.cyan },
+        { level: 1, enabled: true, color: COLOR_MAP.blue },
+        { level: 1.618, enabled: true, color: COLOR_MAP.purple },
+        { level: 2.618, enabled: false, color: COLOR_MAP.pink },
+      ];
+    case 'fib_wedge':
+      return [
+        { level: 0.236, enabled: true, color: COLOR_MAP.red },
+        { level: 0.382, enabled: true, color: COLOR_MAP.orange },
+        { level: 0.5, enabled: true, color: COLOR_MAP.green },
+        { level: 0.618, enabled: true, color: COLOR_MAP.teal },
+        { level: 0.786, enabled: true, color: COLOR_MAP.cyan },
+        { level: 1, enabled: true, color: COLOR_MAP.blue },
+      ];
+    case 'pitchfan':
+      return [
+        { level: 0, enabled: true, color: COLOR_MAP.red },
+        { level: 0.25, enabled: true, color: COLOR_MAP.orange },
+        { level: 0.382, enabled: true, color: COLOR_MAP.amber },
+        { level: 0.5, enabled: true, color: COLOR_MAP.green },
+        { level: 0.618, enabled: true, color: COLOR_MAP.teal },
+        { level: 0.75, enabled: true, color: COLOR_MAP.cyan },
+        { level: 1, enabled: true, color: COLOR_MAP.blue },
+      ];
+    case 'gann_box':
+    case 'gann_square_fixed':
+    case 'gann_square':
+      return [
+        { level: 0, enabled: true, color: COLOR_MAP.gray },
+        { level: 0.25, enabled: true, color: COLOR_MAP.red },
+        { level: 0.382, enabled: true, color: COLOR_MAP.orange },
+        { level: 0.5, enabled: true, color: COLOR_MAP.green },
+        { level: 0.618, enabled: true, color: COLOR_MAP.teal },
+        { level: 0.75, enabled: true, color: COLOR_MAP.cyan },
+        { level: 1, enabled: true, color: COLOR_MAP.gray },
+      ];
+    case 'gann_fan':
+      return [
+        { level: 0.125, enabled: true, color: COLOR_MAP.gray },
+        { level: 0.25, enabled: true, color: COLOR_MAP.red },
+        { level: 0.3333, enabled: true, color: COLOR_MAP.orange },
+        { level: 0.5, enabled: true, color: COLOR_MAP.green },
+        { level: 1, enabled: true, color: COLOR_MAP.blue },
+        { level: 2, enabled: true, color: COLOR_MAP.teal },
+        { level: 3, enabled: true, color: COLOR_MAP.cyan },
+        { level: 4, enabled: true, color: COLOR_MAP.purple },
+        { level: 8, enabled: true, color: COLOR_MAP.pink },
+      ];
+    case 'fib_spiral':
+    default:
+      return [];
+  }
+}
+
+export function toolSupportsReverse(tool: DrawingTool): boolean {
+  return (
+    tool === 'fibonacci' ||
+    tool === 'fib_extension' ||
+    tool === 'fib_channel' ||
+    tool === 'fib_arcs' ||
+    tool === 'fib_spiral'
+  );
+}
+
+export function toolSupportsExtend(tool: DrawingTool): boolean {
+  return (
+    tool === 'trendline' ||
+    tool === 'infoline' ||
+    tool === 'trendangle' ||
+    tool === 'fibonacci' ||
+    tool === 'fib_extension' ||
+    tool === 'fib_channel'
+  );
+}
+
+export function toolSupportsLevels(tool: DrawingTool): boolean {
+  if (tool === 'cursor') return false;
+  return getDefaultLevelsForTool(tool).length > 0;
+}

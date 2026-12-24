@@ -1,6 +1,7 @@
 import React from 'react';
 import { Eye, EyeOff, Trash2 } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
+import { DRAWING_TOOL_NAMES } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
 
 export const ObjectTreePanel: React.FC = () => {
@@ -99,12 +100,12 @@ export const ObjectTreePanel: React.FC = () => {
                 }}
                 onClick={() => setSelectedDrawingId(d.id)}
               >
-                <span className="flex items-center gap-2 capitalize">
+                <span className="flex items-center gap-2">
                   <span
-                    className="h-2.5 w-2.5 rounded-sm"
+                    className="h-2.5 w-2.5 shrink-0 rounded-sm"
                     style={{ backgroundColor: d.color }}
                   />
-                  {d.tool}
+                  <span className="truncate">{DRAWING_TOOL_NAMES[d.tool] ?? d.tool}</span>
                 </span>
                 <div className="flex items-center gap-1">
                   <button

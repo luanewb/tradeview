@@ -2,29 +2,22 @@ import React, { useEffect, useState } from 'react';
 import { ChevronDown, Trash2, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
+import {
+  DRAWING_TOOL_NAMES,
+  formatGannRatio,
+  getDefaultLevelsForTool,
+  isFibGannTool,
+  toolSupportsExtend,
+  toolSupportsLevels,
+  toolSupportsReverse,
+} from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { DrawingObject, DrawingTool, DrawingVisibility } from '../../types/trading';
+import type { DrawingObject, DrawingVisibility, FibLevelConfig } from '../../types/trading';
 import { getSymbolCandles } from '../../utils/activeCandlesRegistry';
 import { getPricePrecision } from '../../utils/indicators';
 import { TvColorPicker } from '../Common/TvColorPicker';
 
 type TabId = 'style' | 'text' | 'coordinates' | 'visibility';
-
-const TOOL_NAMES: Record<Exclude<DrawingTool, 'cursor'>, string> = {
-  trendline: 'Trendline',
-  ray: 'Ray',
-  infoline: 'Info line',
-  extended: 'Extended line',
-  trendangle: 'Trend angle',
-  hline: 'Horizontal line',
-  hray: 'Horizontal ray',
-  vline: 'Vertical line',
-  crossline: 'Crossline',
-  rectangle: 'Rectangle',
-  fibonacci: 'Fib Retracement',
-  measure: 'Measure',
-  text: 'Text',
-};
 
 const DEFAULT_VIS: DrawingVisibility = {
   minutes: true,
@@ -144,8 +137,18 @@ export const DrawingSettingsModal: React.FC = () => {
   const vis = drawing.visibility ?? DEFAULT_VIS;
   const supportsPriceLabel =
     drawing.tool === 'hline' || drawing.tool === 'hray' || drawing.tool === 'crossline';
-  const supportsExtend =
-    drawing.tool === 'trendline' || drawing.tool === 'infoline' || drawing.tool === 'trendangle';
+  const supportsExtend = toolSupportsExtend(drawing.tool);
+  const fibGann = isFibGannTool(drawing.tool);
+  const supportsReverse = toolSupportsReverse(drawing.tool);
+  const supportsLevels = toolSupportsLevels(drawing.tool);
+  const levelItems: FibLevelConfig[] = supportsLevels
+    ? (drawing.customLevels ?? getDefaultLevelsForTool(drawing.tool))
+    : [];
+
+  const updateLevelItem = (idx: number, patch: Partial<FibLevelConfig>) => {
+    const next = levelItems.map((it, i) => (i === idx ? { ...it, ...patch } : it));
+    updateDrawing(drawing.id, { customLevels: next }, false);
+  };
 
   const tabs: { id: TabId; label: string }[] = [
     { id: 'style', label: 'Style' },
@@ -193,7 +196,7 @@ export const DrawingSettingsModal: React.FC = () => {
         {/* Header */}
         <div className="flex items-center justify-between px-5 pb-2 pt-4">
           <span className="text-[18px] font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
-            {TOOL_NAMES[drawing.tool]}
+            {DRAWING_TOOL_NAMES[drawing.tool]}
           </span>
           <button type="button" className="tv-btn h-7 w-7" onClick={cancel} aria-label="Close">
             <X size={18} />
@@ -230,7 +233,7 @@ export const DrawingSettingsModal: React.FC = () => {
         </div>
 
         {/* Tab body */}
-        <div className="min-h-[190px] px-5 py-4 text-[13px]">
+        <div className="max-h-[60vh] min-h-[190px] overflow-y-auto px-5 py-4 text-[13px]">
           {activeTab === 'style' && (
             <div className="flex flex-col gap-3.5">
               {/* Line color + thickness + style */}
@@ -339,6 +342,130 @@ export const DrawingSettingsModal: React.FC = () => {
                     />
                     <span>Extend right line</span>
                   </label>
+                </div>
+              )}
+
+              {fibGann && (
+                <div className="flex flex-col gap-3 pt-1">
+                  <div className="flex items-center justify-between gap-3">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={drawing.showBackground !== false}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { showBackground: e.target.checked }, false)
+                        }
+                        className="h-4 w-4 accent-[#2962FF]"
+                      />
+                      <span>Background</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={0}
+                        max={40}
+                        step={1}
+                        disabled={drawing.showBackground === false}
+                        value={drawing.bgOpacity ?? 12}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { bgOpacity: Number(e.target.value) }, false)
+                        }
+                        className="w-[110px] accent-[#2962FF]"
+                      />
+                      <span
+                        className="w-[34px] text-right text-[11.5px] tabular-nums"
+                        style={{ color: 'var(--tv-text-secondary)' }}
+                      >
+                        {drawing.bgOpacity ?? 12}%
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-5">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={drawing.showLabels !== false}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { showLabels: e.target.checked }, false)
+                        }
+                        className="h-4 w-4 accent-[#2962FF]"
+                      />
+                      <span>Labels</span>
+                    </label>
+                    {supportsReverse && (
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(drawing.reverse)}
+                          onChange={(e) =>
+                            updateDrawing(drawing.id, { reverse: e.target.checked }, false)
+                          }
+                          className="h-4 w-4 accent-[#2962FF]"
+                        />
+                        <span>Reverse</span>
+                      </label>
+                    )}
+                  </div>
+
+                  {supportsLevels && levelItems.length > 0 && (
+                    <div
+                      className="flex flex-col gap-2 pt-2"
+                      style={{ borderTop: '1px solid var(--tv-border)' }}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span
+                          className="text-[11px] font-semibold uppercase tracking-wider"
+                          style={{ color: 'var(--tv-text-muted)' }}
+                        >
+                          Levels
+                        </span>
+                        <button
+                          type="button"
+                          className="text-[11.5px] font-medium hover:underline"
+                          style={{ color: 'var(--tv-accent)' }}
+                          onClick={() =>
+                            updateDrawing(
+                              drawing.id,
+                              { customLevels: getDefaultLevelsForTool(drawing.tool) },
+                              false
+                            )
+                          }
+                        >
+                          Reset levels
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+                        {levelItems.map((it, idx) => (
+                          <div key={it.level} className="flex items-center justify-between gap-2">
+                            <label className="flex cursor-pointer items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={it.enabled}
+                                onChange={(e) =>
+                                  updateLevelItem(idx, { enabled: e.target.checked })
+                                }
+                                className="h-3.5 w-3.5 accent-[#2962FF]"
+                              />
+                              <span className="text-[12px] tabular-nums">
+                                {drawing.tool === 'gann_fan'
+                                  ? formatGannRatio(it.level)
+                                  : it.level}
+                              </span>
+                            </label>
+                            <input
+                              type="color"
+                              value={it.color}
+                              onChange={(e) => updateLevelItem(idx, { color: e.target.value })}
+                              className="h-[22px] w-[28px] cursor-pointer rounded border bg-transparent p-0"
+                              style={{ borderColor: 'var(--tv-border-strong)' }}
+                              title={`Color for ${drawing.tool === 'gann_fan' ? formatGannRatio(it.level) : it.level}`}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
