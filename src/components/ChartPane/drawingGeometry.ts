@@ -1,0 +1,750 @@
+import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
+import { getDefaultLevelsForTool, getRequiredPointCount } from '../../constants/drawingTools';
+import type {
+  Candle,
+  DrawingObject,
+  DrawingPoint,
+  FibLevelConfig,
+  Interval,
+} from '../../types/trading';
+
+export interface XY {
+  x: number;
+  y: number;
+}
+
+export interface HandlePos {
+  x: number;
+  y: number;
+  idx: number;
+  cursor: string;
+}
+
+export interface DrawingHitResult {
+  drawing: DrawingObject;
+  handleIdx: number | 'body';
+  cursor: string;
+  distance: number;
+}
+
+export const PHI = 1.61803398875;
+
+export function formatDuration(sec: number): string {
+  const abs = Math.abs(sec);
+  const d = Math.floor(abs / 86400);
+  const h = Math.floor((abs % 86400) / 3600);
+  const m = Math.floor((abs % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${Math.max(1, m)}m`;
+}
+
+export function isVisibleOnInterval(d: DrawingObject, interval: Interval): boolean {
+  if (!d.visibility) return true;
+  if (['1m', '3m', '5m', '15m', '30m'].includes(interval)) return d.visibility.minutes;
+  if (['1h', '2h', '4h', '6h', '12h'].includes(interval)) return d.visibility.hours;
+  if (['1d', '3d'].includes(interval)) return d.visibility.days;
+  if (interval === '1w') return d.visibility.weeks;
+  if (interval === '1M') return d.visibility.months;
+  return true;
+}
+
+export function timeToXCoord(
+  time: number,
+  chart: IChartApi,
+  candles: Candle[],
+  stepSec: number
+): number | null {
+  if (candles.length === 0) return null;
+
+  const first = candles[0].time;
+  const lastIdx = candles.length - 1;
+  const last = candles[lastIdx].time;
+
+  let logical: number;
+  if (time <= first) {
+    logical = (time - first) / stepSec;
+  } else if (time >= last) {
+    logical = lastIdx + (time - last) / stepSec;
+  } else {
+    let lo = 0;
+    let hi = lastIdx;
+    while (lo < hi - 1) {
+      const mid = (lo + hi) >> 1;
+      if (candles[mid].time <= time) lo = mid;
+      else hi = mid;
+    }
+    const span = candles[hi].time - candles[lo].time || stepSec;
+    logical = lo + (time - candles[lo].time) / span;
+  }
+
+  const ts = chart.timeScale();
+  const i0 = Math.floor(logical);
+  const frac = logical - i0;
+  const x0 = ts.logicalToCoordinate(
+    i0 as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]
+  );
+  if (x0 === null) return null;
+  if (Math.abs(frac) < 1e-6) return x0;
+  const x1 = ts.logicalToCoordinate(
+    (i0 + 1) as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]
+  );
+  return x1 === null ? x0 : x0 + frac * (x1 - x0);
+}
+
+export function pointToXY(
+  pt: DrawingPoint,
+  chart: IChartApi,
+  series: ISeriesApi<SeriesType>,
+  candles: Candle[],
+  stepSec: number
+): XY | null {
+  const y = series.priceToCoordinate(pt.price);
+  if (y === null || candles.length === 0) return null;
+  const x = timeToXCoord(pt.time, chart, candles, stepSec);
+  if (x === null) return null;
+  return { x, y };
+}
+
+export function xyToPoint(
+  x: number,
+  y: number,
+  chart: IChartApi,
+  series: ISeriesApi<SeriesType>,
+  candles: Candle[],
+  stepSec: number,
+  magnet: boolean
+): DrawingPoint | null {
+  const priceRaw = series.coordinateToPrice(y);
+  const logicalRaw = chart.timeScale().coordinateToLogical(x);
+  if (priceRaw === null || logicalRaw === null || candles.length === 0) return null;
+
+  const logical = Number(logicalRaw);
+  const lastIdx = candles.length - 1;
+  let time: number;
+  if (logical <= 0) {
+    time = Math.round(candles[0].time + logical * stepSec);
+  } else if (logical >= lastIdx) {
+    time = Math.round(candles[lastIdx].time + (logical - lastIdx) * stepSec);
+  } else {
+    const idx = Math.floor(logical);
+    const frac = logical - idx;
+    const t0 = candles[idx].time;
+    const t1 = candles[idx + 1]?.time ?? t0 + stepSec;
+    time = Math.round(t0 + frac * (t1 - t0));
+  }
+
+  let price = Number(priceRaw);
+  if (magnet) {
+    const snapIdx = Math.max(0, Math.min(lastIdx, Math.round(logical)));
+    const c = candles[snapIdx];
+    const candidates = [c.open, c.high, c.low, c.close];
+    let best = price;
+    let minDiff = Infinity;
+    for (const v of candidates) {
+      const cy = series.priceToCoordinate(v);
+      if (cy !== null && Math.abs(cy - y) < 28 && Math.abs(v - price) < minDiff) {
+        minDiff = Math.abs(v - price);
+        best = v;
+      }
+    }
+    price = best;
+  }
+
+  return { time, price };
+}
+
+export function extendLine(
+  p1: XY,
+  p2: XY,
+  width: number,
+  height: number,
+  extendLeft: boolean,
+  extendRight: boolean
+): { x1: number; y1: number; x2: number; y2: number } {
+  if (!extendLeft && !extendRight) {
+    return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+  }
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.001) {
+    return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+  }
+  const scale = (Math.max(width, height) * 4) / len;
+  return {
+    x1: extendLeft ? p1.x - dx * scale : p1.x,
+    y1: extendLeft ? p1.y - dy * scale : p1.y,
+    x2: extendRight ? p1.x + dx * scale : p2.x,
+    y2: extendRight ? p1.y + dy * scale : p2.y,
+  };
+}
+
+export function extendRayFromOrigin(
+  ox: number,
+  oy: number,
+  dx: number,
+  dy: number,
+  width: number,
+  height: number
+): XY {
+  const len = Math.hypot(dx, dy);
+  if (len < 0.001) return { x: ox, y: oy };
+  const scale = (Math.max(width, height) * 3.5) / len;
+  return { x: ox + dx * scale, y: oy + dy * scale };
+}
+
+export function extendSegment(
+  p1: XY,
+  p2: XY,
+  width: number,
+  height: number,
+  extendLeft: boolean,
+  extendRight: boolean
+): { x1: number; y1: number; x2: number; y2: number } {
+  if (!extendLeft && !extendRight) {
+    return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+  }
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.001) {
+    return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
+  }
+  const scale = (Math.max(width, height) * 3.5) / len;
+  return {
+    x1: extendLeft ? p1.x - dx * scale : p1.x,
+    y1: extendLeft ? p1.y - dy * scale : p1.y,
+    x2: extendRight ? p1.x + dx * scale : p2.x,
+    y2: extendRight ? p1.y + dy * scale : p2.y,
+  };
+}
+
+export function normalizeAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+export function clampLabelPos(
+  ox: number,
+  oy: number,
+  tx: number,
+  ty: number,
+  width: number,
+  height: number
+): XY {
+  const dx = tx - ox;
+  const dy = ty - oy;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return { x: ox, y: oy };
+  const pad = 28;
+  let tMax = 1;
+  if (dx > 0.001) tMax = Math.min(tMax, (width - pad - ox) / dx);
+  if (dx < -0.001) tMax = Math.min(tMax, (pad - ox) / dx);
+  if (dy > 0.001) tMax = Math.min(tMax, (height - pad - oy) / dy);
+  if (dy < -0.001) tMax = Math.min(tMax, (pad - oy) / dy);
+  tMax = Math.max(0.08, Math.min(0.88, tMax));
+  return { x: ox + dx * tMax, y: oy + dy * tMax };
+}
+
+export function fmtLevel(n: number): string {
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)));
+}
+
+export function parseHexRgb(hex: string): { r: number; g: number; b: number } | null {
+  const clean = hex.trim().replace(/^#/, '');
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return { r, g, b };
+    }
+    return null;
+  }
+  if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return { r, g, b };
+    }
+  }
+  return null;
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return `rgba(41, 98, 255, ${alpha})`;
+  return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+}
+
+function toLinear(channel: number): number {
+  const c = channel / 255;
+  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+export function getContrastTextColor(hex: string): string {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return '#FFFFFF';
+  const lum = 0.2126 * toLinear(rgb.r) + 0.7152 * toLinear(rgb.g) + 0.0722 * toLinear(rgb.b);
+  return lum > 0.36 ? '#131722' : '#FFFFFF';
+}
+
+export function applyColorOpacity(hex: string, opacity: number): string {
+  if (opacity >= 100) return hex;
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return hex;
+  const alpha = Math.max(0.15, Math.min(1, opacity / 100));
+  return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+}
+
+export function getActiveLevels(d: DrawingObject): FibLevelConfig[] {
+  const list = d.customLevels ?? getDefaultLevelsForTool(d.tool);
+  return list.filter((l) => l.enabled);
+}
+
+export function getLineDash(style: DrawingObject['lineStyle']): number[] {
+  if (style === 'dashed') return [6, 4];
+  if (style === 'dotted') return [2, 3];
+  return [];
+}
+
+export function getHandlePositions(
+  d: DrawingObject,
+  coords: XY[],
+  width: number,
+  height: number
+): HandlePos[] {
+  if (coords.length === 0) return [];
+  if (d.tool === 'hline') {
+    return [
+      {
+        x: Math.max(20, Math.min(width - 20, coords[0].x)),
+        y: coords[0].y,
+        idx: 0,
+        cursor: 'ns-resize',
+      },
+    ];
+  }
+  if (d.tool === 'hray' || d.tool === 'crossline') {
+    return [{ x: coords[0].x, y: coords[0].y, idx: 0, cursor: 'move' }];
+  }
+  if (d.tool === 'vline') {
+    return [{ x: coords[0].x, y: height / 2, idx: 0, cursor: 'ew-resize' }];
+  }
+  if (d.tool === 'text') {
+    return [];
+  }
+  if (d.tool === 'rectangle') {
+    return coords.slice(0, 2).map((c, idx) => ({
+      x: c.x,
+      y: c.y,
+      idx,
+      cursor: 'nwse-resize',
+    }));
+  }
+  if (d.tool === 'measure') {
+    if (coords.length < 2) return [];
+    return [{ x: coords[1].x, y: coords[1].y, idx: 1, cursor: 'grab' }];
+  }
+  return coords.map((c, idx) => ({ x: c.x, y: c.y, idx, cursor: 'grab' }));
+}
+
+export function distToSegment(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * dx + (py - y1) * dy) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+export function pointInRect(
+  px: number,
+  py: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): boolean {
+  return px >= x && px <= x + w && py >= y && py <= y + h;
+}
+
+export function pointInTriangle(px: number, py: number, a: XY, b: XY, c: XY): boolean {
+  const v0x = c.x - a.x;
+  const v0y = c.y - a.y;
+  const v1x = b.x - a.x;
+  const v1y = b.y - a.y;
+  const v2x = px - a.x;
+  const v2y = py - a.y;
+
+  const dot00 = v0x * v0x + v0y * v0y;
+  const dot01 = v0x * v1x + v0y * v1y;
+  const dot02 = v0x * v2x + v0y * v2y;
+  const dot11 = v1x * v1x + v1y * v1y;
+  const dot12 = v1x * v2x + v1y * v2y;
+
+  const denom = dot00 * dot11 - dot01 * dot01;
+  if (Math.abs(denom) < 1e-6) return false;
+  const inv = 1 / denom;
+  const u = (dot11 * dot02 - dot01 * dot12) * inv;
+  const v = (dot00 * dot12 - dot01 * dot02) * inv;
+  return u >= 0 && v >= 0 && u + v <= 1;
+}
+
+function getDrawingBodyHitDistance(
+  x: number,
+  y: number,
+  d: DrawingObject,
+  coords: XY[],
+  chart: IChartApi,
+  series: ISeriesApi<SeriesType>,
+  candles: Candle[],
+  stepSec: number,
+  width: number,
+  height: number
+): number | null {
+  if (coords.length === 0) return null;
+
+  if (d.tool === 'hline') {
+    const dist = Math.abs(y - coords[0].y);
+    return dist <= 7 ? dist : null;
+  }
+  if (d.tool === 'hray') {
+    const p = coords[0];
+    if (x < p.x - 6) return null;
+    const dist = Math.abs(y - p.y);
+    return dist <= 7 ? dist : null;
+  }
+  if (d.tool === 'vline') {
+    const dist = Math.abs(x - coords[0].x);
+    return dist <= 7 ? dist : null;
+  }
+  if (d.tool === 'crossline') {
+    const p = coords[0];
+    const dist = Math.min(Math.abs(y - p.y), Math.abs(x - p.x));
+    return dist <= 7 ? dist : null;
+  }
+  if (d.tool === 'text') {
+    const p = coords[0];
+    const textVal = d.text || 'Text';
+    const fontSize = d.fontSize ?? 12;
+    const w = Math.max(44, textVal.length * (fontSize * 0.62) + 14);
+    const h = fontSize + 10;
+    return pointInRect(x, y, p.x - 4, p.y - fontSize - 4, w, h) ? 0 : null;
+  }
+
+  if (coords.length < 2) return null;
+  const required = getRequiredPointCount(d.tool);
+  if (required === 3 && coords.length < 3) {
+    const dist = distToSegment(x, y, coords[0].x, coords[0].y, coords[1].x, coords[1].y);
+    return dist <= 7 ? dist : null;
+  }
+
+  const [p1, p2] = coords;
+
+  if (
+    d.tool === 'trendline' ||
+    d.tool === 'ray' ||
+    d.tool === 'extended' ||
+    d.tool === 'infoline' ||
+    d.tool === 'trendangle'
+  ) {
+    const extLeft = d.tool === 'extended' || Boolean(d.extendLeft);
+    const extRight = d.tool === 'ray' || d.tool === 'extended' || Boolean(d.extendRight);
+    const ext = extendLine(p1, p2, width, height, extLeft, extRight);
+    const dist = distToSegment(x, y, ext.x1, ext.y1, ext.x2, ext.y2);
+    return dist <= 7 ? dist : null;
+  }
+
+  if (d.tool === 'rectangle' || d.tool === 'measure') {
+    const rx = Math.min(p1.x, p2.x);
+    const ry = Math.min(p1.y, p2.y);
+    const rw = Math.max(2, Math.abs(p2.x - p1.x));
+    const rh = Math.max(2, Math.abs(p2.y - p1.y));
+    return pointInRect(x, y, rx - 4, ry - 4, rw + 8, rh + 8) ? 2 : null;
+  }
+
+  if (d.tool === 'fibonacci') {
+    const xStart = d.extendLeft ? 0 : Math.min(p1.x, p2.x);
+    const xEnd = d.extendRight ? width : Math.max(p1.x, p2.x, Math.min(p1.x, p2.x) + 80);
+    const w = Math.max(10, xEnd - xStart);
+    const ry = Math.min(p1.y, p2.y);
+    const rh = Math.max(12, Math.abs(p2.y - p1.y));
+    if (pointInRect(x, y, xStart, ry, w, rh)) return 3;
+    const dLine = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+    return dLine <= 7 ? dLine : null;
+  }
+
+  if (d.tool === 'fib_extension') {
+    const p3 = coords[2];
+    const d12 = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+    const d23 = distToSegment(x, y, p2.x, p2.y, p3.x, p3.y);
+    let best = Math.min(d12, d23);
+    const rawDiff = d.points[1].price - d.points[0].price;
+    const priceDiff = d.reverse ? -rawDiff : rawDiff;
+    const basePrice = d.points[2].price;
+    const xStart = d.extendLeft ? 0 : Math.min(p2.x, p3.x);
+    const xEnd = d.extendRight ? width : Math.max(p2.x, p3.x, Math.min(p2.x, p3.x) + 180);
+    if (x >= xStart - 4 && x <= xEnd + 4) {
+      const levels = getActiveLevels(d);
+      for (const fib of levels) {
+        const ly = series.priceToCoordinate(basePrice + priceDiff * fib.level);
+        if (ly !== null && Number.isFinite(ly)) {
+          best = Math.min(best, Math.abs(y - ly));
+        }
+      }
+    }
+    return best <= 7 ? best : null;
+  }
+
+  if (d.tool === 'fib_channel') {
+    const p3 = coords[2];
+    const vx = p2.x - p1.x;
+    const vy = p2.y - p1.y;
+    const vLenSq = vx * vx + vy * vy;
+    if (vLenSq < 0.25) return null;
+    const projT = ((p3.x - p1.x) * vx + (p3.y - p1.y) * vy) / vLenSq;
+    const perpX = p3.x - (p1.x + projT * vx);
+    const perpY = p3.y - (p1.y + projT * vy);
+    const levels = getActiveLevels(d);
+    let best = Infinity;
+    for (const fib of levels) {
+      const f = d.reverse ? 1 - fib.level : fib.level;
+      const a = { x: p1.x + f * perpX, y: p1.y + f * perpY };
+      const b = { x: p2.x + f * perpX, y: p2.y + f * perpY };
+      const seg = extendSegment(a, b, width, height, Boolean(d.extendLeft), Boolean(d.extendRight));
+      best = Math.min(best, distToSegment(x, y, seg.x1, seg.y1, seg.x2, seg.y2));
+    }
+    return best <= 7 ? best : null;
+  }
+
+  if (d.tool === 'fib_timezone') {
+    let best = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+    if (best <= 8) return best;
+    const dt = d.points[1].time - d.points[0].time;
+    const levels = getActiveLevels(d);
+    for (const fib of levels) {
+      const lx =
+        dt === 0 ? (fib.level === 0 ? p1.x : null) : timeToXCoord(d.points[0].time + fib.level * dt, chart, candles, stepSec);
+      if (lx !== null && Number.isFinite(lx) && lx >= -50 && lx <= width + 50) {
+        best = Math.min(best, Math.abs(x - lx));
+      }
+    }
+    return best <= 6 ? best : null;
+  }
+
+  if (d.tool === 'fib_speed_fan') {
+    const rx = Math.min(p1.x, p2.x);
+    const ry = Math.min(p1.y, p2.y);
+    const rw = Math.max(4, Math.abs(p2.x - p1.x));
+    const rh = Math.max(4, Math.abs(p2.y - p1.y));
+    if (pointInRect(x, y, rx, ry, rw, rh)) return 3;
+    const dLine = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+    return dLine <= 7 ? dLine : null;
+  }
+
+  if (d.tool === 'fib_trend_time') {
+    const p3 = coords[2];
+    let best = Math.min(
+      distToSegment(x, y, p1.x, p1.y, p2.x, p2.y),
+      distToSegment(x, y, p2.x, p2.y, p3.x, p3.y)
+    );
+    if (best <= 7) return best;
+    const dt = d.points[1].time - d.points[0].time;
+    const levels = getActiveLevels(d);
+    for (const fib of levels) {
+      const lx =
+        dt === 0 ? (fib.level === 0 ? p3.x : null) : timeToXCoord(d.points[2].time + fib.level * dt, chart, candles, stepSec);
+      if (lx !== null && Number.isFinite(lx) && lx >= -50 && lx <= width + 50) {
+        best = Math.min(best, Math.abs(x - lx));
+      }
+    }
+    return best <= 6 ? best : null;
+  }
+
+  if (d.tool === 'fib_circles') {
+    const dLine = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+    if (dLine <= 8) return dLine;
+    const baseR = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const ringDist = Math.abs(Math.hypot(x - p1.x, y - p1.y) - Math.min(baseR, 300));
+    return ringDist <= 7 ? ringDist : null;
+  }
+
+  if (d.tool === 'fib_spiral') {
+    let best = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+    if (best <= 8) return best;
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const r0 = Math.max(4, Math.hypot(dx, dy));
+    const theta0 = Math.atan2(dy, dx);
+    const dir = d.reverse ? -1 : 1;
+    const maxR = Math.max(width, height) * 2.5;
+    let prev: XY | null = null;
+    for (let t = -2.5 * Math.PI; t <= 3.5 * Math.PI; t += 0.06) {
+      const r = r0 * Math.pow(PHI, (2 * t) / Math.PI);
+      if (!Number.isFinite(r) || r > maxR) break;
+      const angle = theta0 + dir * t;
+      const cur = { x: p1.x + r * Math.cos(angle), y: p1.y + r * Math.sin(angle) };
+      if (prev) {
+        best = Math.min(best, distToSegment(x, y, prev.x, prev.y, cur.x, cur.y));
+        if (best <= 8) return best;
+      }
+      prev = cur;
+    }
+    return best <= 8 ? best : null;
+  }
+
+  if (d.tool === 'fib_arcs') {
+    let best = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+    if (best <= 8) return best;
+    const center = d.reverse ? p1 : p2;
+    const target = d.reverse ? p2 : p1;
+    const baseR = Math.hypot(target.x - center.x, target.y - center.y);
+    const theta = Math.atan2(target.y - center.y, target.x - center.x);
+    const ptAngle = Math.atan2(y - center.y, x - center.x);
+    if (Math.abs(normalizeAngle(ptAngle - theta)) <= Math.PI / 2 + 0.1 && baseR >= 1) {
+      const ptDist = Math.hypot(x - center.x, y - center.y);
+      const levels = getActiveLevels(d);
+      for (const fib of levels) {
+        const r = fib.level * baseR;
+        if (r > Math.max(width, height) * 3) continue;
+        best = Math.min(best, Math.abs(ptDist - r));
+      }
+    }
+    return best <= 7 ? best : null;
+  }
+
+  if (d.tool === 'fib_wedge' || d.tool === 'pitchfan') {
+    const p3 = coords[2];
+    if (pointInTriangle(x, y, p1, p2, p3)) return 3;
+    const edgeDist = Math.min(
+      distToSegment(x, y, p1.x, p1.y, p2.x, p2.y),
+      distToSegment(x, y, p1.x, p1.y, p3.x, p3.y),
+      distToSegment(x, y, p2.x, p2.y, p3.x, p3.y)
+    );
+    return edgeDist <= 7 ? edgeDist : null;
+  }
+
+  if (d.tool === 'gann_box' || d.tool === 'gann_square') {
+    const rx = Math.min(p1.x, p2.x);
+    const ry = Math.min(p1.y, p2.y);
+    const rw = Math.max(4, Math.abs(p2.x - p1.x));
+    const rh = Math.max(4, Math.abs(p2.y - p1.y));
+    return pointInRect(x, y, rx, ry, rw, rh) ? 3 : null;
+  }
+
+  if (d.tool === 'gann_square_fixed') {
+    const sx = p2.x >= p1.x ? 1 : -1;
+    const sy = p2.y >= p1.y ? 1 : -1;
+    const side = Math.max(20, Math.max(Math.abs(p2.x - p1.x), Math.abs(p2.y - p1.y)));
+    const q2x = p1.x + sx * side;
+    const q2y = p1.y + sy * side;
+    const left = Math.min(p1.x, q2x);
+    const top = Math.min(p1.y, q2y);
+    return pointInRect(x, y, left, top, side, side) ? 3 : null;
+  }
+
+  if (d.tool === 'gann_fan') {
+    let best = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+    if (best <= 8) return best;
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    if (Math.hypot(dx, dy) >= 1) {
+      const levels = getActiveLevels(d);
+      for (const fib of levels) {
+        const far = extendRayFromOrigin(p1.x, p1.y, dx, dy * fib.level, width, height);
+        best = Math.min(best, distToSegment(x, y, p1.x, p1.y, far.x, far.y));
+      }
+    }
+    return best <= 6 ? best : null;
+  }
+
+  return null;
+}
+
+export function hitTestDrawings(
+  x: number,
+  y: number,
+  params: {
+    drawings: DrawingObject[];
+    selectedDrawingId: string | null;
+    chart: IChartApi;
+    series: ISeriesApi<SeriesType>;
+    candles: Candle[];
+    stepSec: number;
+    width: number;
+    height: number;
+  }
+): DrawingHitResult | null {
+  const { drawings, selectedDrawingId, chart, series, candles, stepSec, width, height } = params;
+  if (candles.length === 0) return null;
+
+  // 1. Check anchor handles of the currently selected drawing first
+  if (selectedDrawingId) {
+    const selected = drawings.find((d) => d.id === selectedDrawingId);
+    if (selected) {
+      const coords = selected.points
+        .map((pt) => pointToXY(pt, chart, series, candles, stepSec))
+        .filter((c): c is XY => c !== null);
+      const handles = getHandlePositions(selected, coords, width, height);
+      let bestHandle: { handle: HandlePos; dist: number } | null = null;
+      for (const h of handles) {
+        const dist = Math.hypot(x - h.x, y - h.y);
+        if (dist <= 8 && (!bestHandle || dist < bestHandle.dist)) {
+          bestHandle = { handle: h, dist };
+        }
+      }
+      if (bestHandle) {
+        return {
+          drawing: selected,
+          handleIdx: bestHandle.handle.idx,
+          cursor: bestHandle.handle.cursor,
+          distance: bestHandle.dist,
+        };
+      }
+    }
+  }
+
+  // 2. Check drawing bodies from top-most to bottom-most
+  for (let i = drawings.length - 1; i >= 0; i--) {
+    const d = drawings[i];
+    const coords = d.points
+      .map((pt) => pointToXY(pt, chart, series, candles, stepSec))
+      .filter((c): c is XY => c !== null);
+    const dist = getDrawingBodyHitDistance(
+      x,
+      y,
+      d,
+      coords,
+      chart,
+      series,
+      candles,
+      stepSec,
+      width,
+      height
+    );
+    if (dist !== null) {
+      return {
+        drawing: d,
+        handleIdx: 'body',
+        cursor: 'move',
+        distance: dist,
+      };
+    }
+  }
+
+  return null;
+}

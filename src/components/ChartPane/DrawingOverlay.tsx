@@ -1,233 +1,85 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
 import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
 import { getRequiredPointCount, isFibGannTool } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { Candle, DrawingObject, DrawingPoint, Interval } from '../../types/trading';
-import { formatPrice } from '../../utils/indicators';
-import { DrawingStyleToolbar } from './DrawingStyleToolbar';
+import type {
+  Candle,
+  DrawingObject,
+  DrawingPoint,
+  DrawingTool,
+  Interval,
+  ThemeMode,
+} from '../../types/trading';
 import {
-  DrawingPriceLabelsPrimitive,
-  type DrawingPriceLabelItem,
-} from './DrawingPriceLabelsPrimitive';
-import { renderFibGannShape } from './FibGannRenderer';
+  hitTestDrawings,
+  isVisibleOnInterval,
+  pointToXY,
+  xyToPoint,
+} from './drawingGeometry';
+import { DrawingsPrimitive } from './DrawingsPrimitive';
+import { DrawingStyleToolbar } from './DrawingStyleToolbar';
 
 interface DrawingOverlayProps {
   chart: IChartApi | null;
   mainSeries: ISeriesApi<SeriesType> | null;
+  chartContainerRef: React.RefObject<HTMLDivElement | null>;
   candlesRef: React.MutableRefObject<Candle[]>;
   symbol: string;
   interval: Interval;
+  theme: ThemeMode;
   width: number;
   height: number;
-  versionTick: number;
-  onViewportSync?: () => void;
+  onActivatePane: () => void;
 }
 
-function formatDuration(sec: number): string {
-  const abs = Math.abs(sec);
-  const d = Math.floor(abs / 86400);
-  const h = Math.floor((abs % 86400) / 3600);
-  const m = Math.floor((abs % 3600) / 60);
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${Math.max(1, m)}m`;
-}
-
-function isVisibleOnInterval(d: DrawingObject, interval: Interval): boolean {
-  if (!d.visibility) return true;
-  if (['1m', '3m', '5m', '15m', '30m'].includes(interval)) return d.visibility.minutes;
-  if (['1h', '2h', '4h', '6h', '12h'].includes(interval)) return d.visibility.hours;
-  if (['1d', '3d'].includes(interval)) return d.visibility.days;
-  if (interval === '1w') return d.visibility.weeks;
-  if (interval === '1M') return d.visibility.months;
-  return true;
-}
-
-function timeToXCoord(
-  time: number,
-  chart: IChartApi,
-  candles: Candle[],
-  stepSec: number
-): number | null {
-  if (candles.length === 0) return null;
-
-  const first = candles[0].time;
-  const lastIdx = candles.length - 1;
-  const last = candles[lastIdx].time;
-
-  let logical: number;
-  if (time <= first) {
-    logical = (time - first) / stepSec;
-  } else if (time >= last) {
-    logical = lastIdx + (time - last) / stepSec;
-  } else {
-    let lo = 0;
-    let hi = lastIdx;
-    while (lo < hi - 1) {
-      const mid = (lo + hi) >> 1;
-      if (candles[mid].time <= time) lo = mid;
-      else hi = mid;
-    }
-    const span = candles[hi].time - candles[lo].time || stepSec;
-    logical = lo + (time - candles[lo].time) / span;
+function buildDraftObject(
+  activeTool: DrawingTool,
+  symbol: string,
+  draftPoints: DrawingPoint[],
+  hoverPoint: DrawingPoint | null
+): DrawingObject | null {
+  if (
+    draftPoints.length === 0 ||
+    !hoverPoint ||
+    activeTool === 'cursor' ||
+    activeTool === 'hline' ||
+    activeTool === 'hray' ||
+    activeTool === 'vline' ||
+    activeTool === 'crossline' ||
+    activeTool === 'text'
+  ) {
+    return null;
   }
-
-  const ts = chart.timeScale();
-  const i0 = Math.floor(logical);
-  const frac = logical - i0;
-  const x0 = ts.logicalToCoordinate(
-    i0 as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]
-  );
-  if (x0 === null) return null;
-  if (Math.abs(frac) < 1e-6) return x0;
-  const x1 = ts.logicalToCoordinate(
-    (i0 + 1) as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]
-  );
-  return x1 === null ? x0 : x0 + frac * (x1 - x0);
-}
-
-function pointToXY(
-  pt: DrawingPoint,
-  chart: IChartApi,
-  series: ISeriesApi<SeriesType>,
-  candles: Candle[],
-  stepSec: number
-): { x: number; y: number } | null {
-  const y = series.priceToCoordinate(pt.price);
-  if (y === null || candles.length === 0) return null;
-  const x = timeToXCoord(pt.time, chart, candles, stepSec);
-  if (x === null) return null;
-  return { x, y };
-}
-
-function xyToPoint(
-  x: number,
-  y: number,
-  chart: IChartApi,
-  series: ISeriesApi<SeriesType>,
-  candles: Candle[],
-  stepSec: number,
-  magnet: boolean
-): DrawingPoint | null {
-  const priceRaw = series.coordinateToPrice(y);
-  const logicalRaw = chart.timeScale().coordinateToLogical(x);
-  if (priceRaw === null || logicalRaw === null || candles.length === 0) return null;
-
-  const logical = Number(logicalRaw);
-  const lastIdx = candles.length - 1;
-  let time: number;
-  if (logical <= 0) {
-    time = Math.round(candles[0].time + logical * stepSec);
-  } else if (logical >= lastIdx) {
-    time = Math.round(candles[lastIdx].time + (logical - lastIdx) * stepSec);
-  } else {
-    const idx = Math.floor(logical);
-    const frac = logical - idx;
-    const t0 = candles[idx].time;
-    const t1 = candles[idx + 1]?.time ?? t0 + stepSec;
-    time = Math.round(t0 + frac * (t1 - t0));
-  }
-
-  let price = Number(priceRaw);
-  if (magnet) {
-    const snapIdx = Math.max(0, Math.min(lastIdx, Math.round(logical)));
-    const c = candles[snapIdx];
-    const candidates = [c.open, c.high, c.low, c.close];
-    let best = price;
-    let minDiff = Infinity;
-    for (const v of candidates) {
-      const cy = series.priceToCoordinate(v);
-      if (cy !== null && Math.abs(cy - y) < 28 && Math.abs(v - price) < minDiff) {
-        minDiff = Math.abs(v - price);
-        best = v;
-      }
-    }
-    price = best;
-  }
-
-  return { time, price };
-}
-
-function extendLine(
-  p1: { x: number; y: number },
-  p2: { x: number; y: number },
-  width: number,
-  height: number,
-  extendLeft: boolean,
-  extendRight: boolean
-): { x1: number; y1: number; x2: number; y2: number } {
-  if (!extendLeft && !extendRight) {
-    return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
-  }
-  const dx = p2.x - p1.x;
-  const dy = p2.y - p1.y;
-  if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) {
-    return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y };
-  }
-  const scale = (Math.max(width, height) * 4) / Math.hypot(dx, dy);
   return {
-    x1: extendLeft ? p1.x - dx * scale : p1.x,
-    y1: extendLeft ? p1.y - dy * scale : p1.y,
-    x2: extendRight ? p1.x + dx * scale : p2.x,
-    y2: extendRight ? p1.y + dy * scale : p2.y,
+    id: 'draft',
+    symbol,
+    tool: activeTool,
+    points: [...draftPoints, hoverPoint],
+    color: '#2962FF',
+    opacity: 100,
+    lineWidth: isFibGannTool(activeTool) ? 1 : 1.5,
+    lineStyle: 'solid',
+    showBackground: true,
+    bgOpacity: 12,
+    showLabels: true,
+    visible: true,
+    locked: false,
   };
-}
-
-function getStrokeDash(style: DrawingObject['lineStyle']): string | undefined {
-  if (style === 'dashed') return '6 4';
-  if (style === 'dotted') return '2 3';
-  return undefined;
-}
-
-function renderOnLineText(
-  d: DrawingObject,
-  xStart: number,
-  xEnd: number,
-  yLine: number
-): React.ReactNode {
-  if (!d.text || d.showText === false) return null;
-  const hAlign = d.textHAlign ?? 'center';
-  const vAlign = d.textVAlign ?? 'top';
-  const x =
-    hAlign === 'left' ? xStart + 8 : hAlign === 'right' ? xEnd - 10 : (xStart + xEnd) / 2;
-  const anchor = hAlign === 'left' ? 'start' : hAlign === 'right' ? 'end' : 'middle';
-  const fontSize = d.fontSize ?? 12;
-  const y =
-    vAlign === 'top'
-      ? yLine - 6
-      : vAlign === 'bottom'
-      ? yLine + fontSize + 5
-      : yLine + fontSize * 0.35;
-
-  return (
-    <text
-      x={x}
-      y={y}
-      textAnchor={anchor}
-      fontSize={fontSize}
-      fontWeight={d.fontBold ? 700 : 500}
-      fontStyle={d.fontItalic ? 'italic' : 'normal'}
-      fill={d.textColor ?? d.color}
-      fillOpacity={(d.textOpacity ?? 100) / 100}
-      className="pointer-events-none"
-    >
-      {d.text}
-    </text>
-  );
 }
 
 export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   chart,
   mainSeries,
+  chartContainerRef,
   candlesRef,
   symbol,
   interval,
+  theme,
   width,
   height,
-  versionTick,
-  onViewportSync,
+  onActivatePane,
 }) => {
   const {
     activeTool,
@@ -255,36 +107,74 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     }))
   );
 
-  const svgRef = useRef<SVGSVGElement>(null);
-  const primitiveRef = useRef<DrawingPriceLabelsPrimitive | null>(null);
-  const onViewportSyncRef = useRef(onViewportSync);
-  onViewportSyncRef.current = onViewportSync;
-  const [draftPoints, setDraftPoints] = useState<DrawingPoint[]>([]);
-  const [hoverPoint, setHoverPoint] = useState<DrawingPoint | null>(null);
+  const primitiveRef = useRef<DrawingsPrimitive | null>(null);
+  const drawLayerRef = useRef<HTMLDivElement>(null);
+  const draftPointsRef = useRef<DrawingPoint[]>([]);
+  const hoverPointRef = useRef<DrawingPoint | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
-  const [dragState, setDragState] = useState<{
-    id: string;
-    handleIdx: number | 'body';
-    startPoint: DrawingPoint;
-    originalPoints: DrawingPoint[];
-  } | null>(null);
-  const [, forceTick] = useState(0);
 
   const stepSec = INTERVAL_SECONDS[interval];
-  const symbolDrawings = drawings.filter(
-    (d) => d.symbol === symbol && d.visible && isVisibleOnInterval(d, interval)
+  const symbolDrawings = useMemo(
+    () =>
+      drawings.filter(
+        (d) => d.symbol === symbol && d.visible && isVisibleOnInterval(d, interval)
+      ),
+    [drawings, symbol, interval]
   );
 
-  useEffect(() => {
-    setDraftPoints([]);
-    setHoverPoint(null);
-  }, [activeTool, symbol]);
+  // Keep latest values in refs so capture listeners stay stable without rebinding
+  const latestRef = useRef({
+    symbolDrawings,
+    selectedDrawingId,
+    hideDrawings,
+    activeTool,
+    magnetMode,
+    lockDrawings,
+    stepSec,
+    symbol,
+    interval,
+    theme,
+    onActivatePane,
+  });
+  latestRef.current = {
+    symbolDrawings,
+    selectedDrawingId,
+    hideDrawings,
+    activeTool,
+    magnetMode,
+    lockDrawings,
+    stepSec,
+    symbol,
+    interval,
+    theme,
+    onActivatePane,
+  };
 
+  // Attach/detach native Canvas2D primitive when mainSeries changes
   useEffect(() => {
     if (!mainSeries) return;
-    const primitive = new DrawingPriceLabelsPrimitive(() => onViewportSyncRef.current?.());
+    const primitive = new DrawingsPrimitive();
     mainSeries.attachPrimitive(primitive);
     primitiveRef.current = primitive;
+    const cur = latestRef.current;
+    primitive.setState({
+      drawings: cur.symbolDrawings,
+      draft: buildDraftObject(
+        cur.activeTool,
+        cur.symbol,
+        draftPointsRef.current,
+        hoverPointRef.current
+      ),
+      selectedDrawingId: cur.selectedDrawingId,
+      hideDrawings: cur.hideDrawings,
+      activeTool: cur.activeTool,
+      interval: cur.interval,
+      theme: cur.theme,
+      getCandles: () => candlesRef.current,
+    });
+
     return () => {
       try {
         mainSeries.detachPrimitive(primitive);
@@ -295,36 +185,41 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         primitiveRef.current = null;
       }
     };
-  }, [mainSeries]);
+  }, [mainSeries, candlesRef]);
 
+  // Sync React state -> primitive when drawings, selection, visibility, tool, interval, or theme change
   useEffect(() => {
-    if (!mainSeries || !primitiveRef.current) return;
-    const items: DrawingPriceLabelItem[] = hideDrawings
-      ? []
-      : drawings
-          .filter(
-            (d) =>
-              d.symbol === symbol &&
-              d.visible &&
-              isVisibleOnInterval(d, interval) &&
-              (d.tool === 'hline' || d.tool === 'hray' || d.tool === 'crossline') &&
-              d.showPriceLabel !== false &&
-              d.points.length > 0
-          )
-          .map((d) => ({
-            id: d.id,
-            price: d.points[0].price,
-            color: d.color,
-            opacity: d.opacity ?? 100,
-          }));
-    primitiveRef.current.setLabels(items);
-  }, [mainSeries, hideDrawings, drawings, symbol, interval]);
+    primitiveRef.current?.setState({
+      drawings: symbolDrawings,
+      draft: buildDraftObject(
+        activeTool,
+        symbol,
+        draftPointsRef.current,
+        hoverPointRef.current
+      ),
+      selectedDrawingId,
+      hideDrawings,
+      activeTool,
+      interval,
+      theme,
+      getCandles: () => candlesRef.current,
+    });
+  }, [symbolDrawings, selectedDrawingId, hideDrawings, activeTool, interval, theme, symbol, candlesRef]);
 
+  // Reset in-progress draft when tool or symbol changes
+  useEffect(() => {
+    draftPointsRef.current = [];
+    hoverPointRef.current = null;
+    primitiveRef.current?.setDraft(null);
+  }, [activeTool, symbol]);
+
+  // Escape cancels draft or inline text editor
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setDraftPoints([]);
-        setHoverPoint(null);
+        draftPointsRef.current = [];
+        hoverPointRef.current = null;
+        primitiveRef.current?.setDraft(null);
         setEditingTextId(null);
       }
     };
@@ -332,24 +227,178 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const getLocalXY = useCallback((e: React.MouseEvent) => {
-    const rect = svgRef.current?.getBoundingClientRect();
+  // Cleanup any active drag window listeners on unmount
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
+  // Cursor-mode capture listeners directly on the Lightweight Charts container
+  useEffect(() => {
+    const container = chartContainerRef.current;
+    if (!container || !chart || !mainSeries) return;
+
+    const getPane0Bounds = () => {
+      try {
+        return chart.paneSize(0);
+      } catch {
+        return { width: 0, height: 0 };
+      }
+    };
+
+    const getLocalXY = (e: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+
+    const onMouseDownCapture = (e: MouseEvent) => {
+      const cur = latestRef.current;
+      if (e.button !== 0 || cur.activeTool !== 'cursor' || cur.hideDrawings) return;
+      const paneSize = getPane0Bounds();
+      if (paneSize.width <= 0 || paneSize.height <= 0) return;
+
+      const { x, y } = getLocalXY(e);
+      if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
+
+      const hit = hitTestDrawings(x, y, {
+        drawings: cur.symbolDrawings,
+        selectedDrawingId: cur.selectedDrawingId,
+        chart,
+        series: mainSeries,
+        candles: candlesRef.current,
+        stepSec: cur.stepSec,
+        width: paneSize.width,
+        height: paneSize.height,
+      });
+      if (!hit) return;
+
+      e.stopPropagation();
+      e.preventDefault();
+      cur.onActivatePane();
+      setSelectedDrawingId(hit.drawing.id);
+
+      if (cur.lockDrawings || hit.drawing.locked) return;
+
+      const startPoint = xyToPoint(x, y, chart, mainSeries, candlesRef.current, cur.stepSec, false);
+      if (!startPoint) return;
+
+      const originalPoints = hit.drawing.points.map((p) => ({ ...p }));
+      const drawingId = hit.drawing.id;
+      const handleIdx = hit.handleIdx;
+
+      // Record undo history snapshot once before dragging
+      updateDrawing(drawingId, {}, true);
+
+      dragCleanupRef.current?.();
+
+      const onWindowMove = (ev: MouseEvent) => {
+        const latest = latestRef.current;
+        const mxy = getLocalXY(ev);
+        const pt = xyToPoint(
+          mxy.x,
+          mxy.y,
+          chart,
+          mainSeries,
+          candlesRef.current,
+          latest.stepSec,
+          latest.magnetMode && handleIdx !== 'body'
+        );
+        if (!pt) return;
+        if (handleIdx === 'body') {
+          const dt = pt.time - startPoint.time;
+          const dp = pt.price - startPoint.price;
+          updateDrawing(
+            drawingId,
+            {
+              points: originalPoints.map((p) => ({
+                time: p.time + dt,
+                price: p.price + dp,
+              })),
+            },
+            false
+          );
+        } else {
+          const nextPts = originalPoints.map((p) => ({ ...p }));
+          nextPts[handleIdx] = pt;
+          updateDrawing(drawingId, { points: nextPts }, false);
+        }
+      };
+
+      const onWindowUp = () => {
+        window.removeEventListener('mousemove', onWindowMove);
+        window.removeEventListener('mouseup', onWindowUp);
+        dragCleanupRef.current = null;
+      };
+
+      window.addEventListener('mousemove', onWindowMove);
+      window.addEventListener('mouseup', onWindowUp);
+      dragCleanupRef.current = onWindowUp;
+    };
+
+    const onDblClickCapture = (e: MouseEvent) => {
+      const cur = latestRef.current;
+      if (cur.activeTool !== 'cursor' || cur.hideDrawings) return;
+      const paneSize = getPane0Bounds();
+      if (paneSize.width <= 0 || paneSize.height <= 0) return;
+
+      const { x, y } = getLocalXY(e);
+      if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
+
+      const hit = hitTestDrawings(x, y, {
+        drawings: cur.symbolDrawings,
+        selectedDrawingId: cur.selectedDrawingId,
+        chart,
+        series: mainSeries,
+        candles: candlesRef.current,
+        stepSec: cur.stepSec,
+        width: paneSize.width,
+        height: paneSize.height,
+      });
+      if (!hit) return;
+
+      e.stopPropagation();
+      e.preventDefault();
+      cur.onActivatePane();
+      setSelectedDrawingId(hit.drawing.id);
+
+      if (hit.drawing.tool === 'text') {
+        setEditingTextId(hit.drawing.id);
+      } else {
+        setEditingDrawingId(hit.drawing.id);
+      }
+    };
+
+    container.addEventListener('mousedown', onMouseDownCapture, { capture: true });
+    container.addEventListener('dblclick', onDblClickCapture, { capture: true });
+
+    return () => {
+      container.removeEventListener('mousedown', onMouseDownCapture, { capture: true });
+      container.removeEventListener('dblclick', onDblClickCapture, { capture: true });
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, [
+    chartContainerRef,
+    chart,
+    mainSeries,
+    candlesRef,
+    setSelectedDrawingId,
+    setEditingDrawingId,
+    updateDrawing,
+  ]);
+
+  const getDrawLayerXY = useCallback((e: React.MouseEvent) => {
+    const rect = drawLayerRef.current?.getBoundingClientRect();
     if (!rect) return null;
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }, []);
 
-  const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!chart || !mainSeries || width <= 0 || height <= 0) return;
-    if (dragState) return;
-    const xy = getLocalXY(e);
+  const handleDrawClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!chart || !mainSeries || width <= 0 || height <= 0 || activeTool === 'cursor') return;
+    const xy = getDrawLayerXY(e);
     if (!xy) return;
-
-    if (activeTool === 'cursor') {
-      if (e.target === svgRef.current) {
-        setSelectedDrawingId(null);
-      }
-      return;
-    }
 
     const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, magnetMode);
     if (!pt) return;
@@ -398,16 +447,22 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       return;
     }
 
-    if (draftPoints.length + 1 < required) {
-      setDraftPoints([...draftPoints, pt]);
-      setHoverPoint(pt);
+    if (draftPointsRef.current.length + 1 < required) {
+      const nextDraftPts = [...draftPointsRef.current, pt];
+      draftPointsRef.current = nextDraftPts;
+      hoverPointRef.current = pt;
+      primitiveRef.current?.setDraft(buildDraftObject(activeTool, symbol, nextDraftPts, pt));
     } else {
+      const finalPts = [...draftPointsRef.current, pt];
       const fibGann = isFibGannTool(activeTool);
+      draftPointsRef.current = [];
+      hoverPointRef.current = null;
+      primitiveRef.current?.setDraft(null);
       addDrawing({
         id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         symbol,
         tool: activeTool,
-        points: [...draftPoints, pt],
+        points: finalPts,
         color: '#2962FF',
         opacity: 100,
         lineWidth: fibGann ? 1 : 2,
@@ -417,684 +472,25 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         visible: true,
         locked: false,
       });
-      setDraftPoints([]);
-      setHoverPoint(null);
     }
   };
 
-  const handleSvgMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!chart || !mainSeries) return;
-    const xy = getLocalXY(e);
-    if (!xy) return;
-
-    if (dragState) {
-      const pt = xyToPoint(
-        xy.x,
-        xy.y,
-        chart,
-        mainSeries,
-        candlesRef.current,
-        stepSec,
-        magnetMode && dragState.handleIdx !== 'body'
-      );
-      if (!pt) return;
-      if (dragState.handleIdx === 'body') {
-        const dt = pt.time - dragState.startPoint.time;
-        const dp = pt.price - dragState.startPoint.price;
-        updateDrawing(dragState.id, {
-          points: dragState.originalPoints.map((p) => ({
-            time: p.time + dt,
-            price: p.price + dp,
-          })),
-        });
-      } else {
-        const nextPts = [...dragState.originalPoints];
-        nextPts[dragState.handleIdx] = pt;
-        updateDrawing(dragState.id, { points: nextPts });
-      }
-      forceTick((t) => t + 1);
+  const handleDrawMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!chart || !mainSeries || activeTool === 'cursor' || draftPointsRef.current.length === 0) {
       return;
     }
-
-    if (activeTool !== 'cursor' && draftPoints.length > 0) {
-      const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, magnetMode);
-      setHoverPoint(pt);
-    }
-  };
-
-  const handleSvgMouseUp = () => {
-    if (dragState) {
-      setDragState(null);
-    }
-  };
-
-  const startHandleDrag = (e: React.MouseEvent, d: DrawingObject, handleIdx: number | 'body') => {
-    e.stopPropagation();
-    if (activeTool !== 'cursor') return;
-    setSelectedDrawingId(d.id);
-    if (lockDrawings || d.locked) return;
-    if (!chart || !mainSeries) return;
-    const xy = getLocalXY(e);
+    const xy = getDrawLayerXY(e);
     if (!xy) return;
-    const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, false);
-    if (!pt) return;
-    updateDrawing(d.id, {}, true);
-    setDragState({
-      id: d.id,
-      handleIdx,
-      startPoint: pt,
-      originalPoints: d.points.map((p) => ({ ...p })),
-    });
+    const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, magnetMode);
+    hoverPointRef.current = pt;
+    primitiveRef.current?.setDraft(
+      buildDraftObject(activeTool, symbol, draftPointsRef.current, pt)
+    );
   };
-
-  const openSettings = (e: React.MouseEvent, d: DrawingObject) => {
-    e.stopPropagation();
-    if (activeTool !== 'cursor') return;
-    setSelectedDrawingId(d.id);
-    setEditingDrawingId(d.id);
-  };
-
-  void versionTick;
 
   if (!chart || !mainSeries || width <= 0 || height <= 0) return null;
 
-  const renderShape = (d: DrawingObject, isDraft = false) => {
-    const isSelected = !isDraft && selectedDrawingId === d.id;
-    const showHandles = isSelected || isDraft;
-    const dash = getStrokeDash(d.lineStyle);
-    const strokeOpacity = Math.max(0, Math.min(1, (d.opacity ?? 100) / 100));
-    const candles = candlesRef.current;
-
-    const coords = d.points
-      .map((pt) => pointToXY(pt, chart, mainSeries, candles, stepSec))
-      .filter((c): c is { x: number; y: number } => c !== null);
-
-    if (coords.length === 0) return null;
-
-    const interactiveClass =
-      isDraft || activeTool !== 'cursor' ? 'pointer-events-none' : 'pointer-events-auto cursor-move';
-
-    const renderHandle = (
-      x: number,
-      y: number,
-      idx: number,
-      cursor = 'cursor-grab'
-    ) =>
-      showHandles ? (
-        <circle
-          cx={x}
-          cy={y}
-          r={5}
-          fill="var(--tv-bg-panel)"
-          stroke={d.color}
-          strokeWidth={2}
-          className={`pointer-events-auto ${cursor}`}
-          onMouseDown={(e) => startHandleDrag(e, d, idx)}
-          data-testid={`anchor-${d.id}-${idx}`}
-        />
-      ) : null;
-
-    if (d.tool === 'hline') {
-      const p = coords[0];
-      return (
-        <g key={d.id}>
-          <line
-            x1={0}
-            y1={p.y}
-            x2={width}
-            y2={p.y}
-            stroke="transparent"
-            strokeWidth={12}
-            className={interactiveClass}
-            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onDoubleClick={(e) => openSettings(e, d)}
-            onClick={(e) => e.stopPropagation()}
-          />
-          <line
-            x1={0}
-            y1={p.y}
-            x2={width}
-            y2={p.y}
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={d.lineWidth}
-            strokeDasharray={dash}
-            className="pointer-events-none"
-          />
-          {renderOnLineText(d, 10, width - 12, p.y)}
-          {renderHandle(Math.max(20, Math.min(width - 20, p.x)), p.y, 0, 'cursor-ns-resize')}
-        </g>
-      );
-    }
-
-    if (d.tool === 'hray') {
-      const p = coords[0];
-      return (
-        <g key={d.id}>
-          <line
-            x1={p.x}
-            y1={p.y}
-            x2={width}
-            y2={p.y}
-            stroke="transparent"
-            strokeWidth={12}
-            className={interactiveClass}
-            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onDoubleClick={(e) => openSettings(e, d)}
-            onClick={(e) => e.stopPropagation()}
-          />
-          <line
-            x1={p.x}
-            y1={p.y}
-            x2={width}
-            y2={p.y}
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={d.lineWidth}
-            strokeDasharray={dash}
-            className="pointer-events-none"
-          />
-          {renderOnLineText(d, p.x, width - 12, p.y)}
-          {renderHandle(p.x, p.y, 0, 'cursor-move')}
-        </g>
-      );
-    }
-
-    if (d.tool === 'crossline') {
-      const p = coords[0];
-      return (
-        <g key={d.id}>
-          <line
-            x1={0}
-            y1={p.y}
-            x2={width}
-            y2={p.y}
-            stroke="transparent"
-            strokeWidth={12}
-            className={interactiveClass}
-            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onDoubleClick={(e) => openSettings(e, d)}
-            onClick={(e) => e.stopPropagation()}
-          />
-          <line
-            x1={p.x}
-            y1={0}
-            x2={p.x}
-            y2={height}
-            stroke="transparent"
-            strokeWidth={12}
-            className={interactiveClass}
-            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onDoubleClick={(e) => openSettings(e, d)}
-            onClick={(e) => e.stopPropagation()}
-          />
-          <line
-            x1={0}
-            y1={p.y}
-            x2={width}
-            y2={p.y}
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={d.lineWidth}
-            strokeDasharray={dash}
-            className="pointer-events-none"
-          />
-          <line
-            x1={p.x}
-            y1={0}
-            x2={p.x}
-            y2={height}
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={d.lineWidth}
-            strokeDasharray={dash}
-            className="pointer-events-none"
-          />
-          {renderHandle(p.x, p.y, 0, 'cursor-move')}
-        </g>
-      );
-    }
-
-    if (d.tool === 'vline') {
-      const p = coords[0];
-      return (
-        <g key={d.id}>
-          <line
-            x1={p.x}
-            y1={0}
-            x2={p.x}
-            y2={height}
-            stroke="transparent"
-            strokeWidth={12}
-            className={interactiveClass}
-            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onDoubleClick={(e) => openSettings(e, d)}
-            onClick={(e) => e.stopPropagation()}
-          />
-          <line
-            x1={p.x}
-            y1={0}
-            x2={p.x}
-            y2={height}
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={d.lineWidth}
-            strokeDasharray={dash}
-            className="pointer-events-none"
-          />
-          {renderHandle(p.x, height / 2, 0, 'cursor-ew-resize')}
-        </g>
-      );
-    }
-
-    if (d.tool === 'text') {
-      const p = coords[0];
-      const textVal = d.text || 'Text';
-      const fontSize = d.fontSize ?? 12;
-      return (
-        <g
-          key={d.id}
-          className={interactiveClass}
-          onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            setEditingTextId(d.id);
-          }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <rect
-            x={p.x - 4}
-            y={p.y - fontSize - 4}
-            width={Math.max(44, textVal.length * (fontSize * 0.62) + 14)}
-            height={fontSize + 10}
-            rx={3}
-            fill="var(--tv-bg-elevated)"
-            fillOpacity={0.85}
-            stroke={isSelected ? 'var(--tv-accent)' : 'var(--tv-border-strong)'}
-            strokeWidth={isSelected ? 1.5 : 1}
-          />
-          <text
-            x={p.x + 3}
-            y={p.y - 1}
-            fontSize={fontSize}
-            fontWeight={d.fontBold ? 700 : 500}
-            fontStyle={d.fontItalic ? 'italic' : 'normal'}
-            fill={d.textColor ?? d.color}
-            fillOpacity={(d.textOpacity ?? d.opacity ?? 100) / 100}
-          >
-            {textVal}
-          </text>
-        </g>
-      );
-    }
-
-    if (coords.length < 2) return null;
-
-    if (isFibGannTool(d.tool)) {
-      return renderFibGannShape({
-        d,
-        coords,
-        width,
-        height,
-        priceToY: (price) => mainSeries.priceToCoordinate(price),
-        timeToX: (time) => timeToXCoord(time, chart, candles, stepSec),
-        isDraft,
-        interactiveClass,
-        strokeOpacity,
-        dash,
-        renderHandle,
-        startHandleDrag,
-        openSettings,
-      });
-    }
-
-    const [p1, p2] = coords;
-
-    if (d.tool === 'infoline') {
-      const ext = extendLine(p1, p2, width, height, Boolean(d.extendLeft), Boolean(d.extendRight));
-      const priceDelta = d.points[1].price - d.points[0].price;
-      const pct = d.points[0].price !== 0 ? (priceDelta / d.points[0].price) * 100 : 0;
-      const isUp = priceDelta >= 0;
-      const barCount = Math.round(Math.abs(d.points[1].time - d.points[0].time) / stepSec);
-      const dur = formatDuration(d.points[1].time - d.points[0].time);
-      const angleDeg = Math.round((Math.atan2(-(p2.y - p1.y), p2.x - p1.x) * 180) / Math.PI);
-      const midX = (p1.x + p2.x) / 2;
-      const midY = (p1.y + p2.y) / 2;
-      const boxW = 152;
-      const boxH = 50;
-      const boxX = Math.max(6, Math.min(width - boxW - 6, midX + 12));
-      const boxY = Math.max(6, Math.min(height - boxH - 6, midY - boxH / 2));
-
-      return (
-        <g key={d.id}>
-          <line
-            x1={ext.x1}
-            y1={ext.y1}
-            x2={ext.x2}
-            y2={ext.y2}
-            stroke="transparent"
-            strokeWidth={12}
-            className={interactiveClass}
-            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onDoubleClick={(e) => openSettings(e, d)}
-            onClick={(e) => e.stopPropagation()}
-          />
-          <line
-            x1={ext.x1}
-            y1={ext.y1}
-            x2={ext.x2}
-            y2={ext.y2}
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={d.lineWidth}
-            strokeDasharray={dash}
-            className="pointer-events-none"
-          />
-          <rect
-            x={boxX}
-            y={boxY}
-            width={boxW}
-            height={boxH}
-            rx={4}
-            fill="var(--tv-bg-elevated)"
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={1}
-            className="pointer-events-none"
-          />
-          <text
-            x={boxX + 8}
-            y={boxY + 15}
-            fontSize={10.5}
-            fontWeight={600}
-            fill={isUp ? '#089981' : '#F23645'}
-            className="pointer-events-none tabular-nums"
-          >
-            {`${isUp ? '+' : ''}${formatPrice(priceDelta)} (${isUp ? '+' : ''}${pct.toFixed(2)}%)`}
-          </text>
-          <text
-            x={boxX + 8}
-            y={boxY + 30}
-            fontSize={10}
-            fill="var(--tv-text-secondary)"
-            className="pointer-events-none tabular-nums"
-          >
-            {`${barCount} bars · ${dur}`}
-          </text>
-          <text
-            x={boxX + 8}
-            y={boxY + 43}
-            fontSize={10}
-            fill="var(--tv-text-secondary)"
-            className="pointer-events-none tabular-nums"
-          >
-            {`Angle: ${angleDeg}°`}
-          </text>
-          {renderOnLineText(d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), midY - 12)}
-          {renderHandle(p1.x, p1.y, 0)}
-          {renderHandle(p2.x, p2.y, 1)}
-        </g>
-      );
-    }
-
-    if (d.tool === 'trendangle') {
-      const ext = extendLine(p1, p2, width, height, Boolean(d.extendLeft), Boolean(d.extendRight));
-      const dx = p2.x - p1.x;
-      const dy = p2.y - p1.y;
-      const rad = Math.atan2(-dy, dx);
-      const deg = Math.round((rad * 180) / Math.PI);
-      const r = 34;
-      const endX = p1.x + r * Math.cos(rad);
-      const endY = p1.y - r * Math.sin(rad);
-      const sweep = dy <= 0 ? 0 : 1;
-      const arcPath = `M ${p1.x + r} ${p1.y} A ${r} ${r} 0 0 ${sweep} ${endX} ${endY}`;
-
-      return (
-        <g key={d.id}>
-          <line
-            x1={ext.x1}
-            y1={ext.y1}
-            x2={ext.x2}
-            y2={ext.y2}
-            stroke="transparent"
-            strokeWidth={12}
-            className={interactiveClass}
-            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onDoubleClick={(e) => openSettings(e, d)}
-            onClick={(e) => e.stopPropagation()}
-          />
-          <line
-            x1={p1.x}
-            y1={p1.y}
-            x2={p1.x + 74}
-            y2={p1.y}
-            stroke={d.color}
-            strokeOpacity={0.5 * strokeOpacity}
-            strokeWidth={1}
-            strokeDasharray="3 3"
-            className="pointer-events-none"
-          />
-          <path
-            d={arcPath}
-            fill="none"
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={1.2}
-            className="pointer-events-none"
-          />
-          <line
-            x1={ext.x1}
-            y1={ext.y1}
-            x2={ext.x2}
-            y2={ext.y2}
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={d.lineWidth}
-            strokeDasharray={dash}
-            className="pointer-events-none"
-          />
-          <text
-            x={p1.x + r + 10}
-            y={p1.y + (dy <= 0 ? -8 : 16)}
-            fontSize={11}
-            fontWeight={600}
-            fill={d.color}
-            fillOpacity={strokeOpacity}
-            className="pointer-events-none tabular-nums"
-          >
-            {`${deg}°`}
-          </text>
-          {renderOnLineText(d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2)}
-          {renderHandle(p1.x, p1.y, 0)}
-          {renderHandle(p2.x, p2.y, 1)}
-        </g>
-      );
-    }
-
-    if (d.tool === 'trendline' || d.tool === 'ray' || d.tool === 'extended') {
-      const extLeft = d.tool === 'extended' || Boolean(d.extendLeft);
-      const extRight = d.tool === 'ray' || d.tool === 'extended' || Boolean(d.extendRight);
-      const ext = extendLine(p1, p2, width, height, extLeft, extRight);
-      return (
-        <g key={d.id}>
-          <line
-            x1={ext.x1}
-            y1={ext.y1}
-            x2={ext.x2}
-            y2={ext.y2}
-            stroke="transparent"
-            strokeWidth={12}
-            className={interactiveClass}
-            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onDoubleClick={(e) => openSettings(e, d)}
-            onClick={(e) => e.stopPropagation()}
-          />
-          <line
-            x1={ext.x1}
-            y1={ext.y1}
-            x2={ext.x2}
-            y2={ext.y2}
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={d.lineWidth}
-            strokeDasharray={dash}
-            className="pointer-events-none"
-          />
-          {renderOnLineText(d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2)}
-          {renderHandle(p1.x, p1.y, 0)}
-          {renderHandle(p2.x, p2.y, 1)}
-        </g>
-      );
-    }
-
-    if (d.tool === 'rectangle') {
-      const x = Math.min(p1.x, p2.x);
-      const y = Math.min(p1.y, p2.y);
-      const w = Math.max(2, Math.abs(p2.x - p1.x));
-      const h = Math.max(2, Math.abs(p2.y - p1.y));
-      return (
-        <g key={d.id}>
-          <rect
-            x={x}
-            y={y}
-            width={w}
-            height={h}
-            fill={d.color}
-            fillOpacity={0.14 * strokeOpacity}
-            stroke={d.color}
-            strokeOpacity={strokeOpacity}
-            strokeWidth={d.lineWidth}
-            strokeDasharray={dash}
-            className={interactiveClass}
-            onMouseDown={(e) => startHandleDrag(e, d, 'body')}
-            onDoubleClick={(e) => openSettings(e, d)}
-            onClick={(e) => e.stopPropagation()}
-          />
-          {renderOnLineText(d, x, x + w, y + h / 2)}
-          {renderHandle(p1.x, p1.y, 0, 'cursor-nwse-resize')}
-          {renderHandle(p2.x, p2.y, 1, 'cursor-nwse-resize')}
-        </g>
-      );
-    }
-
-    if (d.tool === 'measure') {
-      const priceDelta = d.points[1].price - d.points[0].price;
-      const pct = d.points[0].price !== 0 ? (priceDelta / d.points[0].price) * 100 : 0;
-      const isUp = priceDelta >= 0;
-      const fill = isUp ? 'rgba(41, 98, 255, 0.14)' : 'rgba(242, 54, 69, 0.14)';
-      const borderColor = isUp ? '#2962FF' : '#F23645';
-
-      const x = Math.min(p1.x, p2.x);
-      const y = Math.min(p1.y, p2.y);
-      const w = Math.max(2, Math.abs(p2.x - p1.x));
-      const h = Math.max(2, Math.abs(p2.y - p1.y));
-      const midX = x + w / 2;
-      const barCount = Math.round(Math.abs(d.points[1].time - d.points[0].time) / stepSec);
-      const dur = formatDuration(d.points[1].time - d.points[0].time);
-      const labelY = isUp ? Math.max(28, y - 8) : Math.min(height - 34, y + h + 8);
-      const boxY = isUp ? labelY - 38 : labelY;
-
-      return (
-        <g key={d.id}>
-          <rect
-            x={x}
-            y={y}
-            width={w}
-            height={h}
-            fill={fill}
-            stroke={borderColor}
-            strokeWidth={1}
-            className={interactiveClass}
-            onMouseDown={(e) => {
-              e.stopPropagation();
-              if (activeTool === 'cursor') setSelectedDrawingId(d.id);
-            }}
-          />
-          <line
-            x1={midX}
-            y1={y}
-            x2={midX}
-            y2={y + h}
-            stroke={borderColor}
-            strokeWidth={1}
-            strokeDasharray="3 3"
-            className="pointer-events-none"
-          />
-          <line
-            x1={x}
-            y1={y + h / 2}
-            x2={x + w}
-            y2={y + h / 2}
-            stroke={borderColor}
-            strokeWidth={1}
-            strokeDasharray="3 3"
-            className="pointer-events-none"
-          />
-          <rect
-            x={Math.max(6, Math.min(width - 156, midX - 75))}
-            y={Math.max(4, Math.min(height - 44, boxY))}
-            width={150}
-            height={38}
-            rx={4}
-            fill={isUp ? '#2962FF' : '#F23645'}
-            className="pointer-events-none"
-          />
-          <text
-            x={Math.max(81, Math.min(width - 81, midX))}
-            y={Math.max(19, Math.min(height - 29, boxY + 15))}
-            textAnchor="middle"
-            fontSize={11}
-            fontWeight={600}
-            fill="#FFFFFF"
-            className="pointer-events-none tabular-nums"
-          >
-            {`${isUp ? '+' : ''}${formatPrice(priceDelta)} (${isUp ? '+' : ''}${pct.toFixed(2)}%)`}
-          </text>
-          <text
-            x={Math.max(81, Math.min(width - 81, midX))}
-            y={Math.max(33, Math.min(height - 15, boxY + 30))}
-            textAnchor="middle"
-            fontSize={10}
-            fill="rgba(255,255,255,0.88)"
-            className="pointer-events-none tabular-nums"
-          >
-            {`${barCount} bars · ${dur}`}
-          </text>
-          {renderHandle(p2.x, p2.y, 1)}
-        </g>
-      );
-    }
-
-    return null;
-  };
-
   const selectedDrawing = symbolDrawings.find((d) => d.id === selectedDrawingId);
-  const draftObject: DrawingObject | null =
-    draftPoints.length > 0 &&
-    hoverPoint &&
-    activeTool !== 'cursor' &&
-    activeTool !== 'hline' &&
-    activeTool !== 'hray' &&
-    activeTool !== 'vline' &&
-    activeTool !== 'crossline' &&
-    activeTool !== 'text'
-      ? {
-          id: 'draft',
-          symbol,
-          tool: activeTool,
-          points: [...draftPoints, hoverPoint],
-          color: '#2962FF',
-          opacity: 100,
-          lineWidth: isFibGannTool(activeTool) ? 1 : 1.5,
-          lineStyle: 'solid',
-          showBackground: true,
-          bgOpacity: 12,
-          showLabels: true,
-          visible: true,
-          locked: false,
-        }
-      : null;
-
   const editingTextDrawing = editingTextId
     ? symbolDrawings.find((d) => d.id === editingTextId)
     : null;
@@ -1107,21 +503,15 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       className="pointer-events-none absolute left-0 top-0 z-10 overflow-hidden"
       style={{ width, height }}
     >
-      <svg
-        ref={svgRef}
-        width={width}
-        height={height}
-        className={`absolute left-0 top-0 ${
-          activeTool !== 'cursor' ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
-        }`}
-        onClick={handleSvgClick}
-        onMouseMove={handleSvgMouseMove}
-        onMouseUp={handleSvgMouseUp}
-        onMouseLeave={handleSvgMouseUp}
-      >
-        {!hideDrawings && symbolDrawings.map((d) => renderShape(d, false))}
-        {draftObject && renderShape(draftObject, true)}
-      </svg>
+      {activeTool !== 'cursor' && (
+        <div
+          ref={drawLayerRef}
+          className="pointer-events-auto absolute left-0 top-0 cursor-crosshair"
+          style={{ width, height }}
+          onClick={handleDrawClick}
+          onMouseMove={handleDrawMouseMove}
+        />
+      )}
 
       {editingTextDrawing && editingTextXY && (
         <input

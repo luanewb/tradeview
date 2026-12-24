@@ -134,7 +134,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       width: 0,
       height: 0,
     });
-    const [overlayTick, setOverlayTick] = useState(0);
+    const [chartInstance, setChartInstance] = useState<IChartApi | null>(null);
+    const [seriesInstance, setSeriesInstance] = useState<ISeriesApi<SeriesType> | null>(null);
     const [quickQty, setQuickQty] = useState<string>('0.01');
     const [activeRange, setActiveRange] = useState<string | null>(null);
     const [showScrollToRecent, setShowScrollToRecent] = useState(false);
@@ -216,7 +217,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       } catch {
         // chart might be disposed
       }
-      setOverlayTick((t) => t + 1);
     }, []);
 
     const scrollToRecent = useCallback(() => {
@@ -680,6 +680,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         height: container.clientHeight,
       });
       chartRef.current = chart;
+      setChartInstance(chart);
 
       const ro = new ResizeObserver((entries) => {
         for (const entry of entries) {
@@ -697,7 +698,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       chart.timeScale().subscribeSizeChange(measurePane0);
 
       chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-        setOverlayTick((t) => t + 1);
         const pos = chart.timeScale().scrollPosition();
         const shouldShow = candlesRef.current.length > 0 && pos < -0.5;
         if (shouldShow !== showScrollToRecentRef.current) {
@@ -809,6 +809,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         chart.remove();
         chartRef.current = null;
         mainSeriesRef.current = null;
+        setChartInstance(null);
+        setSeriesInstance(null);
         indicatorSeriesRef.current.clear();
         priceLinesRef.current = [];
       };
@@ -875,7 +877,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const series = createMainSeries(chart, pane.style, sample);
         mainSeriesRef.current = series;
         series.setData(mapCandlesForStyle(candles, pane.style) as never);
-        setOverlayTick((t) => t + 1);
+        setSeriesInstance(series);
 
         const last = candles[candles.length - 1] ?? null;
         const prev = candles[candles.length - 2] ?? null;
@@ -961,7 +963,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
         // Feed live tick to alerts/paper trading
         useTradeStore.getState().processPriceTick(pane.symbol, liveCandle.close);
-        setOverlayTick((t) => t + 1);
       });
 
       return () => {
@@ -988,9 +989,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       const series = createMainSeries(chart, pane.style, candles[candles.length - 1].close);
       mainSeriesRef.current = series;
       series.setData(mapCandlesForStyle(candles, pane.style) as never);
+      setSeriesInstance(series);
       syncIndicatorsToChart(chart, candles, pane.indicators);
       if (prevRange) chart.timeScale().setVisibleLogicalRange(prevRange);
-      setOverlayTick((t) => t + 1);
       window.requestAnimationFrame(measurePane0);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pane.style]);
@@ -1147,17 +1148,20 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         >
           <div ref={containerRef} className="h-full w-full" />
 
-          {/* Interactive SVG Drawing Overlay */}
+          {/* Canvas2D Drawing Interaction Controller (rendering runs inside Lightweight Charts primitive) */}
           <DrawingOverlay
-            chart={chartRef.current}
-            mainSeries={mainSeriesRef.current}
+            chart={chartInstance}
+            mainSeries={seriesInstance}
+            chartContainerRef={containerRef}
             candlesRef={candlesRef}
             symbol={pane.symbol}
             interval={pane.interval}
+            theme={theme}
             width={pane0Size.width}
             height={pane0Size.height}
-            versionTick={overlayTick}
-            onViewportSync={measurePane0}
+            onActivatePane={() => {
+              if (!isActive) setActivePaneId(pane.id);
+            }}
           />
 
           {/* Top-Left TradingView Legend */}
