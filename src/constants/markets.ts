@@ -17,12 +17,24 @@ export const COMMODITY_SYMBOLS: SymbolInfo[] = [
     symbol: 'XAUUSD',
     baseAsset: 'XAU',
     quoteAsset: 'USD',
+    description: 'XAU/USD Spot - Gold',
+    category: 'commodities',
+    exchange: 'FX',
+    source: 'twelvedata_fxcm',
+    providerSymbol: 'XAU/USD',
+    fxcmSymbol: 'XAUUSD',
+    keywords: ['gold', 'vang', 'vàng', 'xau', 'xauusd', 'fxcm', 'spot', 'metals', 'kim loai', 'kim loại'],
+  },
+  {
+    symbol: 'GC1!',
+    baseAsset: 'XAU',
+    quoteAsset: 'USD',
     description: 'Gold Futures / Vàng (COMEX)',
     category: 'commodities',
     exchange: 'COMEX',
     source: 'yahoo',
     providerSymbol: 'GC=F',
-    keywords: ['gold', 'vang', 'vàng', 'xau', 'gc=f', 'metals', 'kim loai', 'kim loại'],
+    keywords: ['gold', 'vang', 'vàng', 'xau', 'gc=f', 'comex', 'futures', 'metals'],
   },
   {
     symbol: 'XAGUSD',
@@ -535,7 +547,7 @@ export const SYMBOL_ALIASES: Record<string, string> = {
   SP500: 'ES1!',
   US30: 'YM1!',
   US2000: 'RTY1!',
-  'GC=F': 'XAUUSD',
+  'GC=F': 'GC1!',
   'SI=F': 'XAGUSD',
   'CL=F': 'USOIL',
   'BZ=F': 'UKOIL',
@@ -903,7 +915,7 @@ export function getSymbolBadgeColor(info: SymbolInfo): string {
 }
 
 export function getSymbolBadgeText(info: SymbolInfo): string {
-  if (info.symbol === 'XAUUSD') return 'Au';
+  if (info.symbol === 'XAUUSD' || info.baseAsset === 'XAU') return 'Au';
   if (info.symbol === 'XAGUSD') return 'Ag';
   if (info.symbol === 'XPTUSD') return 'Pt';
   if (info.symbol === 'XPDUSD') return 'Pd';

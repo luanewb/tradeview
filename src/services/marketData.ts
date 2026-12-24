@@ -27,6 +27,380 @@ const DAPI_REST_BASE = 'https://dapi.binance.com';
 const DAPI_WS_BASE = 'wss://dstream.binance.com/ws';
 
 const YAHOO_BASES = ['/api/yahoo', '/api/yahoo2'];
+const TWELVEDATA_BASE = '/api/twelvedata';
+const FXCM_RATES_URL = '/api/fxcm-rates/RatesXML';
+const TWELVEDATA_KEY_STORAGE = 'tradeview-twelvedata-key-v1';
+
+export function getTwelveDataApiKey(): string {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(TWELVEDATA_KEY_STORAGE)?.trim();
+      if (saved) return saved;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return ((import.meta.env.VITE_TWELVEDATA_API_KEY as string | undefined) ?? '').trim();
+}
+
+export function hasCustomTwelveDataKey(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      return Boolean(localStorage.getItem(TWELVEDATA_KEY_STORAGE)?.trim());
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
+const tdCandleCache = new Map<string, { ts: number; candles: Candle[] }>();
+const tdPrevCloseCache = new Map<string, { ts: number; prevClose: number }>();
+const latestTdCandleMap = new Map<string, Candle>();
+
+export function setTwelveDataApiKey(key: string): void {
+  const trimmed = key.trim();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (trimmed) {
+        localStorage.setItem(TWELVEDATA_KEY_STORAGE, trimmed);
+      } else {
+        localStorage.removeItem(TWELVEDATA_KEY_STORAGE);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  tdCandleCache.clear();
+  tdPrevCloseCache.clear();
+}
+
+interface TwelveDataTimeSeriesResponse {
+  status?: string;
+  code?: number;
+  message?: string;
+  meta?: {
+    symbol?: string;
+    interval?: string;
+  };
+  values?: {
+    datetime?: string;
+    open?: string;
+    high?: string;
+    low?: string;
+    close?: string;
+    volume?: string;
+  }[];
+}
+
+export async function testTwelveDataConnection(
+  overrideKey?: string
+): Promise<{ ok: boolean; price?: number; error?: string }> {
+  const key = (overrideKey ?? getTwelveDataApiKey()).trim();
+  if (!key) {
+    return { ok: false, error: 'Please enter a Twelve Data API key.' };
+  }
+  try {
+    const url = `${TWELVEDATA_BASE}/time_series?symbol=XAU/USD&interval=1h&outputsize=1&timezone=UTC&apikey=${encodeURIComponent(key)}`;
+    const data = await fetchJsonWithTimeout<TwelveDataTimeSeriesResponse>(url, 10000);
+    if (data.status === 'error' || !Array.isArray(data.values) || data.values.length === 0) {
+      return { ok: false, error: data.message || 'Invalid response from Twelve Data.' };
+    }
+    const price = Number(data.values[0].close);
+    return { ok: true, price: Number.isFinite(price) ? price : undefined };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to connect to Twelve Data.',
+    };
+  }
+}
+
+interface FxcmRateEntry {
+  bid: number;
+  ask: number;
+  mid: number;
+  high: number;
+  low: number;
+}
+
+const fxcmRatesCache: {
+  ts: number;
+  map: Map<string, FxcmRateEntry>;
+  inflight: Promise<Map<string, FxcmRateEntry>> | null;
+} = {
+  ts: 0,
+  map: new Map(),
+  inflight: null,
+};
+
+async function fetchFxcmRatesMap(): Promise<Map<string, FxcmRateEntry>> {
+  if (Date.now() - fxcmRatesCache.ts < 2000 && fxcmRatesCache.map.size > 0) {
+    return fxcmRatesCache.map;
+  }
+  if (fxcmRatesCache.inflight) {
+    return fxcmRatesCache.inflight;
+  }
+
+  const req = (async () => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(FXCM_RATES_URL, { signal: controller.signal });
+      window.clearTimeout(timer);
+      if (!res.ok) throw new Error(`HTTP ${res.status} from FXCM RatesXML`);
+      const xmlText = await res.text();
+      const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
+      const rateNodes = doc.querySelectorAll('Rate');
+      const next = new Map<string, FxcmRateEntry>();
+      rateNodes.forEach((node) => {
+        const sym = node.getAttribute('Symbol')?.trim().toUpperCase();
+        if (!sym) return;
+        const bid = Number(node.querySelector('Bid')?.textContent);
+        const ask = Number(node.querySelector('Ask')?.textContent);
+        const high = Number(node.querySelector('High')?.textContent);
+        const low = Number(node.querySelector('Low')?.textContent);
+        if (!Number.isFinite(bid) || !Number.isFinite(ask)) return;
+        const mid = (bid + ask) / 2;
+        next.set(sym, {
+          bid,
+          ask,
+          mid,
+          high: Number.isFinite(high) ? high : mid,
+          low: Number.isFinite(low) ? low : mid,
+        });
+      });
+      if (next.size > 0) {
+        fxcmRatesCache.map = next;
+        fxcmRatesCache.ts = Date.now();
+        usingFallbackData = false;
+      }
+      return fxcmRatesCache.map;
+    } catch {
+      window.clearTimeout(timer);
+      return fxcmRatesCache.map;
+    } finally {
+      fxcmRatesCache.inflight = null;
+    }
+  })();
+
+  fxcmRatesCache.inflight = req;
+  return req;
+}
+
+const TD_INTERVAL_CONFIG: Record<
+  Interval,
+  { native: string; aggSeconds: number; outputsize: number }
+> = {
+  '1m': { native: '1min', aggSeconds: 0, outputsize: 500 },
+  '3m': { native: '1min', aggSeconds: 180, outputsize: 900 },
+  '5m': { native: '5min', aggSeconds: 0, outputsize: 500 },
+  '15m': { native: '15min', aggSeconds: 0, outputsize: 500 },
+  '30m': { native: '30min', aggSeconds: 0, outputsize: 500 },
+  '1h': { native: '1h', aggSeconds: 0, outputsize: 500 },
+  '2h': { native: '2h', aggSeconds: 0, outputsize: 500 },
+  '4h': { native: '4h', aggSeconds: 0, outputsize: 500 },
+  '6h': { native: '2h', aggSeconds: 21600, outputsize: 900 },
+  '12h': { native: '4h', aggSeconds: 43200, outputsize: 900 },
+  '1d': { native: '1day', aggSeconds: 0, outputsize: 500 },
+  '3d': { native: '1day', aggSeconds: 259200, outputsize: 900 },
+  '1w': { native: '1week', aggSeconds: 0, outputsize: 500 },
+  '1M': { native: '1month', aggSeconds: 0, outputsize: 300 },
+};
+
+function formatUtcDateTime(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+}
+
+function parseTwelveDataCandles(
+  data: TwelveDataTimeSeriesResponse,
+  aggSeconds: number
+): Candle[] {
+  if (!Array.isArray(data.values) || data.values.length === 0) return [];
+  const dedup = new Map<number, Candle>();
+  for (const v of data.values) {
+    const dt = v.datetime?.trim();
+    if (!dt) continue;
+    const ms = dt.includes(' ')
+      ? Date.parse(`${dt.replace(' ', 'T')}Z`)
+      : Date.parse(`${dt}T00:00:00Z`);
+    if (!Number.isFinite(ms)) continue;
+    const time = Math.floor(ms / 1000);
+    const open = Number(v.open);
+    const high = Number(v.high);
+    const low = Number(v.low);
+    const close = Number(v.close);
+    if (
+      !Number.isFinite(open) ||
+      !Number.isFinite(high) ||
+      !Number.isFinite(low) ||
+      !Number.isFinite(close)
+    ) {
+      continue;
+    }
+    const volume = Number(v.volume ?? 0) || 0;
+    dedup.set(time, { time, open, high, low, close, volume });
+  }
+
+  const raw = Array.from(dedup.values()).sort((a, b) => a.time - b.time);
+  if (aggSeconds <= 0) return raw;
+
+  const bucketed = new Map<number, Candle>();
+  for (const bar of raw) {
+    const bucketTime = Math.floor(bar.time / aggSeconds) * aggSeconds;
+    const existing = bucketed.get(bucketTime);
+    if (!existing) {
+      bucketed.set(bucketTime, {
+        time: bucketTime,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+      });
+    } else {
+      existing.high = Math.max(existing.high, bar.high);
+      existing.low = Math.min(existing.low, bar.low);
+      existing.close = bar.close;
+      existing.volume += bar.volume;
+    }
+  }
+  return Array.from(bucketed.values()).sort((a, b) => a.time - b.time);
+}
+
+async function fetchTwelveDataKlines(
+  info: SymbolInfo,
+  interval: Interval,
+  endTimeMs?: number
+): Promise<{ candles: Candle[]; isDemo: boolean }> {
+  const apiKey = getTwelveDataApiKey();
+  const cacheKey = `${info.symbol}:${interval}`;
+
+  if (!apiKey) {
+    if (info.symbol === 'XAUUSD') {
+      return fetchYahooKlines(info.symbol, 'GC=F', interval, endTimeMs);
+    }
+    return { candles: generateDemoCandles(info.symbol, interval, 300), isDemo: true };
+  }
+
+  if (endTimeMs === undefined) {
+    const cached = tdCandleCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 60_000 && cached.candles.length > 0) {
+      latestTdCandleMap.set(cacheKey, { ...cached.candles[cached.candles.length - 1] });
+      return { candles: cached.candles, isDemo: false };
+    }
+  }
+
+  const cfg = TD_INTERVAL_CONFIG[interval];
+  const params = new URLSearchParams({
+    symbol: info.providerSymbol,
+    interval: cfg.native,
+    outputsize: String(cfg.outputsize),
+    timezone: 'UTC',
+    apikey: apiKey,
+  });
+  if (endTimeMs !== undefined) {
+    params.set('end_date', formatUtcDateTime(endTimeMs));
+  }
+
+  try {
+    const data = await fetchJsonWithTimeout<TwelveDataTimeSeriesResponse>(
+      `${TWELVEDATA_BASE}/time_series?${params.toString()}`,
+      12000
+    );
+    if (data.status === 'error' || !Array.isArray(data.values) || data.values.length === 0) {
+      throw new Error(data.message || 'Twelve Data returned no candles');
+    }
+    const candles = parseTwelveDataCandles(data, cfg.aggSeconds);
+    if (candles.length === 0) {
+      throw new Error('No valid Twelve Data candles parsed');
+    }
+    usingFallbackData = false;
+    lastDemoPriceMap.set(info.symbol, candles[candles.length - 1].close);
+    if (endTimeMs === undefined) {
+      tdCandleCache.set(cacheKey, { ts: Date.now(), candles });
+      latestTdCandleMap.set(cacheKey, { ...candles[candles.length - 1] });
+    }
+    return { candles, isDemo: false };
+  } catch {
+    if (endTimeMs !== undefined) {
+      return { candles: [], isDemo: false };
+    }
+    if (info.symbol === 'XAUUSD') {
+      return fetchYahooKlines(info.symbol, 'GC=F', interval, endTimeMs);
+    }
+    usingFallbackData = true;
+    return { candles: generateDemoCandles(info.symbol, interval, 300), isDemo: true };
+  }
+}
+
+async function fetchTwelveDataPrevClose(info: SymbolInfo): Promise<number | null> {
+  const cached = tdPrevCloseCache.get(info.symbol);
+  if (cached && Date.now() - cached.ts < 10 * 60_000) {
+    return cached.prevClose;
+  }
+  const apiKey = getTwelveDataApiKey();
+  if (!apiKey) return null;
+  try {
+    const params = new URLSearchParams({
+      symbol: info.providerSymbol,
+      interval: '1day',
+      outputsize: '2',
+      timezone: 'UTC',
+      apikey: apiKey,
+    });
+    const data = await fetchJsonWithTimeout<TwelveDataTimeSeriesResponse>(
+      `${TWELVEDATA_BASE}/time_series?${params.toString()}`,
+      8000
+    );
+    const values = data.values;
+    if (!Array.isArray(values) || values.length === 0) return null;
+    const prevRaw = values.length >= 2 ? values[1] : values[0];
+    const prevClose = Number(prevRaw.close);
+    if (!Number.isFinite(prevClose) || prevClose <= 0) return null;
+    tdPrevCloseCache.set(info.symbol, { ts: Date.now(), prevClose });
+    return prevClose;
+  } catch {
+    return cached?.prevClose ?? null;
+  }
+}
+
+async function fetchTwelveDataFxcmTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]> {
+  if (infos.length === 0) return [];
+  const rates = await fetchFxcmRatesMap();
+  const out: TickerData[] = [];
+
+  for (const info of infos) {
+    const fxcmKey = (info.fxcmSymbol ?? info.symbol).toUpperCase();
+    const rate = rates.get(fxcmKey);
+    if (rate) {
+      const prevClose = await fetchTwelveDataPrevClose(info);
+      const price = rate.mid;
+      const baseRef = prevClose && prevClose > 0 ? prevClose : (rate.high + rate.low) / 2 || price;
+      const priceChange = price - baseRef;
+      const priceChangePercent = baseRef > 0 ? (priceChange / baseRef) * 100 : 0;
+      lastDemoPriceMap.set(info.symbol, price);
+      out.push({
+        symbol: info.symbol,
+        price,
+        priceChange,
+        priceChangePercent,
+        highPrice: Math.max(rate.high, price),
+        lowPrice: Math.min(rate.low, price),
+        volume: 0,
+        quoteVolume: 0,
+        lastDirection: 'flat',
+        updatedAt: Date.now(),
+      });
+    } else if (info.symbol === 'XAUUSD') {
+      const fallback = await fetchSingleYahooTicker({ ...info, providerSymbol: 'GC=F' });
+      if (fallback) out.push(fallback);
+    }
+  }
+  return out;
+}
 
 const DEMO_BASE_PRICES: Record<string, number> = {
   BTCUSDT: 94250,
@@ -327,6 +701,10 @@ export async function fetchKlines(
   endTimeMs?: number
 ): Promise<{ candles: Candle[]; isDemo: boolean }> {
   const info = getSymbolInfo(symbol);
+
+  if (info.source === 'twelvedata_fxcm') {
+    return fetchTwelveDataKlines(info, interval, endTimeMs);
+  }
 
   if (info.source === 'yahoo') {
     return fetchYahooKlines(info.symbol, info.providerSymbol, interval, endTimeMs);
@@ -887,6 +1265,7 @@ export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> 
     binance_fapi: [],
     binance_dapi: [],
     yahoo: [],
+    twelvedata_fxcm: [],
   };
 
   for (const sym of unique) {
@@ -894,14 +1273,15 @@ export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> 
     groups[info.source].push(info);
   }
 
-  const [spot, fapi, dapi, yahoo] = await Promise.all([
+  const [spot, fapi, dapi, yahoo, tdFxcm] = await Promise.all([
     fetchSpotTickersBatch(groups.binance_spot),
     fetchFapiTickersBatch(groups.binance_fapi),
     fetchDapiTickersBatch(groups.binance_dapi),
     fetchYahooTickersBatch(groups.yahoo),
+    fetchTwelveDataFxcmTickersBatch(groups.twelvedata_fxcm),
   ]);
 
-  return [...spot, ...fapi, ...dapi, ...yahoo];
+  return [...spot, ...fapi, ...dapi, ...yahoo, ...tdFxcm];
 }
 
 // ---------- WebSocket & Polling Realtime Managers ----------
@@ -949,7 +1329,9 @@ class KlineWebSocketManager {
         closedByUs: false,
       };
       this.subs.set(key, entry);
-      if (info.source === 'yahoo') {
+      if (info.source === 'twelvedata_fxcm') {
+        this.startFxcmLivePoll(info, interval, entry);
+      } else if (info.source === 'yahoo') {
         this.startYahooPoll(info, interval, entry);
       } else {
         this.connectBinance(info, interval, entry);
@@ -970,6 +1352,63 @@ class KlineWebSocketManager {
         this.subs.delete(key);
       }
     };
+  }
+
+  private startFxcmLivePoll(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
+    const step = INTERVAL_SECONDS[interval];
+    const cacheKey = `${info.symbol}:${interval}`;
+    const fxcmKey = (info.fxcmSymbol ?? info.symbol).toUpperCase();
+
+    const poll = async () => {
+      if (entry.closedByUs || (typeof document !== 'undefined' && document.hidden)) return;
+      const rates = await fetchFxcmRatesMap();
+      const rate = rates.get(fxcmKey);
+      if (!rate || entry.closedByUs) return;
+
+      const price = rate.mid;
+      const nowBucket = Math.floor(Date.now() / 1000 / step) * step;
+      const prev = latestTdCandleMap.get(cacheKey);
+      let nextBar: Candle;
+
+      if (!prev || nowBucket > prev.time) {
+        const openPrice = prev ? prev.close : price;
+        nextBar = {
+          time: nowBucket,
+          open: openPrice,
+          high: Math.max(openPrice, price),
+          low: Math.min(openPrice, price),
+          close: price,
+          volume: 0,
+        };
+      } else {
+        nextBar = {
+          time: prev.time,
+          open: prev.open,
+          high: Math.max(prev.high, price),
+          low: Math.min(prev.low, price),
+          close: price,
+          volume: prev.volume,
+        };
+      }
+
+      latestTdCandleMap.set(cacheKey, nextBar);
+      const cached = tdCandleCache.get(cacheKey);
+      if (cached && cached.candles.length > 0) {
+        const lastIdx = cached.candles.length - 1;
+        if (cached.candles[lastIdx].time === nextBar.time) {
+          cached.candles[lastIdx] = nextBar;
+        } else if (nextBar.time > cached.candles[lastIdx].time) {
+          cached.candles.push(nextBar);
+        }
+      }
+
+      lastDemoPriceMap.set(info.symbol, price);
+      entry.callbacks.forEach((cb) => cb(nextBar, false));
+    };
+
+    entry.pollTimer = window.setInterval(() => {
+      void poll();
+    }, 3000);
   }
 
   private startYahooPoll(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
@@ -1129,11 +1568,13 @@ class TickerWebSocketManager {
   private fapiProviderToCanonicals = new Map<string, string[]>();
   private dapiSymbols = new Set<string>();
   private yahooInfos = new Map<string, SymbolInfo>();
+  private fxcmInfos = new Map<string, SymbolInfo>();
 
   private spotState: WsStreamState = { ws: null, baseIdx: 0, retries: 0, reconnectTimer: null };
   private fapiState: WsStreamState = { ws: null, baseIdx: 0, retries: 0, reconnectTimer: null };
   private dapiState: WsStreamState = { ws: null, baseIdx: 0, retries: 0, reconnectTimer: null };
   private yahooPollTimer: number | null = null;
+  private fxcmPollTimer: number | null = null;
 
   start(cb: TickerCallback) {
     this.cb = cb;
@@ -1146,6 +1587,7 @@ class TickerWebSocketManager {
     const nextFapi = new Map<string, string[]>();
     const nextDapi = new Set<string>();
     const nextYahoo = new Map<string, SymbolInfo>();
+    const nextFxcm = new Map<string, SymbolInfo>();
 
     for (const raw of symbols) {
       const sym = raw.toUpperCase();
@@ -1159,6 +1601,8 @@ class TickerWebSocketManager {
         nextFapi.set(prov, arr);
       } else if (info.source === 'binance_dapi') {
         nextDapi.add(info.providerSymbol.toUpperCase());
+      } else if (info.source === 'twelvedata_fxcm') {
+        nextFxcm.set(info.symbol, info);
       } else {
         nextYahoo.set(info.symbol, info);
       }
@@ -1168,6 +1612,7 @@ class TickerWebSocketManager {
     this.fapiProviderToCanonicals = nextFapi;
     this.dapiSymbols = nextDapi;
     this.yahooInfos = nextYahoo;
+    this.fxcmInfos = nextFxcm;
 
     if (!this.closed) {
       this.syncStreams();
@@ -1182,6 +1627,10 @@ class TickerWebSocketManager {
     if (this.yahooPollTimer) {
       window.clearInterval(this.yahooPollTimer);
       this.yahooPollTimer = null;
+    }
+    if (this.fxcmPollTimer) {
+      window.clearInterval(this.fxcmPollTimer);
+      this.fxcmPollTimer = null;
     }
   }
 
@@ -1198,7 +1647,13 @@ class TickerWebSocketManager {
     if (this.closed) return;
 
     // Spot stream: keep open if subscribed or no symbols configured yet
-    if (this.spotSymbols.size > 0 || (this.fapiProviderToCanonicals.size === 0 && this.dapiSymbols.size === 0 && this.yahooInfos.size === 0)) {
+    if (
+      this.spotSymbols.size > 0 ||
+      (this.fapiProviderToCanonicals.size === 0 &&
+        this.dapiSymbols.size === 0 &&
+        this.yahooInfos.size === 0 &&
+        this.fxcmInfos.size === 0)
+    ) {
       if (!this.spotState.ws && !this.spotState.reconnectTimer) {
         this.connectMiniTicker('spot', SPOT_WS_BASES, this.spotState);
       }
@@ -1234,6 +1689,28 @@ class TickerWebSocketManager {
     } else if (this.yahooPollTimer) {
       window.clearInterval(this.yahooPollTimer);
       this.yahooPollTimer = null;
+    }
+
+    // FXCM + Twelve Data polling timer: active only when twelvedata_fxcm symbols are subscribed
+    if (this.fxcmInfos.size > 0) {
+      if (!this.fxcmPollTimer) {
+        this.fxcmPollTimer = window.setInterval(() => {
+          void this.pollFxcmTickers();
+        }, 3000);
+      }
+    } else if (this.fxcmPollTimer) {
+      window.clearInterval(this.fxcmPollTimer);
+      this.fxcmPollTimer = null;
+    }
+  }
+
+  private async pollFxcmTickers() {
+    if (this.closed || !this.cb || this.fxcmInfos.size === 0) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const infos = Array.from(this.fxcmInfos.values());
+    const tickers = await fetchTwelveDataFxcmTickersBatch(infos);
+    if (tickers.length > 0 && !this.closed && this.cb) {
+      this.cb(tickers);
     }
   }
 

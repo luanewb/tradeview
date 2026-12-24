@@ -5,6 +5,7 @@ import { TabTitleSync } from './components/Common/TabTitleSync';
 import { DrawingToolbar } from './components/DrawingToolbar/DrawingToolbar';
 import { FavoritesToolbar } from './components/DrawingToolbar/FavoritesToolbar';
 import { AlertModal } from './components/Modals/AlertModal';
+import { ApiSettingsModal } from './components/Modals/ApiSettingsModal';
 import { DrawingSettingsModal } from './components/Modals/DrawingSettingsModal';
 import { IndicatorsModal } from './components/Modals/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/Modals/IndicatorSettingsModal';
@@ -37,6 +38,7 @@ export const App: React.FC = () => {
     setSymbolSearchOpen,
     setWatchlistManagerOpen,
     setLayoutManagerOpen,
+    setApiSettingsModalOpen,
     openAlertModal,
   } = useTradeStore(
     useShallow((s) => ({
@@ -54,6 +56,7 @@ export const App: React.FC = () => {
       setSymbolSearchOpen: s.setSymbolSearchOpen,
       setWatchlistManagerOpen: s.setWatchlistManagerOpen,
       setLayoutManagerOpen: s.setLayoutManagerOpen,
+      setApiSettingsModalOpen: s.setApiSettingsModalOpen,
       openAlertModal: s.openAlertModal,
     }))
   );
@@ -178,6 +181,7 @@ export const App: React.FC = () => {
         setSymbolSearchOpen(false);
         setWatchlistManagerOpen(false);
         setLayoutManagerOpen(false);
+        setApiSettingsModalOpen(false);
         useTradeStore.getState().setSelectedDrawingId(null);
         return;
       }
@@ -191,7 +195,7 @@ export const App: React.FC = () => {
         }
       } else if (e.key === '/') {
         e.preventDefault();
-        setSymbolSearchOpen(true);
+        setSymbolSearchOpen(true, 'chart');
       } else if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'w') {
         e.preventDefault();
         setWatchlistManagerOpen(true);
@@ -246,6 +250,7 @@ export const App: React.FC = () => {
     selectedDrawingId,
     setActiveTool,
     setLayoutManagerOpen,
+    setApiSettingsModalOpen,
     setSymbolSearchOpen,
     setWatchlistManagerOpen,
     undoDrawing,
@@ -300,6 +305,7 @@ export const App: React.FC = () => {
       <DrawingSettingsModal />
       <WatchlistManagerModal />
       <LayoutManagerModal />
+      <ApiSettingsModal />
       <ToastContainer />
     </div>
   );

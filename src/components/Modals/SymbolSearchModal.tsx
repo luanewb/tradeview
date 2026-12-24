@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Search, X } from 'lucide-react';
+import { Check, Loader2, Plus, Search, X } from 'lucide-react';
 import { FALLBACK_SYMBOLS } from '../../constants/defaults';
 import {
   MARKET_CATEGORY_LABELS,
@@ -10,7 +10,7 @@ import {
   registerSymbol,
 } from '../../constants/markets';
 import { fetchExchangeSymbols, searchYahooSymbols } from '../../services/marketData';
-import { useTradeStore } from '../../store/useTradeStore';
+import { getWatchlistSymbols, useTradeStore } from '../../store/useTradeStore';
 import type { MarketCategory, SymbolInfo } from '../../types/trading';
 
 type FilterTab = 'all' | MarketCategory;
@@ -24,13 +24,36 @@ const FILTER_TABS: { id: FilterTab; label: string }[] = [
   { id: 'stocks', label: MARKET_CATEGORY_LABELS.stocks },
 ];
 
-const CATEGORY_SHORT_TAG: Record<MarketCategory, string> = {
-  spot: 'spot',
-  futures: 'futures',
-  forex: 'forex',
-  commodities: 'commodity',
-  stocks: 'stock',
-};
+function getTypeBadgeLabel(item: SymbolInfo): string {
+  if (item.source === 'twelvedata_fxcm') return 'COMMODITY CFD';
+  if (item.category === 'commodities') return 'FUTURES';
+  if (item.category === 'futures') return item.symbol.endsWith('.P') ? 'SWAP CRYPTO' : 'FUTURES';
+  if (item.category === 'spot') return 'SPOT CRYPTO';
+  if (item.category === 'forex') return 'FOREX';
+  if (item.symbol.endsWith('1!')) return 'FUTURES';
+  if (item.exchange === 'INDEX') return 'INDEX';
+  return 'STOCK';
+}
+
+function getExchangeBadgeStyle(item: SymbolInfo): { bg: string; color: string; label: string } {
+  const ex = item.exchange.toUpperCase();
+  if (ex.includes('BINANCE')) return { bg: '#F3BA2F', color: '#131722', label: 'B' };
+  if (ex === 'FX') return { bg: '#1976D2', color: '#FFFFFF', label: 'FX' };
+  if (ex === 'COMEX' || ex === 'NYMEX' || ex === 'CME' || ex === 'CBOT' || ex === 'ICE') {
+    return { bg: '#0288D1', color: '#FFFFFF', label: ex.slice(0, 1) };
+  }
+  if (ex === 'NASDAQ' || ex === 'NYSE') return { bg: '#2962FF', color: '#FFFFFF', label: ex.slice(0, 1) };
+  if (ex === 'INDEX') return { bg: '#5C6BC0', color: '#FFFFFF', label: 'IX' };
+  return { bg: '#455A64', color: '#FFFFFF', label: ex.slice(0, 1) || 'M' };
+}
+
+const GoldBarsIcon: React.FC = () => (
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path d="M8.5 7.5H15.5L17 11.5H7L8.5 7.5Z" fill="#FFFFFF" />
+    <path d="M4.5 13H11L12.2 17H3L4.5 13Z" fill="#FFFFFF" />
+    <path d="M13 13H19.5L21 17H11.8L13 13Z" fill="#FFFFFF" />
+  </svg>
+);
 
 function scoreSymbolMatch(item: SymbolInfo, qNorm: string): number {
   const sym = normalizeSearchText(item.symbol);
@@ -39,25 +62,47 @@ function scoreSymbolMatch(item: SymbolInfo, qNorm: string): number {
   const desc = normalizeSearchText(item.description ?? '');
   const exch = normalizeSearchText(item.exchange);
 
-  if (sym === qNorm || prov === qNorm) return 1000;
-  if (base === qNorm) return 950;
-  if (sym.startsWith(qNorm)) return 800;
-  if (base.startsWith(qNorm)) return 750;
-  if (item.keywords?.some((kw) => normalizeSearchText(kw) === qNorm)) return 720;
-  if (item.keywords?.some((kw) => normalizeSearchText(kw).startsWith(qNorm))) return 640;
-  if (sym.includes(qNorm)) return 500;
-  if (desc.startsWith(qNorm)) return 420;
-  if (item.keywords?.some((kw) => normalizeSearchText(kw).includes(qNorm))) return 380;
-  if (desc.includes(qNorm)) return 300;
-  if (exch.includes(qNorm)) return 200;
-  return 0;
+  let score = 0;
+  if (sym === qNorm || prov === qNorm) score = 1000;
+  else if (base === qNorm) score = 950;
+  else if (sym.startsWith(qNorm)) score = 800;
+  else if (base.startsWith(qNorm)) score = 750;
+  else if (item.keywords?.some((kw) => normalizeSearchText(kw) === qNorm)) score = 720;
+  else if (item.keywords?.some((kw) => normalizeSearchText(kw).startsWith(qNorm))) score = 640;
+  else if (sym.includes(qNorm)) score = 500;
+  else if (desc.startsWith(qNorm)) score = 420;
+  else if (item.keywords?.some((kw) => normalizeSearchText(kw).includes(qNorm))) score = 380;
+  else if (desc.includes(qNorm)) score = 300;
+  else if (exch.includes(qNorm)) score = 200;
+
+  // Tie-break priority for Spot Gold XAUUSD (Twelve Data + FXCM live) over Futures/Perp
+  if (score > 0 && item.source === 'twelvedata_fxcm' && (qNorm.includes('xau') || qNorm.includes('gold') || qNorm.includes('vang'))) {
+    score += 40;
+  }
+
+  return score;
 }
 
 const INITIAL_SYMBOLS: SymbolInfo[] = [...FALLBACK_SYMBOLS, ...STATIC_MARKET_SYMBOLS];
 
 export const SymbolSearchModal: React.FC = () => {
-  const { symbolSearchOpen, setSymbolSearchOpen, setActiveSymbol, addToWatchlist } =
-    useTradeStore();
+  const {
+    theme,
+    symbolSearchOpen,
+    symbolSearchMode,
+    setSymbolSearchOpen,
+    setActiveSymbol,
+    addToWatchlist,
+    removeFromWatchlist,
+    watchlists,
+    activeWatchlistId,
+  } = useTradeStore();
+
+  const activeWatchlist = watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0];
+  const watchlistSet = useMemo(
+    () => new Set(getWatchlistSymbols(activeWatchlist).map((s) => s.toUpperCase())),
+    [activeWatchlist]
+  );
 
   const [query, setQuery] = useState('');
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
@@ -116,21 +161,6 @@ export const SymbolSearchModal: React.FC = () => {
     };
   }, [query, activeTab, symbolSearchOpen]);
 
-  const counts = useMemo(() => {
-    const map: Record<FilterTab, number> = {
-      all: symbols.length,
-      spot: 0,
-      futures: 0,
-      forex: 0,
-      commodities: 0,
-      stocks: 0,
-    };
-    for (const s of symbols) {
-      map[s.category] += 1;
-    }
-    return map;
-  }, [symbols]);
-
   const filtered = useMemo(() => {
     const qNorm = normalizeSearchText(query);
     const pool: SymbolInfo[] = [];
@@ -156,15 +186,14 @@ export const SymbolSearchModal: React.FC = () => {
 
     if (!qNorm) {
       if (activeTab === 'all') {
-        // Show curated blend across every market when search is empty
+        const topCom = symbols.filter((s) => s.category === 'commodities').slice(0, 6);
         const topSpot = symbols.filter((s) => s.category === 'spot').slice(0, 12);
         const topFut = symbols.filter((s) => s.category === 'futures').slice(0, 10);
-        const topCom = symbols.filter((s) => s.category === 'commodities').slice(0, 6);
         const topFx = symbols.filter((s) => s.category === 'forex').slice(0, 10);
         const topStk = symbols.filter((s) => s.category === 'stocks').slice(0, 22);
         const blend: SymbolInfo[] = [];
         const bSeen = new Set<string>();
-        for (const item of [...topSpot, ...topFut, ...topCom, ...topFx, ...topStk]) {
+        for (const item of [...topCom, ...topSpot, ...topFut, ...topFx, ...topStk]) {
           if (!bSeen.has(item.symbol)) {
             bSeen.add(item.symbol);
             blend.push(item);
@@ -181,7 +210,6 @@ export const SymbolSearchModal: React.FC = () => {
       if (score > 0) {
         scored.push({ item, score });
       } else if (remoteSymbols.includes(item)) {
-        // Keep Yahoo remote matches returned by server-side search
         scored.push({ item, score: 100 });
       }
     }
@@ -196,21 +224,39 @@ export const SymbolSearchModal: React.FC = () => {
 
   if (!symbolSearchOpen) return null;
 
-  const choose = (item: SymbolInfo) => {
+  const isWatchlistMode = symbolSearchMode === 'watchlist';
+
+  const openChartOnly = (item: SymbolInfo) => {
     registerSymbol(item, item.source === 'yahoo');
     setActiveSymbol(item.symbol);
-    addToWatchlist(item.symbol);
     setSymbolSearchOpen(false);
+  };
+
+  const toggleWatchlist = (item: SymbolInfo) => {
+    registerSymbol(item, item.source === 'yahoo');
+    if (watchlistSet.has(item.symbol.toUpperCase())) {
+      removeFromWatchlist(item.symbol);
+    } else {
+      addToWatchlist(item.symbol);
+    }
+  };
+
+  const handleRowAction = (item: SymbolInfo) => {
+    if (isWatchlistMode) {
+      toggleWatchlist(item);
+    } else {
+      openChartOnly(item);
+    }
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[8vh]"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[7vh]"
       style={{ backgroundColor: 'var(--tv-modal-backdrop)' }}
       onMouseDown={() => setSymbolSearchOpen(false)}
     >
       <div
-        className="tv-modal-enter flex max-h-[78vh] w-[94vw] max-w-[740px] flex-col overflow-hidden rounded-lg"
+        className="tv-modal-enter flex max-h-[82vh] w-[94vw] max-w-[820px] flex-col overflow-hidden rounded-xl"
         style={{
           backgroundColor: 'var(--tv-bg-elevated)',
           border: '1px solid var(--tv-border-strong)',
@@ -219,40 +265,42 @@ export const SymbolSearchModal: React.FC = () => {
         onMouseDown={(e) => e.stopPropagation()}
         data-testid="symbol-search-modal"
       >
+        {/* Header */}
         <div
-          className="flex items-center justify-between px-4 py-3"
+          className="flex items-center justify-between px-5 py-3.5"
           style={{ borderBottom: '1px solid var(--tv-border)' }}
         >
-          <div className="flex items-center gap-2">
-            <span className="text-[16px] font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
-              Symbol Search
+          <div className="flex items-center gap-2.5">
+            <span className="text-[18px] font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
+              {isWatchlistMode ? 'Add symbol' : 'Symbol Search'}
             </span>
             {(loadingCatalog || loadingRemote) && (
               <Loader2
-                size={14}
+                size={16}
                 className="animate-spin"
                 style={{ color: 'var(--tv-accent)' }}
               />
             )}
           </div>
           <button
-            className="tv-btn h-7 w-7"
+            className="tv-btn h-8 w-8"
             onClick={() => setSymbolSearchOpen(false)}
             aria-label="Close"
           >
-            <X size={18} />
+            <X size={20} />
           </button>
         </div>
 
+        {/* Search input */}
         <div
-          className="flex items-center gap-2 px-4 py-2.5"
+          className="flex items-center gap-3 px-5 py-3.5"
           style={{ borderBottom: '1px solid var(--tv-border)' }}
         >
-          <Search size={17} style={{ color: 'var(--tv-text-secondary)' }} />
+          <Search size={20} style={{ color: 'var(--tv-text-secondary)' }} />
           <input
             ref={inputRef}
             type="text"
-            placeholder="Search BTC, BTCUSDT.P, EURUSD, XAUUSD (vàng), USOIL (dầu), NQ, ES, AAPL..."
+            placeholder="Symbol, description, or exchange"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -268,16 +316,16 @@ export const SymbolSearchModal: React.FC = () => {
                 e.preventDefault();
                 setSelectedIdx((i) => Math.max(0, i - 1));
               } else if (e.key === 'Enter' && filtered[selectedIdx]) {
-                choose(filtered[selectedIdx]);
+                handleRowAction(filtered[selectedIdx]);
               }
             }}
-            className="flex-1 bg-transparent text-[14px] outline-none"
+            className="flex-1 bg-transparent text-[16px] outline-none"
             style={{ color: 'var(--tv-text-bright)' }}
             data-testid="symbol-search-input"
           />
           {query && (
             <button
-              className="rounded p-0.5 hover:bg-[var(--tv-bg-hover)]"
+              className="rounded p-1 hover:bg-[var(--tv-bg-hover)]"
               style={{ color: 'var(--tv-text-secondary)' }}
               onClick={() => {
                 setQuery('');
@@ -286,18 +334,30 @@ export const SymbolSearchModal: React.FC = () => {
               }}
               aria-label="Clear search"
             >
-              <X size={14} />
+              <X size={16} />
             </button>
           )}
         </div>
 
-        {/* Category filter tabs */}
+        {/* Category filter pills */}
         <div
-          className="flex items-center gap-1 overflow-x-auto px-3 py-2"
+          className="flex items-center gap-2 overflow-x-auto px-5 py-3"
           style={{ borderBottom: '1px solid var(--tv-border)' }}
         >
           {FILTER_TABS.map((tab) => {
             const active = activeTab === tab.id;
+            const pillBg = active
+              ? theme === 'dark'
+                ? '#FFFFFF'
+                : '#131722'
+              : theme === 'dark'
+              ? 'rgba(255, 255, 255, 0.08)'
+              : 'rgba(19, 23, 34, 0.06)';
+            const pillFg = active
+              ? theme === 'dark'
+                ? '#131722'
+                : '#FFFFFF'
+              : 'var(--tv-text-primary)';
             return (
               <button
                 key={tab.id}
@@ -305,29 +365,24 @@ export const SymbolSearchModal: React.FC = () => {
                   setActiveTab(tab.id);
                   setSelectedIdx(0);
                 }}
-                className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium transition-colors"
+                className="shrink-0 rounded-full px-4 py-1.5 text-[14px] font-medium transition-colors"
                 style={{
-                  backgroundColor: active ? 'var(--tv-accent)' : 'var(--tv-bg-panel)',
-                  color: active ? '#FFFFFF' : 'var(--tv-text-secondary)',
-                  border: active ? '1px solid var(--tv-accent)' : '1px solid var(--tv-border)',
+                  backgroundColor: pillBg,
+                  color: pillFg,
                 }}
                 data-testid={`symbol-tab-${tab.id}`}
               >
-                <span>{tab.label}</span>
-                <span
-                  className="text-[10.5px] tabular-nums opacity-80"
-                >
-                  {counts[tab.id]}
-                </span>
+                {tab.label}
               </button>
             );
           })}
         </div>
 
-        <div className="min-h-[300px] flex-1 overflow-y-auto py-1">
+        {/* Results list */}
+        <div className="min-h-[340px] flex-1 overflow-y-auto py-1.5">
           {filtered.length === 0 ? (
             <div
-              className="py-12 text-center text-[13px]"
+              className="py-14 text-center text-[14.5px]"
               style={{ color: 'var(--tv-text-muted)' }}
             >
               {loadingRemote ? 'Searching markets...' : 'No matching symbols found.'}
@@ -335,70 +390,104 @@ export const SymbolSearchModal: React.FC = () => {
           ) : (
             filtered.map((item, idx) => {
               const isSelected = idx === selectedIdx;
-              const badgeColor = getSymbolBadgeColor(item);
+              const inWatchlist = watchlistSet.has(item.symbol.toUpperCase());
+              const isGold = item.baseAsset === 'XAU';
+              const badgeColor = isGold ? '#D4A017' : getSymbolBadgeColor(item);
               const badgeText = getSymbolBadgeText(item);
-              const isPerp = item.symbol.endsWith('.P');
-              const isIdxFut = item.symbol.endsWith('1!');
+              const exchBadge = getExchangeBadgeStyle(item);
+              const typeBadge = getTypeBadgeLabel(item);
+
               return (
-                <button
+                <div
                   key={`${item.source}-${item.symbol}`}
-                  className="flex w-full items-center gap-3 px-4 py-2 text-left transition-colors"
+                  role="button"
+                  tabIndex={0}
+                  className="mx-2.5 flex cursor-pointer items-center gap-3.5 rounded-lg px-3.5 py-2.5 transition-colors"
                   style={{
                     backgroundColor: isSelected ? 'var(--tv-bg-hover)' : 'transparent',
                   }}
                   onMouseEnter={() => setSelectedIdx(idx)}
-                  onClick={() => choose(item)}
+                  onClick={() => handleRowAction(item)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleRowAction(item);
+                    }
+                  }}
                   data-testid={`symbol-option-${item.symbol}`}
                 >
+                  {/* Left emblem */}
                   <span
-                    className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[9.5px] font-bold text-white"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[12px] font-bold text-white"
                     style={{ backgroundColor: badgeColor }}
                   >
-                    {badgeText}
+                    {isGold ? <GoldBarsIcon /> : badgeText}
                   </span>
-                  <div className="flex w-[148px] shrink-0 items-center gap-1.5 overflow-hidden">
-                    <span
-                      className="truncate text-[13.5px] font-semibold"
-                      style={{ color: 'var(--tv-text-bright)' }}
-                    >
-                      {item.symbol}
-                    </span>
-                    {isPerp && (
+
+                  {/* Middle: 2-line TradingView layout */}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
                       <span
-                        className="shrink-0 rounded px-1 py-[1px] text-[9px] font-bold uppercase"
+                        className="truncate text-[16px] font-semibold leading-snug"
+                        style={{ color: 'var(--tv-text-bright)' }}
+                      >
+                        {item.symbol}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex min-w-0 items-center gap-2">
+                      <span
+                        className="truncate text-[13.5px] leading-snug"
+                        style={{ color: 'var(--tv-text-secondary)' }}
+                      >
+                        {item.description ?? `${item.baseAsset} / ${item.quoteAsset}`}
+                      </span>
+                      <span
+                        className="shrink-0 rounded-[4px] px-1.5 py-[2px] text-[10px] font-semibold uppercase tracking-wider"
                         style={{
-                          backgroundColor: 'rgba(242, 169, 0, 0.16)',
-                          color: '#F2A900',
+                          backgroundColor: 'rgba(120, 123, 134, 0.2)',
+                          color: 'var(--tv-text-secondary)',
                         }}
                       >
-                        PERP
+                        {typeBadge}
                       </span>
-                    )}
-                    {isIdxFut && (
-                      <span
-                        className="shrink-0 rounded px-1 py-[1px] text-[9px] font-bold uppercase"
-                        style={{
-                          backgroundColor: 'rgba(126, 87, 194, 0.2)',
-                          color: '#B39DDB',
-                        }}
-                      >
-                        FUT
-                      </span>
-                    )}
+                    </div>
                   </div>
-                  <span
-                    className="flex-1 truncate text-[12px]"
-                    style={{ color: 'var(--tv-text-secondary)' }}
-                  >
-                    {item.description ?? `${item.baseAsset} / ${item.quoteAsset}`}
-                  </span>
-                  <span
-                    className="shrink-0 text-[10.5px] font-medium uppercase tracking-wide"
-                    style={{ color: 'var(--tv-text-muted)' }}
-                  >
-                    {CATEGORY_SHORT_TAG[item.category]} · {item.exchange}
-                  </span>
-                </button>
+
+                  {/* Right: Exchange label + icon + watchlist toggle (+ / ✓) */}
+                  <div className="flex shrink-0 items-center gap-3">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className="text-[13px] font-medium uppercase tracking-wide"
+                        style={{ color: 'var(--tv-text-secondary)' }}
+                      >
+                        {item.exchange}
+                      </span>
+                      <span
+                        className="flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold"
+                        style={{ backgroundColor: exchBadge.bg, color: exchBadge.color }}
+                      >
+                        {exchBadge.label}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-[var(--tv-bg-active)]"
+                      style={{
+                        color: inWatchlist ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleWatchlist(item);
+                      }}
+                      title={inWatchlist ? 'Remove from watchlist' : 'Add to watchlist'}
+                      aria-label={inWatchlist ? 'Remove from watchlist' : 'Add to watchlist'}
+                      data-testid={`symbol-watchlist-toggle-${item.symbol}`}
+                    >
+                      {inWatchlist ? <Check size={19} /> : <Plus size={19} />}
+                    </button>
+                  </div>
+                </div>
               );
             })
           )}

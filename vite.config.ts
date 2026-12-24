@@ -23,6 +23,22 @@ const yahooProxy = {
       Accept: 'application/json',
     },
   },
+  '/api/twelvedata': {
+    target: 'https://api.twelvedata.com',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/twelvedata/, ''),
+    headers: {
+      Accept: 'application/json',
+    },
+  },
+  '/api/fxcm-rates': {
+    target: 'https://rates.fxcm.com',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/fxcm-rates/, ''),
+    headers: {
+      Accept: 'application/xml, text/xml, */*',
+    },
+  },
 }
 
 export default defineConfig({

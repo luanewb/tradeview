@@ -21,7 +21,6 @@ import {
   getSymbolBadgeColor,
   getSymbolBadgeText,
   getSymbolInfo,
-  resolveUserSymbolInput,
 } from '../../constants/markets';
 import { getWatchlistSymbols, useTradeStore } from '../../store/useTradeStore';
 import type { WatchlistItem, WatchlistSortKey } from '../../types/trading';
@@ -41,7 +40,7 @@ export const WatchlistPanel: React.FC = () => {
     watchlistSort,
     watchlistSortDir,
     setActiveSymbol,
-    addToWatchlist,
+    setSymbolSearchOpen,
     removeFromWatchlist,
     createWatchlist,
     selectWatchlist,
@@ -73,7 +72,7 @@ export const WatchlistPanel: React.FC = () => {
         watchlistSort: s.watchlistSort,
         watchlistSortDir: s.watchlistSortDir,
         setActiveSymbol: s.setActiveSymbol,
-        addToWatchlist: s.addToWatchlist,
+        setSymbolSearchOpen: s.setSymbolSearchOpen,
         removeFromWatchlist: s.removeFromWatchlist,
         createWatchlist: s.createWatchlist,
         selectWatchlist: s.selectWatchlist,
@@ -104,8 +103,6 @@ export const WatchlistPanel: React.FC = () => {
 
   const [listMenuOpen, setListMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [addingSymbol, setAddingSymbol] = useState(false);
-  const [newSymbol, setNewSymbol] = useState('');
   const [promptMode, setPromptMode] = useState<PromptMode>(null);
   const [promptValue, setPromptValue] = useState('');
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
@@ -124,16 +121,6 @@ export const WatchlistPanel: React.FC = () => {
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
-
-  const handleAddSymbol = (e: React.FormEvent) => {
-    e.preventDefault();
-    const sym = resolveUserSymbolInput(newSymbol);
-    if (!sym) return;
-    addToWatchlist(sym);
-    setActiveSymbol(sym);
-    setNewSymbol('');
-    setAddingSymbol(false);
-  };
 
   const openPrompt = (mode: Exclude<PromptMode, null>) => {
     setListMenuOpen(false);
@@ -284,7 +271,7 @@ export const WatchlistPanel: React.FC = () => {
         <div className="flex items-center gap-0.5">
           <button
             className="tv-btn h-7 w-7"
-            onClick={() => setAddingSymbol((v) => !v)}
+            onClick={() => setSymbolSearchOpen(true, 'watchlist')}
             title="Add symbol"
             data-testid="watchlist-add-symbol-btn"
           >
@@ -493,39 +480,6 @@ export const WatchlistPanel: React.FC = () => {
         )}
       </div>
 
-      {/* Inline add symbol input */}
-      {addingSymbol && (
-        <form
-          onSubmit={handleAddSymbol}
-          className="flex items-center gap-1.5 px-2.5 py-2"
-          style={{ borderBottom: '1px solid var(--tv-border)' }}
-        >
-          <input
-            id="watchlist-add-symbol"
-            name="watchlist-add-symbol"
-            autoFocus
-            type="text"
-            placeholder="e.g. BTCUSDT, BTCUSDT.P, XAUUSD, NQ, AAPL"
-            value={newSymbol}
-            onChange={(e) => setNewSymbol(e.target.value)}
-            className="h-[26px] flex-1 rounded px-2 text-[12px] outline-none"
-            style={{
-              backgroundColor: 'var(--tv-bg-elevated)',
-              color: 'var(--tv-text-bright)',
-              border: '1px solid var(--tv-border-strong)',
-            }}
-            data-testid="watchlist-add-symbol-input"
-          />
-          <button
-            type="submit"
-            className="rounded px-2.5 py-1 text-[11px] font-medium text-white"
-            style={{ backgroundColor: 'var(--tv-accent)' }}
-          >
-            Add
-          </button>
-        </form>
-      )}
-
       {/* Column headers */}
       <div
         className={`grid ${gridCols} items-center gap-1.5 px-3 py-2 text-[12.5px]`}
@@ -565,7 +519,7 @@ export const WatchlistPanel: React.FC = () => {
             <button
               className="rounded px-3 py-1.5 text-[12px] font-medium text-white"
               style={{ backgroundColor: 'var(--tv-accent)' }}
-              onClick={() => setAddingSymbol(true)}
+              onClick={() => setSymbolSearchOpen(true, 'watchlist')}
             >
               + Add symbol
             </button>

@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   ChevronDown,
+  KeyRound,
   Maximize2,
   Minimize2,
   Moon,
@@ -66,6 +67,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
     setActiveChartStyle,
     setSymbolSearchOpen,
     setIndicatorsModalOpen,
+    setApiSettingsModalOpen,
     openAlertModal,
     undoDrawing,
     redoDrawing,
@@ -84,6 +86,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
       setActiveChartStyle: s.setActiveChartStyle,
       setSymbolSearchOpen: s.setSymbolSearchOpen,
       setIndicatorsModalOpen: s.setIndicatorsModalOpen,
+      setApiSettingsModalOpen: s.setApiSettingsModalOpen,
       openAlertModal: s.openAlertModal,
       undoDrawing: s.undoDrawing,
       redoDrawing: s.redoDrawing,
@@ -198,6 +201,17 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
                 <span>Buy/Sell buttons</span>
                 {showBuySellButtons && <Check size={14} style={{ color: 'var(--tv-accent)' }} />}
               </button>
+              <button
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+                onClick={() => {
+                  setApiSettingsModalOpen(true);
+                  setOpenMenu(null);
+                }}
+                data-testid="topbar-api-settings-btn"
+              >
+                <KeyRound size={15} style={{ color: 'var(--tv-text-secondary)' }} />
+                <span>Data Feed API Key</span>
+              </button>
               <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
               <button
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
@@ -217,7 +231,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
         {/* Symbol Search */}
         <button
           className="tv-btn h-[34px] gap-1.5 px-2 text-[14px] font-semibold tracking-tight"
-          onClick={() => setSymbolSearchOpen(true)}
+          onClick={() => setSymbolSearchOpen(true, 'chart')}
           title="Symbol Search ( / )"
           data-testid="topbar-symbol-btn"
         >

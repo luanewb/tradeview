@@ -32,6 +32,7 @@ import type {
   PriceAlert,
   RightPanelTab,
   SavedChartLayout,
+  SymbolSearchMode,
   ThemeMode,
   TickerData,
   WatchlistItem,
@@ -214,11 +215,13 @@ interface TradeStore {
 
   // Modals (transient)
   symbolSearchOpen: boolean;
+  symbolSearchMode: SymbolSearchMode;
   indicatorsModalOpen: boolean;
   alertModalOpen: boolean;
   alertModalDefaultPrice: number | null;
   watchlistManagerOpen: boolean;
   layoutManagerOpen: boolean;
+  apiSettingsModalOpen: boolean;
   editingIndicator: { paneId: string; indicatorId: string } | null;
   editingDrawingId: string | null;
 
@@ -283,12 +286,13 @@ interface TradeStore {
   setShowBuySellButtons: (show: boolean) => void;
   setDemoMode: (isDemo: boolean) => void;
 
-  setSymbolSearchOpen: (open: boolean) => void;
+  setSymbolSearchOpen: (open: boolean, mode?: SymbolSearchMode) => void;
   setIndicatorsModalOpen: (open: boolean) => void;
   openAlertModal: (defaultPrice?: number | null) => void;
   closeAlertModal: () => void;
   setWatchlistManagerOpen: (open: boolean) => void;
   setLayoutManagerOpen: (open: boolean) => void;
+  setApiSettingsModalOpen: (open: boolean) => void;
   setEditingIndicator: (payload: { paneId: string; indicatorId: string } | null) => void;
   setEditingDrawingId: (id: string | null) => void;
 
@@ -403,11 +407,13 @@ export const useTradeStore = create<TradeStore>()(
       isDemoMode: false,
 
       symbolSearchOpen: false,
+      symbolSearchMode: 'chart',
       indicatorsModalOpen: false,
       alertModalOpen: false,
       alertModalDefaultPrice: null,
       watchlistManagerOpen: false,
       layoutManagerOpen: false,
+      apiSettingsModalOpen: false,
       editingIndicator: null,
       editingDrawingId: null,
 
@@ -475,13 +481,18 @@ export const useTradeStore = create<TradeStore>()(
       setShowBuySellButtons: (showBuySellButtons) => set({ showBuySellButtons }),
       setDemoMode: (isDemoMode) => set({ isDemoMode }),
 
-      setSymbolSearchOpen: (symbolSearchOpen) => set({ symbolSearchOpen }),
+      setSymbolSearchOpen: (symbolSearchOpen, mode) =>
+        set((s) => ({
+          symbolSearchOpen,
+          symbolSearchMode: symbolSearchOpen ? (mode ?? 'chart') : s.symbolSearchMode,
+        })),
       setIndicatorsModalOpen: (indicatorsModalOpen) => set({ indicatorsModalOpen }),
       openAlertModal: (defaultPrice = null) =>
         set({ alertModalOpen: true, alertModalDefaultPrice: defaultPrice }),
       closeAlertModal: () => set({ alertModalOpen: false, alertModalDefaultPrice: null }),
       setWatchlistManagerOpen: (watchlistManagerOpen) => set({ watchlistManagerOpen }),
       setLayoutManagerOpen: (layoutManagerOpen) => set({ layoutManagerOpen }),
+      setApiSettingsModalOpen: (apiSettingsModalOpen) => set({ apiSettingsModalOpen }),
       setEditingIndicator: (editingIndicator) => set({ editingIndicator }),
       setEditingDrawingId: (editingDrawingId) => set({ editingDrawingId }),
 
