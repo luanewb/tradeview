@@ -7,6 +7,10 @@ import { useTradeStore } from '../../store/useTradeStore';
 import type { Candle, DrawingObject, DrawingPoint, Interval } from '../../types/trading';
 import { formatPrice } from '../../utils/indicators';
 import { DrawingStyleToolbar } from './DrawingStyleToolbar';
+import {
+  DrawingPriceLabelsPrimitive,
+  type DrawingPriceLabelItem,
+} from './DrawingPriceLabelsPrimitive';
 import { renderFibGannShape } from './FibGannRenderer';
 
 interface DrawingOverlayProps {
@@ -18,6 +22,7 @@ interface DrawingOverlayProps {
   width: number;
   height: number;
   versionTick: number;
+  onViewportSync?: () => void;
 }
 
 function formatDuration(sec: number): string {
@@ -69,12 +74,18 @@ function timeToXCoord(
     logical = lo + (time - candles[lo].time) / span;
   }
 
-  const x = chart
-    .timeScale()
-    .logicalToCoordinate(
-      logical as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]
-    );
-  return x === null ? null : x;
+  const ts = chart.timeScale();
+  const i0 = Math.floor(logical);
+  const frac = logical - i0;
+  const x0 = ts.logicalToCoordinate(
+    i0 as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]
+  );
+  if (x0 === null) return null;
+  if (Math.abs(frac) < 1e-6) return x0;
+  const x1 = ts.logicalToCoordinate(
+    (i0 + 1) as unknown as Parameters<ReturnType<IChartApi['timeScale']>['logicalToCoordinate']>[0]
+  );
+  return x1 === null ? x0 : x0 + frac * (x1 - x0);
 }
 
 function pointToXY(
@@ -216,6 +227,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   width,
   height,
   versionTick,
+  onViewportSync,
 }) => {
   const {
     activeTool,
@@ -244,6 +256,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   );
 
   const svgRef = useRef<SVGSVGElement>(null);
+  const primitiveRef = useRef<DrawingPriceLabelsPrimitive | null>(null);
+  const onViewportSyncRef = useRef(onViewportSync);
+  onViewportSyncRef.current = onViewportSync;
   const [draftPoints, setDraftPoints] = useState<DrawingPoint[]>([]);
   const [hoverPoint, setHoverPoint] = useState<DrawingPoint | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
@@ -264,6 +279,46 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     setDraftPoints([]);
     setHoverPoint(null);
   }, [activeTool, symbol]);
+
+  useEffect(() => {
+    if (!mainSeries) return;
+    const primitive = new DrawingPriceLabelsPrimitive(() => onViewportSyncRef.current?.());
+    mainSeries.attachPrimitive(primitive);
+    primitiveRef.current = primitive;
+    return () => {
+      try {
+        mainSeries.detachPrimitive(primitive);
+      } catch {
+        // series or chart may already be removed
+      }
+      if (primitiveRef.current === primitive) {
+        primitiveRef.current = null;
+      }
+    };
+  }, [mainSeries]);
+
+  useEffect(() => {
+    if (!mainSeries || !primitiveRef.current) return;
+    const items: DrawingPriceLabelItem[] = hideDrawings
+      ? []
+      : drawings
+          .filter(
+            (d) =>
+              d.symbol === symbol &&
+              d.visible &&
+              isVisibleOnInterval(d, interval) &&
+              (d.tool === 'hline' || d.tool === 'hray' || d.tool === 'crossline') &&
+              d.showPriceLabel !== false &&
+              d.points.length > 0
+          )
+          .map((d) => ({
+            id: d.id,
+            price: d.points[0].price,
+            color: d.color,
+            opacity: d.opacity ?? 100,
+          }));
+    primitiveRef.current.setLabels(items);
+  }, [mainSeries, hideDrawings, drawings, symbol, interval]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -448,7 +503,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     const showHandles = isSelected || isDraft;
     const dash = getStrokeDash(d.lineStyle);
     const strokeOpacity = Math.max(0, Math.min(1, (d.opacity ?? 100) / 100));
-    const showLabel = d.showPriceLabel !== false;
     const candles = candlesRef.current;
 
     const coords = d.points
@@ -507,33 +561,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             strokeDasharray={dash}
             className="pointer-events-none"
           />
-          {renderOnLineText(d, 10, width - 84, p.y)}
-          {showLabel && (
-            <>
-              <rect
-                x={width - 76}
-                y={p.y - 9}
-                width={74}
-                height={18}
-                rx={3}
-                fill={d.color}
-                fillOpacity={strokeOpacity}
-                className="pointer-events-none"
-              />
-              <text
-                x={width - 39}
-                y={p.y + 4}
-                textAnchor="middle"
-                fontSize={10}
-                fontWeight={600}
-                fill="#FFFFFF"
-                className="pointer-events-none tabular-nums"
-              >
-                {formatPrice(d.points[0].price)}
-              </text>
-            </>
-          )}
-          {renderHandle(Math.max(20, Math.min(width - 90, p.x)), p.y, 0, 'cursor-ns-resize')}
+          {renderOnLineText(d, 10, width - 12, p.y)}
+          {renderHandle(Math.max(20, Math.min(width - 20, p.x)), p.y, 0, 'cursor-ns-resize')}
         </g>
       );
     }
@@ -565,32 +594,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             strokeDasharray={dash}
             className="pointer-events-none"
           />
-          {renderOnLineText(d, p.x, width - 84, p.y)}
-          {showLabel && (
-            <>
-              <rect
-                x={width - 76}
-                y={p.y - 9}
-                width={74}
-                height={18}
-                rx={3}
-                fill={d.color}
-                fillOpacity={strokeOpacity}
-                className="pointer-events-none"
-              />
-              <text
-                x={width - 39}
-                y={p.y + 4}
-                textAnchor="middle"
-                fontSize={10}
-                fontWeight={600}
-                fill="#FFFFFF"
-                className="pointer-events-none tabular-nums"
-              >
-                {formatPrice(d.points[0].price)}
-              </text>
-            </>
-          )}
+          {renderOnLineText(d, p.x, width - 12, p.y)}
           {renderHandle(p.x, p.y, 0, 'cursor-move')}
         </g>
       );
@@ -646,31 +650,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             strokeDasharray={dash}
             className="pointer-events-none"
           />
-          {showLabel && (
-            <>
-              <rect
-                x={width - 76}
-                y={p.y - 9}
-                width={74}
-                height={18}
-                rx={3}
-                fill={d.color}
-                fillOpacity={strokeOpacity}
-                className="pointer-events-none"
-              />
-              <text
-                x={width - 39}
-                y={p.y + 4}
-                textAnchor="middle"
-                fontSize={10}
-                fontWeight={600}
-                fill="#FFFFFF"
-                className="pointer-events-none tabular-nums"
-              >
-                {formatPrice(d.points[0].price)}
-              </text>
-            </>
-          )}
           {renderHandle(p.x, p.y, 0, 'cursor-move')}
         </g>
       );

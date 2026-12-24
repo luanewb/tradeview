@@ -1,4 +1,4 @@
-# TradeView (`v1.0.5`)
+# TradeView (`v1.0.6`)
 
 A TradingView Supercharts-inspired crypto charting web application built with **React 19 + TypeScript + Vite + Tailwind CSS + Lightweight Charts v5**, powered by live **Binance REST & WebSocket** market data.
 

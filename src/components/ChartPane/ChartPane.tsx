@@ -201,7 +201,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       if (!chart) return;
       try {
         const size = chart.paneSize(0);
-        setPane0Size({ width: size.width, height: size.height });
+        setPane0Size((prev) =>
+          prev.width === size.width && prev.height === size.height
+            ? prev
+            : { width: size.width, height: size.height }
+        );
         const rightWidth = Math.round(chart.priceScale('right').width());
         const bottomHeight = Math.round(chart.timeScale().height());
         setChartInsets((prev) =>
@@ -325,7 +329,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       (chart: IChartApi, style: ChartPaneConfig['style'], samplePrice: number) => {
         const precision = getPricePrecision(samplePrice);
         const minMove = Number((1 / Math.pow(10, precision)).toFixed(precision));
-        const priceFormat = { type: 'price' as const, precision, minMove };
+        const priceFormat = {
+          type: 'custom' as const,
+          minMove,
+          formatter: (p: number) =>
+            p.toLocaleString('en-US', {
+              minimumFractionDigits: precision,
+              maximumFractionDigits: precision,
+            }),
+        };
 
         if (style === 'bars') {
           return chart.addSeries(
@@ -672,13 +684,17 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       const ro = new ResizeObserver((entries) => {
         for (const entry of entries) {
           const { width, height } = entry.contentRect;
-          if (width > 0 && height > 0) {
-            chart.applyOptions({ width, height });
+          const w = Math.floor(width);
+          const h = Math.floor(height);
+          if (w > 0 && h > 0) {
+            chart.resize(w, h, true);
             measurePane0();
+            window.requestAnimationFrame(measurePane0);
           }
         }
       });
       ro.observe(container);
+      chart.timeScale().subscribeSizeChange(measurePane0);
 
       chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
         setOverlayTick((t) => t + 1);
@@ -788,6 +804,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           hoverRafRef.current = null;
         }
         unsubCrosshair();
+        chart.timeScale().unsubscribeSizeChange(measurePane0);
         ro.disconnect();
         chart.remove();
         chartRef.current = null;
@@ -813,7 +830,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         ? PriceScaleMode.Logarithmic
         : PriceScaleMode.Normal;
       chart.priceScale('right').applyOptions({ mode, autoScale: pane.autoScale });
-    }, [pane.logScale, pane.percentScale, pane.autoScale]);
+      window.requestAnimationFrame(measurePane0);
+    }, [pane.logScale, pane.percentScale, pane.autoScale, measurePane0]);
 
     // Fetch candles + subscribe WebSocket when symbol/interval changes
     useEffect(() => {
@@ -857,6 +875,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const series = createMainSeries(chart, pane.style, sample);
         mainSeriesRef.current = series;
         series.setData(mapCandlesForStyle(candles, pane.style) as never);
+        setOverlayTick((t) => t + 1);
 
         const last = candles[candles.length - 1] ?? null;
         const prev = candles[candles.length - 2] ?? null;
@@ -971,6 +990,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       series.setData(mapCandlesForStyle(candles, pane.style) as never);
       syncIndicatorsToChart(chart, candles, pane.indicators);
       if (prevRange) chart.timeScale().setVisibleLogicalRange(prevRange);
+      setOverlayTick((t) => t + 1);
+      window.requestAnimationFrame(measurePane0);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pane.style]);
 
@@ -1136,6 +1157,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             width={pane0Size.width}
             height={pane0Size.height}
             versionTick={overlayTick}
+            onViewportSync={measurePane0}
           />
 
           {/* Top-Left TradingView Legend */}
