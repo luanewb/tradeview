@@ -340,6 +340,10 @@ export type WatchlistItem =
   | { type: 'symbol'; symbol: string }
   | { type: 'section'; id: string; title: string; collapsed?: boolean };
 
+export type WatchlistDragKey =
+  | { type: 'symbol'; symbol: string }
+  | { type: 'section'; id: string };
+
 export interface WatchlistList {
   id: string;
   name: string;

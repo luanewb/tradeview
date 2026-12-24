@@ -23,11 +23,65 @@ import {
   getSymbolInfo,
 } from '../../constants/markets';
 import { getDisplayWatchlistRows, useTradeStore } from '../../store/useTradeStore';
-import type { WatchlistSortKey } from '../../types/trading';
+import type { WatchlistDragKey, WatchlistItem, WatchlistSortKey } from '../../types/trading';
 import { formatPrice, formatVolume } from '../../utils/indicators';
 import { StarIcon } from '../icons/TvIcons';
 
 type PromptMode = 'create' | 'rename' | 'copy' | null;
+
+type DragPreviewInfo =
+  | {
+      type: 'symbol';
+      symbol: string;
+      badgeColor: string;
+      badgeText: string;
+      priceText: string;
+      chgPercentText: string;
+      isUp: boolean;
+    }
+  | {
+      type: 'section';
+      title: string;
+      collapsed: boolean;
+    };
+
+interface PendingDrag {
+  item: WatchlistDragKey;
+  startX: number;
+  startY: number;
+  offsetY: number;
+  rowLeft: number;
+  rowWidth: number;
+  rowHeight: number;
+  preview: DragPreviewInfo;
+}
+
+interface ActiveDragState {
+  item: WatchlistDragKey;
+  offsetY: number;
+  pointerY: number;
+  rowLeft: number;
+  rowWidth: number;
+  rowHeight: number;
+  dropSlot: number;
+  preview: DragPreviewInfo;
+}
+
+function getRowDomKey(item: WatchlistItem): string {
+  return item.type === 'symbol' ? `sym:${item.symbol}` : `sec:${item.id}`;
+}
+
+function toDragKey(item: WatchlistItem): WatchlistDragKey {
+  return item.type === 'symbol'
+    ? { type: 'symbol', symbol: item.symbol }
+    : { type: 'section', id: item.id };
+}
+
+function matchesDragKey(item: WatchlistItem, key: WatchlistDragKey): boolean {
+  return key.type === 'symbol'
+    ? item.type === 'symbol' && item.symbol === key.symbol
+    : item.type === 'section' && item.id === key.id;
+}
 
 export const WatchlistPanel: React.FC = () => {
   const {
@@ -56,6 +110,7 @@ export const WatchlistPanel: React.FC = () => {
     setWatchlistManagerOpen,
     setShowWatchlistChg,
     setWatchlistSort,
+    reorderWatchlistItem,
     placeOrder,
     setRightPanelTab,
     pushNotification,
@@ -88,6 +143,7 @@ export const WatchlistPanel: React.FC = () => {
         setWatchlistManagerOpen: s.setWatchlistManagerOpen,
         setShowWatchlistChg: s.setShowWatchlistChg,
         setWatchlistSort: s.setWatchlistSort,
+        reorderWatchlistItem: s.reorderWatchlistItem,
         placeOrder: s.placeOrder,
         setRightPanelTab: s.setRightPanelTab,
         pushNotification: s.pushNotification,
@@ -107,10 +163,21 @@ export const WatchlistPanel: React.FC = () => {
   const [promptValue, setPromptValue] = useState('');
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
   const [editingSectionVal, setEditingSectionVal] = useState('');
+  const [dragState, setDragState] = useState<ActiveDragState | null>(null);
 
   const headerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const activeRowRef = useRef<HTMLDivElement | null>(null);
+  const listScrollRef = useRef<HTMLDivElement>(null);
+  const rowElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const pendingDragRef = useRef<PendingDrag | null>(null);
+  const activeDragRef = useRef<ActiveDragState | null>(null);
+  const pointerYRef = useRef(0);
+  const rafRef = useRef<number | null>(null);
+  const suppressClickRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const reorderRef = useRef(reorderWatchlistItem);
+  reorderRef.current = reorderWatchlistItem;
 
   useEffect(() => {
     activeRowRef.current?.scrollIntoView({ block: 'nearest' });
@@ -187,11 +254,196 @@ export const WatchlistPanel: React.FC = () => {
     setMoreMenuOpen(false);
   };
 
-  // Apply sorting cleanly (when manual, preserve sections and collapsible groups)
+  // Apply sorting cleanly (per-section sort while preserving headers & collapsed groups)
   const displayRows = useMemo(
     () => getDisplayWatchlistRows(activeList, tickers, watchlistSort, watchlistSortDir),
     [activeList, tickers, watchlistSort, watchlistSortDir]
   );
+
+  const displayRowsRef = useRef(displayRows);
+  displayRowsRef.current = displayRows;
+  const activeListIdRef = useRef(activeList.id);
+  activeListIdRef.current = activeList.id;
+
+  const computeDropSlot = (clientY: number): number => {
+    const rows = displayRowsRef.current;
+    for (let i = 0; i < rows.length; i += 1) {
+      const el = rowElsRef.current.get(getRowDomKey(rows[i]));
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (clientY < rect.top + rect.height / 2) {
+        return i;
+      }
+    }
+    return rows.length;
+  };
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  const handleRowPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    item: WatchlistDragKey,
+    preview: DragPreviewInfo
+  ) => {
+    if (e.button !== 0) return;
+    if (editingSectionId !== null) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, textarea, select, a')) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    pendingDragRef.current = {
+      item,
+      startX: e.clientX,
+      startY: e.clientY,
+      offsetY: e.clientY - rect.top,
+      rowLeft: rect.left,
+      rowWidth: rect.width,
+      rowHeight: rect.height,
+      preview,
+    };
+    pointerYRef.current = e.clientY;
+
+    const stopAutoScroll = () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+
+    const startAutoScroll = () => {
+      if (rafRef.current !== null) return;
+      const tick = () => {
+        const drag = activeDragRef.current;
+        const container = listScrollRef.current;
+        if (!drag || !container) {
+          rafRef.current = null;
+          return;
+        }
+        const rect = container.getBoundingClientRect();
+        const edge = 36;
+        const py = pointerYRef.current;
+        let delta = 0;
+        if (py < rect.top + edge) {
+          delta = -Math.ceil(((rect.top + edge - py) / edge) * 12);
+        } else if (py > rect.bottom - edge) {
+          delta = Math.ceil(((py - (rect.bottom - edge)) / edge) * 12);
+        }
+        if (delta !== 0) {
+          const prevScroll = container.scrollTop;
+          container.scrollTop += delta;
+          if (container.scrollTop !== prevScroll) {
+            const nextSlot = computeDropSlot(py);
+            if (nextSlot !== drag.dropSlot) {
+              const updated: ActiveDragState = { ...drag, pointerY: py, dropSlot: nextSlot };
+              activeDragRef.current = updated;
+              setDragState(updated);
+            }
+          }
+        }
+        rafRef.current = window.requestAnimationFrame(tick);
+      };
+      rafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown);
+      stopAutoScroll();
+      pendingDragRef.current = null;
+      activeDragRef.current = null;
+      setDragState(null);
+      document.body.style.cursor = '';
+      dragCleanupRef.current = null;
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      pointerYRef.current = ev.clientY;
+      const pending = pendingDragRef.current;
+      const active = activeDragRef.current;
+
+      if (!active && pending) {
+        const dx = ev.clientX - pending.startX;
+        const dy = ev.clientY - pending.startY;
+        if (Math.hypot(dx, dy) < 4) return;
+        const dropSlot = computeDropSlot(ev.clientY);
+        const started: ActiveDragState = {
+          item: pending.item,
+          offsetY: pending.offsetY,
+          pointerY: ev.clientY,
+          rowLeft: pending.rowLeft,
+          rowWidth: pending.rowWidth,
+          rowHeight: pending.rowHeight,
+          dropSlot,
+          preview: pending.preview,
+        };
+        activeDragRef.current = started;
+        setDragState(started);
+        document.body.style.cursor = 'grabbing';
+        startAutoScroll();
+        return;
+      }
+
+      if (active) {
+        ev.preventDefault();
+        const dropSlot = computeDropSlot(ev.clientY);
+        const updated: ActiveDragState = {
+          ...active,
+          pointerY: ev.clientY,
+          dropSlot,
+        };
+        activeDragRef.current = updated;
+        setDragState(updated);
+      }
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      const drag = activeDragRef.current;
+      if (drag) {
+        const dropSlot = computeDropSlot(ev.clientY);
+        const rows = displayRowsRef.current;
+        const targetBefore =
+          dropSlot >= rows.length ? null : toDragKey(rows[dropSlot]);
+        reorderRef.current(activeListIdRef.current, drag.item, targetBefore);
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+      cleanup();
+    };
+
+    const onCancel = () => {
+      cleanup();
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        cleanup();
+      }
+    };
+
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown);
+  };
+
+  const draggedRowIdx = dragState
+    ? displayRows.findIndex((r) => matchesDragKey(r, dragState.item))
+    : -1;
+  const showBottomDropIndicator =
+    Boolean(dragState) &&
+    displayRows.length > 0 &&
+    dragState!.dropSlot === displayRows.length &&
+    draggedRowIdx !== displayRows.length - 1;
 
   const activeTicker = tickers[activeSymbol];
   const activeInfo = getSymbolInfo(activeSymbol);
@@ -302,7 +554,6 @@ export const WatchlistPanel: React.FC = () => {
               className="flex w-full items-center gap-2.5 px-3 py-[7px] text-left hover:bg-[var(--tv-bg-hover)]"
               onClick={() => {
                 const secId = addSectionToWatchlist(activeList.id, 'NEW SECTION');
-                setWatchlistSort('manual');
                 setEditingSectionId(secId);
                 setEditingSectionVal('NEW SECTION');
                 setListMenuOpen(false);
@@ -435,7 +686,11 @@ export const WatchlistPanel: React.FC = () => {
                 key={opt.key}
                 className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
                 onClick={() => {
-                  setWatchlistSort(opt.key);
+                  if (opt.key === 'manual') {
+                    setWatchlistSort('manual');
+                  } else {
+                    setWatchlistSort(opt.key, opt.key === 'symbol' ? 'asc' : 'desc');
+                  }
                   setMoreMenuOpen(false);
                 }}
               >
@@ -493,7 +748,7 @@ export const WatchlistPanel: React.FC = () => {
       </div>
 
       {/* Rows */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={listScrollRef} className="relative min-h-0 flex-1 overflow-y-auto">
         {displayRows.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 px-4 py-12 text-center">
             <p className="text-[12px]" style={{ color: 'var(--tv-text-secondary)' }}>
@@ -508,18 +763,57 @@ export const WatchlistPanel: React.FC = () => {
             </button>
           </div>
         ) : (
-          displayRows.map((item) => {
+          displayRows.map((item, idx) => {
+            const isBeingDragged = dragState ? matchesDragKey(item, dragState.item) : false;
+            const showTopIndicator =
+              Boolean(dragState) &&
+              dragState!.dropSlot === idx &&
+              idx !== draggedRowIdx &&
+              idx !== draggedRowIdx + 1;
+            const isLastRow = idx === displayRows.length - 1;
+            const showBottomIndicator = isLastRow && showBottomDropIndicator;
+            const domKey = getRowDomKey(item);
+
             if (item.type === 'section') {
               const isEditing = editingSectionId === item.id;
               return (
                 <div
                   key={item.id}
-                  className="group/sec flex items-center justify-between px-2.5 py-[6px] text-[10.5px] font-semibold tracking-wider hover:bg-[var(--tv-bg-hover)]"
+                  ref={(el) => {
+                    if (el) rowElsRef.current.set(domKey, el);
+                    else rowElsRef.current.delete(domKey);
+                  }}
+                  onPointerDown={(e) =>
+                    handleRowPointerDown(
+                      e,
+                      { type: 'section', id: item.id },
+                      {
+                        type: 'section',
+                        title: item.title,
+                        collapsed: Boolean(item.collapsed),
+                      }
+                    )
+                  }
+                  className={`group/sec relative flex cursor-grab items-center justify-between px-2.5 py-[6px] text-[10.5px] font-semibold tracking-wider hover:bg-[var(--tv-bg-hover)] active:cursor-grabbing ${
+                    isBeingDragged ? 'select-none opacity-35' : ''
+                  }`}
                   style={{
                     color: 'var(--tv-text-secondary)',
                     borderBottom: '1px solid var(--tv-border)',
                   }}
+                  data-testid={`watchlist-section-${item.id}`}
                 >
+                  {showTopIndicator && (
+                    <div
+                      className="pointer-events-none absolute -top-[1px] left-0 right-0 z-20 h-[2px]"
+                      style={{ backgroundColor: 'var(--tv-accent)' }}
+                    >
+                      <span
+                        className="absolute -left-[3px] top-1/2 h-[8px] w-[8px] -translate-y-1/2 rounded-full"
+                        style={{ backgroundColor: 'var(--tv-accent)' }}
+                      />
+                    </div>
+                  )}
                   <div className="flex min-w-0 flex-1 items-center gap-1">
                     <button
                       type="button"
@@ -556,12 +850,12 @@ export const WatchlistPanel: React.FC = () => {
                       />
                     ) : (
                       <span
-                        className="cursor-pointer truncate uppercase"
+                        className="cursor-grab truncate uppercase"
                         onDoubleClick={() => {
                           setEditingSectionId(item.id);
                           setEditingSectionVal(item.title);
                         }}
-                        title="Double-click to rename section"
+                        title="Drag to move divider · Double-click to rename"
                       >
                         {item.title}
                       </span>
@@ -589,6 +883,17 @@ export const WatchlistPanel: React.FC = () => {
                       </button>
                     </div>
                   )}
+                  {showBottomIndicator && (
+                    <div
+                      className="pointer-events-none absolute -bottom-[1px] left-0 right-0 z-20 h-[2px]"
+                      style={{ backgroundColor: 'var(--tv-accent)' }}
+                    >
+                      <span
+                        className="absolute -left-[3px] top-1/2 h-[8px] w-[8px] -translate-y-1/2 rounded-full"
+                        style={{ backgroundColor: 'var(--tv-accent)' }}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             }
@@ -606,19 +911,56 @@ export const WatchlistPanel: React.FC = () => {
                 : '';
             const badgeColor = getSymbolBadgeColor(info);
             const badgeText = getSymbolBadgeText(info);
+            const priceText = t ? formatPrice(t.price, sym) : '—';
+            const chgPercentText = t ? `${isUp ? '+' : ''}${t.priceChangePercent.toFixed(2)}%` : '—';
 
             return (
               <div
                 key={sym}
-                ref={isSelected ? activeRowRef : undefined}
-                className={`group relative grid cursor-pointer ${gridCols} items-center gap-1.5 px-3 py-[8px] text-[13.5px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)]`}
+                ref={(el) => {
+                  if (el) rowElsRef.current.set(domKey, el);
+                  else rowElsRef.current.delete(domKey);
+                  if (isSelected) activeRowRef.current = el;
+                }}
+                onPointerDown={(e) =>
+                  handleRowPointerDown(
+                    e,
+                    { type: 'symbol', symbol: sym },
+                    {
+                      type: 'symbol',
+                      symbol: sym,
+                      badgeColor,
+                      badgeText,
+                      priceText,
+                      chgPercentText,
+                      isUp,
+                    }
+                  )
+                }
+                className={`group relative grid cursor-pointer ${gridCols} items-center gap-1.5 px-3 py-[8px] text-[13.5px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)] ${
+                  isBeingDragged ? 'select-none opacity-35' : ''
+                }`}
                 style={{
                   backgroundColor: isSelected ? 'var(--tv-bg-active)' : undefined,
                   borderBottom: '1px solid var(--tv-border)',
                 }}
-                onClick={() => setActiveSymbol(sym)}
+                onClick={() => {
+                  if (suppressClickRef.current) return;
+                  setActiveSymbol(sym);
+                }}
                 data-testid={`watchlist-row-${sym}`}
               >
+                {showTopIndicator && (
+                  <div
+                    className="pointer-events-none absolute -top-[1px] left-0 right-0 z-20 h-[2px]"
+                    style={{ backgroundColor: 'var(--tv-accent)' }}
+                  >
+                    <span
+                      className="absolute -left-[3px] top-1/2 h-[8px] w-[8px] -translate-y-1/2 rounded-full"
+                      style={{ backgroundColor: 'var(--tv-accent)' }}
+                    />
+                  </div>
+                )}
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span
                     className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full text-[8.5px] font-bold text-white"
@@ -640,7 +982,7 @@ export const WatchlistPanel: React.FC = () => {
                   className={`truncate rounded px-0.5 text-right font-medium ${flashClass}`}
                   style={{ color: 'var(--tv-text-primary)' }}
                 >
-                  {t ? formatPrice(t.price, sym) : '—'}
+                  {priceText}
                 </span>
                 {showWatchlistChg && (
                   <span
@@ -654,7 +996,7 @@ export const WatchlistPanel: React.FC = () => {
                   className="text-right font-medium"
                   style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
                 >
-                  {t ? `${isUp ? '+' : ''}${t.priceChangePercent.toFixed(2)}%` : '—'}
+                  {chgPercentText}
                 </span>
                 <button
                   className="absolute right-1 hidden rounded p-0.5 hover:bg-[var(--tv-bg-elevated)] group-hover:flex"
@@ -667,11 +1009,77 @@ export const WatchlistPanel: React.FC = () => {
                 >
                   <X size={12} />
                 </button>
+                {showBottomIndicator && (
+                  <div
+                    className="pointer-events-none absolute -bottom-[1px] left-0 right-0 z-20 h-[2px]"
+                    style={{ backgroundColor: 'var(--tv-accent)' }}
+                  >
+                    <span
+                      className="absolute -left-[3px] top-1/2 h-[8px] w-[8px] -translate-y-1/2 rounded-full"
+                      style={{ backgroundColor: 'var(--tv-accent)' }}
+                    />
+                  </div>
+                )}
               </div>
             );
           })
         )}
       </div>
+
+      {/* Floating Drag Ghost Preview */}
+      {dragState && (
+        <div
+          className="pointer-events-none fixed z-50 rounded"
+          style={{
+            left: dragState.rowLeft,
+            top: dragState.pointerY - dragState.offsetY,
+            width: dragState.rowWidth,
+            minHeight: dragState.rowHeight,
+            backgroundColor: 'var(--tv-bg-elevated)',
+            border: '1px solid var(--tv-accent)',
+            boxShadow: 'var(--tv-shadow)',
+          }}
+        >
+          {dragState.preview.type === 'section' ? (
+            <div
+              className="flex items-center gap-1 px-2.5 py-[6px] text-[10.5px] font-semibold uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-bright)' }}
+            >
+              {dragState.preview.collapsed ? (
+                <ChevronRight size={12} />
+              ) : (
+                <ChevronDown size={12} />
+              )}
+              <span className="truncate">{dragState.preview.title}</span>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 px-3 py-[8px] text-[13px] tabular-nums">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full text-[8.5px] font-bold text-white"
+                  style={{ backgroundColor: dragState.preview.badgeColor }}
+                >
+                  {dragState.preview.badgeText}
+                </span>
+                <span className="truncate font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
+                  {dragState.preview.symbol}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="font-medium" style={{ color: 'var(--tv-text-primary)' }}>
+                  {dragState.preview.priceText}
+                </span>
+                <span
+                  className="font-medium"
+                  style={{ color: dragState.preview.isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
+                >
+                  {dragState.preview.chgPercentText}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bottom Symbol Details */}
       <div

@@ -38,6 +38,7 @@ import type {
   SymbolSearchMode,
   ThemeMode,
   TickerData,
+  WatchlistDragKey,
   WatchlistItem,
   WatchlistList,
   WatchlistSortKey,
@@ -73,6 +74,51 @@ export function getWatchlistSymbols(list: WatchlistList | undefined): string[] {
   return out;
 }
 
+export function sortWatchlistItemsPerSection(
+  items: WatchlistItem[],
+  tickers: Record<string, TickerData>,
+  sort: WatchlistSortKey,
+  sortDir: 'asc' | 'desc'
+): WatchlistItem[] {
+  if (sort === 'manual') return [...items];
+
+  const compareSymbols = (
+    a: { type: 'symbol'; symbol: string },
+    b: { type: 'symbol'; symbol: string }
+  ) => {
+    const ta = tickers[a.symbol];
+    const tb = tickers[b.symbol];
+    let cmp = 0;
+    if (sort === 'symbol') cmp = a.symbol.localeCompare(b.symbol);
+    else if (sort === 'price') cmp = (ta?.price ?? 0) - (tb?.price ?? 0);
+    else cmp = (ta?.priceChangePercent ?? 0) - (tb?.priceChangePercent ?? 0);
+    return sortDir === 'asc' ? cmp : -cmp;
+  };
+
+  const out: WatchlistItem[] = [];
+  let currentRun: Array<{ type: 'symbol'; symbol: string }> = [];
+
+  const flushRun = () => {
+    if (currentRun.length > 0) {
+      currentRun.sort(compareSymbols);
+      out.push(...currentRun);
+      currentRun = [];
+    }
+  };
+
+  for (const item of items) {
+    if (item.type === 'section') {
+      flushRun();
+      out.push(item);
+    } else {
+      currentRun.push(item);
+    }
+  }
+  flushRun();
+
+  return out;
+}
+
 export function getDisplayWatchlistRows(
   list: WatchlistList | undefined,
   tickers: Record<string, TickerData>,
@@ -80,22 +126,10 @@ export function getDisplayWatchlistRows(
   sortDir: 'asc' | 'desc'
 ): WatchlistItem[] {
   if (!list) return [];
-  if (sort !== 'manual') {
-    const syms = getWatchlistSymbols(list);
-    syms.sort((a, b) => {
-      const ta = tickers[a];
-      const tb = tickers[b];
-      let cmp = 0;
-      if (sort === 'symbol') cmp = a.localeCompare(b);
-      else if (sort === 'price') cmp = (ta?.price ?? 0) - (tb?.price ?? 0);
-      else cmp = (ta?.priceChangePercent ?? 0) - (tb?.priceChangePercent ?? 0);
-      return sortDir === 'asc' ? cmp : -cmp;
-    });
-    return syms.map((symbol): WatchlistItem => ({ type: 'symbol', symbol }));
-  }
+  const ordered = sortWatchlistItemsPerSection(list.items, tickers, sort, sortDir);
   const out: WatchlistItem[] = [];
   let isCollapsed = false;
-  for (const item of list.items) {
+  for (const item of ordered) {
     if (item.type === 'section') {
       out.push(item);
       isCollapsed = Boolean(item.collapsed);
@@ -444,6 +478,11 @@ interface TradeStore {
   importSymbolsToWatchlist: (listId: string, rawText: string) => number;
   setShowWatchlistChg: (show: boolean) => void;
   setWatchlistSort: (key: WatchlistSortKey, dir?: 'asc' | 'desc') => void;
+  reorderWatchlistItem: (
+    listId: string,
+    dragged: WatchlistDragKey,
+    targetBefore: WatchlistDragKey | null
+  ) => void;
   stepWatchlistSymbol: (direction: 'prev' | 'next') => void;
   upsertTickers: (updates: Partial<TickerData>[]) => void;
 
@@ -1514,9 +1553,65 @@ export const useTradeStore = create<TradeStore>()(
       setWatchlistSort: (key, dir) =>
         set((s) => {
           if (key === 'manual') return { watchlistSort: 'manual', watchlistSortDir: 'asc' };
-          const nextDir =
-            dir ?? (s.watchlistSort === key ? (s.watchlistSortDir === 'asc' ? 'desc' : 'asc') : 'desc');
-          return { watchlistSort: key, watchlistSortDir: nextDir };
+          if (dir) return { watchlistSort: key, watchlistSortDir: dir };
+          const firstDir = key === 'symbol' ? 'asc' : 'desc';
+          const secondDir = key === 'symbol' ? 'desc' : 'asc';
+          if (s.watchlistSort !== key) {
+            return { watchlistSort: key, watchlistSortDir: firstDir };
+          }
+          if (s.watchlistSortDir === firstDir) {
+            return { watchlistSort: key, watchlistSortDir: secondDir };
+          }
+          return { watchlistSort: 'manual', watchlistSortDir: 'asc' };
+        }),
+      reorderWatchlistItem: (listId, dragged, targetBefore) =>
+        set((s) => {
+          const targetList = s.watchlists.find((w) => w.id === listId);
+          if (!targetList) return s;
+
+          const workingItems = sortWatchlistItemsPerSection(
+            targetList.items,
+            s.tickers,
+            s.watchlistSort,
+            s.watchlistSortDir
+          );
+
+          const matchesKey = (item: WatchlistItem, key: WatchlistDragKey) =>
+            key.type === 'symbol'
+              ? item.type === 'symbol' && item.symbol === key.symbol
+              : item.type === 'section' && item.id === key.id;
+
+          const fromIdx = workingItems.findIndex((item) => matchesKey(item, dragged));
+          if (fromIdx === -1) return s;
+
+          const rawTargetIdx =
+            targetBefore === null
+              ? workingItems.length
+              : workingItems.findIndex((item) => matchesKey(item, targetBefore));
+          if (rawTargetIdx === -1) return s;
+
+          if (rawTargetIdx === fromIdx || rawTargetIdx === fromIdx + 1) {
+            return s;
+          }
+
+          const nextItems = [...workingItems];
+          const [moved] = nextItems.splice(fromIdx, 1);
+          const insertIdx = fromIdx < rawTargetIdx ? rawTargetIdx - 1 : rawTargetIdx;
+          nextItems.splice(insertIdx, 0, moved);
+
+          const nextWatchlists = s.watchlists.map((w) =>
+            w.id === listId ? { ...w, items: nextItems } : w
+          );
+
+          if (dragged.type === 'symbol') {
+            return {
+              watchlists: nextWatchlists,
+              watchlistSort: 'manual',
+              watchlistSortDir: 'asc',
+            };
+          }
+
+          return { watchlists: nextWatchlists };
         }),
       stepWatchlistSymbol: (direction) => {
         const state = get();
