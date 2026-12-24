@@ -155,6 +155,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const volRef = useRef<HTMLSpanElement>(null);
 
     const [loading, setLoading] = useState(true);
+    const [activeExchange, setActiveExchange] = useState<string>(symbolInfo.exchange);
     const [lastCandle, setLastCandle] = useState<Candle | null>(null);
     const [prevClose, setPrevClose] = useState<number | null>(null);
     const [countdown, setCountdown] = useState<string>('');
@@ -902,6 +903,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
       let cancelled = false;
       setLoading(true);
+      setActiveExchange(symbolInfo.exchange);
       hasMoreHistoryRef.current = true;
       setActiveRange(null);
       showScrollToRecentRef.current = false;
@@ -917,9 +919,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         else setQuickQty('1000');
       }
 
-      fetchKlines(pane.symbol, pane.interval, 500).then(({ candles, isDemo }) => {
+      fetchKlines(pane.symbol, pane.interval, 500).then(({ candles, isDemo, activeExchange: resolvedExchange }) => {
         if (cancelled || !chartRef.current) return;
         setDemoMode(isDemo);
+        setActiveExchange(resolvedExchange ?? symbolInfo.exchange);
         candlesRef.current = candles;
         candleByTimeRef.current = new Map(candles.map((c) => [c.time, c]));
         setSymbolCandles(pane.symbol, candles, pane.interval);
@@ -1254,12 +1257,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   className="text-[11px]"
                   style={{ color: 'var(--tv-text-secondary)' }}
                 >
-                  {symbolInfo.exchange}
+                  {activeExchange}
                 </span>
                 <span
                   className="inline-block h-2 w-2 rounded-full"
                   style={{ backgroundColor: isDemoMode ? '#FF9800' : '#089981' }}
-                  title={isDemoMode ? 'Simulated fallback data' : `Live ${symbolInfo.exchange} feed`}
+                  title={isDemoMode ? 'Simulated fallback data' : `Live ${activeExchange} feed`}
                 />
               </div>
 

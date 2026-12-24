@@ -1,12 +1,13 @@
 {
   "name": "tradeview",
   "private": true,
-  "version": "1.0.25",
+  "version": "1.0.26",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "mt5": "python mt5_bridge/server.py"
   },
   "dependencies": {
     "lightweight-charts": "^5.4.0",

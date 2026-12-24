@@ -37,7 +37,281 @@ const DAPI_WS_BASES = [
 const YAHOO_BASES = ['/api/yahoo', '/api/yahoo2'];
 const TWELVEDATA_BASE = '/api/twelvedata';
 const FXCM_RATES_URL = '/api/fxcm-rates/RatesXML';
+const MT5_BASE = '/api/mt5';
 const TWELVEDATA_KEY_STORAGE = 'tradeview-twelvedata-key-v1';
+const MT5_ENABLED_STORAGE = 'tradeview-mt5-enabled-v1';
+
+interface Mt5SymbolRaw {
+  name: string;
+  description?: string;
+  path?: string;
+  category?: 'forex' | 'commodities' | 'indices' | 'stocks' | 'crypto';
+  isCrypto?: boolean;
+  digits?: number;
+  visible?: boolean;
+}
+
+interface Mt5SymbolsResponse {
+  connected: boolean;
+  server?: string | null;
+  company?: string | null;
+  utcOffsetSec?: number;
+  symbols?: Mt5SymbolRaw[];
+  aliases?: Record<string, string>;
+}
+
+interface Mt5HealthResponse {
+  connected: boolean;
+  server?: string | null;
+  company?: string | null;
+  utcOffsetSec?: number;
+  symbolCount?: number;
+}
+
+interface Mt5KlinesResponse {
+  symbol: string;
+  mt5Symbol: string;
+  interval: string;
+  utcOffsetSec: number;
+  candles: Candle[];
+}
+
+interface Mt5TickersResponse {
+  tickers: TickerData[];
+}
+
+export interface Mt5BridgeStatus {
+  enabled: boolean;
+  online: boolean;
+  server: string | null;
+  company: string | null;
+  utcOffsetSec: number;
+  symbolCount: number;
+  checkedAt: number;
+}
+
+const mt5State: {
+  checkedAt: number;
+  online: boolean;
+  server: string | null;
+  company: string | null;
+  utcOffsetSec: number;
+  symbolCount: number;
+  canonicalToMt5: Map<string, string>;
+  inflight: Promise<Mt5BridgeStatus> | null;
+} = {
+  checkedAt: 0,
+  online: false,
+  server: null,
+  company: null,
+  utcOffsetSec: 0,
+  symbolCount: 0,
+  canonicalToMt5: new Map(),
+  inflight: null,
+};
+
+let cachedMt5Symbols: SymbolInfo[] = [];
+
+export function isMt5BridgeEnabled(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem(MT5_ENABLED_STORAGE);
+      if (saved === 'false' || saved === '0') return false;
+      if (saved === 'true' || saved === '1') return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export function getMt5BridgeStatus(): Mt5BridgeStatus {
+  return {
+    enabled: isMt5BridgeEnabled(),
+    online: mt5State.online,
+    server: mt5State.server,
+    company: mt5State.company,
+    utcOffsetSec: mt5State.utcOffsetSec,
+    symbolCount: mt5State.symbolCount,
+    checkedAt: mt5State.checkedAt,
+  };
+}
+
+export function setMt5BridgeEnabled(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(MT5_ENABLED_STORAGE, enabled ? 'true' : 'false');
+    }
+  } catch {
+    // ignore storage errors
+  }
+  mt5State.checkedAt = 0;
+  if (!enabled) {
+    tickerWS.refreshMt5Routing();
+  } else {
+    void ensureMt5CatalogLoaded(true);
+  }
+}
+
+export async function testMt5BridgeConnection(): Promise<{
+  ok: boolean;
+  server?: string | null;
+  company?: string | null;
+  symbolCount?: number;
+  utcOffsetSec?: number;
+  error?: string;
+}> {
+  try {
+    const data = await fetchJsonWithTimeout<Mt5HealthResponse>(`${MT5_BASE}/health`, 2500);
+    if (data && data.connected) {
+      mt5State.online = true;
+      mt5State.server = data.server ?? null;
+      mt5State.company = data.company ?? null;
+      mt5State.utcOffsetSec = Number(data.utcOffsetSec ?? 0) || 0;
+      mt5State.symbolCount = Number(data.symbolCount ?? 0) || 0;
+      return {
+        ok: true,
+        server: mt5State.server,
+        company: mt5State.company,
+        symbolCount: mt5State.symbolCount,
+        utcOffsetSec: mt5State.utcOffsetSec,
+      };
+    }
+    mt5State.online = false;
+    return { ok: false, error: 'MT5 Bridge is running, but MetaTrader 5 terminal is disconnected.' };
+  } catch {
+    mt5State.online = false;
+    return { ok: false, error: 'MT5 Local Bridge is offline (port 8765).' };
+  }
+}
+
+function getWsProtocol(): string {
+  return typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+}
+
+function mapMt5RawCategory(cat?: Mt5SymbolRaw['category']): SymbolInfo['category'] {
+  if (cat === 'forex') return 'forex';
+  if (cat === 'commodities') return 'commodities';
+  if (cat === 'indices') return 'stocks';
+  return 'stocks';
+}
+
+export async function ensureMt5CatalogLoaded(force = false): Promise<Mt5BridgeStatus> {
+  if (!isMt5BridgeEnabled()) {
+    return getMt5BridgeStatus();
+  }
+  const now = Date.now();
+  const ttl = mt5State.online ? 60_000 : 10_000;
+  if (!force && mt5State.checkedAt > 0 && now - mt5State.checkedAt < ttl) {
+    return getMt5BridgeStatus();
+  }
+  if (mt5State.inflight) {
+    return mt5State.inflight;
+  }
+
+  const prevOnline = mt5State.online;
+  const req = (async () => {
+    try {
+      const data = await fetchJsonWithTimeout<Mt5SymbolsResponse>(
+        `${MT5_BASE}/symbols${force ? '?refresh=true' : ''}`,
+        1800
+      );
+      mt5State.checkedAt = Date.now();
+      if (!data || !data.connected) {
+        mt5State.online = false;
+        mt5State.server = null;
+        mt5State.company = null;
+        mt5State.symbolCount = 0;
+        if (prevOnline) tickerWS.refreshMt5Routing();
+        return getMt5BridgeStatus();
+      }
+
+      const nextMap = new Map<string, string>();
+      if (data.aliases && typeof data.aliases === 'object') {
+        for (const [canon, mt5Sym] of Object.entries(data.aliases)) {
+          if (canon && mt5Sym) {
+            nextMap.set(canon.toUpperCase(), mt5Sym);
+          }
+        }
+      }
+
+      const staticUpper = new Set(STATIC_MARKET_SYMBOLS.map((s) => s.symbol.toUpperCase()));
+      const extraSymbols: SymbolInfo[] = [];
+      const rawSymbols = Array.isArray(data.symbols) ? data.symbols : [];
+
+      for (const s of rawSymbols) {
+        if (!s || !s.name || s.isCrypto) continue;
+        const up = s.name.toUpperCase();
+        nextMap.set(up, s.name);
+        if (staticUpper.has(up)) continue;
+
+        const category = mapMt5RawCategory(s.category);
+        const baseClean = s.name.replace(/\.(cash|c|a|pro|raw|i)$/i, '');
+        const baseAsset = category === 'forex' && baseClean.length >= 6 ? baseClean.slice(0, 3) : baseClean;
+        const quoteAsset = category === 'forex' && baseClean.length >= 6 ? baseClean.slice(3, 6) : 'USD';
+        const kw = ['mt5', baseClean.toLowerCase()];
+        if (s.category === 'indices') kw.push('index', 'indices', 'cfd');
+        if (s.category === 'commodities') kw.push('commodity', 'metal', 'cfd');
+        if (s.category === 'forex') kw.push('forex', 'fx');
+
+        extraSymbols.push({
+          symbol: s.name,
+          baseAsset,
+          quoteAsset,
+          description: s.description || s.name,
+          category,
+          exchange: 'MT5',
+          source: 'mt5',
+          providerSymbol: s.name,
+          mt5Symbol: s.name,
+          keywords: kw,
+        });
+      }
+
+      mt5State.online = true;
+      mt5State.server = data.server ?? null;
+      mt5State.company = data.company ?? null;
+      mt5State.utcOffsetSec = Number(data.utcOffsetSec ?? 0) || 0;
+      mt5State.symbolCount = rawSymbols.length;
+      mt5State.canonicalToMt5 = nextMap;
+      cachedMt5Symbols = extraSymbols;
+
+      if (!prevOnline) {
+        tickerWS.refreshMt5Routing();
+      }
+      return getMt5BridgeStatus();
+    } catch {
+      mt5State.checkedAt = Date.now();
+      mt5State.online = false;
+      if (prevOnline) {
+        tickerWS.refreshMt5Routing();
+      }
+      return getMt5BridgeStatus();
+    } finally {
+      mt5State.inflight = null;
+    }
+  })();
+
+  mt5State.inflight = req;
+  return req;
+}
+
+function resolveMt5SymbolForInfo(info: SymbolInfo): string | null {
+  if (!isMt5BridgeEnabled() || !mt5State.online) return null;
+  if (
+    info.source === 'binance_spot' ||
+    info.source === 'binance_fapi' ||
+    info.source === 'binance_dapi'
+  ) {
+    return null;
+  }
+  if (info.symbol.endsWith('1!')) return null;
+  return info.mt5Symbol ?? mt5State.canonicalToMt5.get(info.symbol.toUpperCase()) ?? null;
+}
+
+export function isSymbolServedByMt5(symbol: string): boolean {
+  return resolveMt5SymbolForInfo(getSymbolInfo(symbol)) !== null;
+}
 
 export function getTwelveDataApiKey(): string {
   try {
@@ -732,8 +1006,45 @@ export async function fetchKlines(
   interval: Interval,
   limit = 500,
   endTimeMs?: number
-): Promise<{ candles: Candle[]; isDemo: boolean }> {
+): Promise<{ candles: Candle[]; isDemo: boolean; activeExchange?: string }> {
   const info = getSymbolInfo(symbol);
+
+  const isBinance =
+    info.source === 'binance_spot' ||
+    info.source === 'binance_fapi' ||
+    info.source === 'binance_dapi';
+
+  if (!isBinance && isMt5BridgeEnabled()) {
+    await ensureMt5CatalogLoaded();
+    const mt5Sym = resolveMt5SymbolForInfo(info);
+    if (mt5Sym) {
+      try {
+        const q = new URLSearchParams({
+          symbol: info.symbol,
+          interval,
+          limit: String(limit),
+        });
+        if (endTimeMs !== undefined) {
+          q.set('endTime', String(Math.floor(endTimeMs)));
+        }
+        const data = await fetchJsonWithTimeout<Mt5KlinesResponse>(
+          `${MT5_BASE}/klines?${q.toString()}`,
+          8000
+        );
+        const candles = Array.isArray(data?.candles) ? data.candles : [];
+        if (candles.length > 0) {
+          usingFallbackData = false;
+          lastDemoPriceMap.set(info.symbol, candles[candles.length - 1].close);
+          return { candles, isDemo: false, activeExchange: 'MT5' };
+        }
+        if (endTimeMs !== undefined) {
+          return { candles: [], isDemo: false, activeExchange: 'MT5' };
+        }
+      } catch {
+        // Fall through to Twelve Data / FXCM / Yahoo if MT5 request fails
+      }
+    }
+  }
 
   if (info.source === 'twelvedata_fxcm') {
     return fetchTwelveDataKlines(info, interval, endTimeMs);
@@ -741,6 +1052,17 @@ export async function fetchKlines(
 
   if (info.source === 'yahoo') {
     return fetchYahooKlines(info.symbol, info.providerSymbol, interval, endTimeMs);
+  }
+
+  if (info.source === 'mt5') {
+    if (endTimeMs !== undefined) {
+      return { candles: [], isDemo: false };
+    }
+    usingFallbackData = true;
+    return {
+      candles: generateDemoCandles(info.symbol, interval, Math.min(limit, 300)),
+      isDemo: true,
+    };
   }
 
   const params = new URLSearchParams({
@@ -849,6 +1171,7 @@ function buildMergedExchangeSymbols(): SymbolInfo[] {
   addList(cachedFapiSymbols ?? FALLBACK_FUTURES_SYMBOLS);
   addList(cachedDapiSymbols ?? []);
   addList(STATIC_MARKET_SYMBOLS);
+  addList(cachedMt5Symbols);
   addList(getPersistedCustomSymbols());
 
   return merged;
@@ -872,6 +1195,10 @@ export async function fetchExchangeSymbols(
   };
 
   const pending: Promise<void>[] = [];
+
+  if (isMt5BridgeEnabled()) {
+    pending.push(ensureMt5CatalogLoaded().then(() => emit()));
+  }
 
   if (!loadedFapi) {
     if (!fapiInflight) {
@@ -1603,6 +1930,38 @@ async function fetchYahooTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]
   return out;
 }
 
+async function fetchMt5TickersBatch(infos: SymbolInfo[]): Promise<TickerData[]> {
+  if (infos.length === 0) return [];
+  try {
+    const syms = infos.map((i) => i.symbol).join(',');
+    const data = await fetchJsonWithTimeout<Mt5TickersResponse>(
+      `${MT5_BASE}/tickers?symbols=${encodeURIComponent(syms)}`,
+      5000
+    );
+    const list = Array.isArray(data?.tickers) ? data.tickers : [];
+    const out: TickerData[] = [];
+    for (const t of list) {
+      if (!t || !t.symbol || !Number.isFinite(t.price)) continue;
+      lastDemoPriceMap.set(t.symbol, t.price);
+      out.push({
+        symbol: t.symbol,
+        price: t.price,
+        priceChange: Number(t.priceChange ?? 0),
+        priceChangePercent: Number(t.priceChangePercent ?? 0),
+        highPrice: Number(t.highPrice ?? t.price),
+        lowPrice: Number(t.lowPrice ?? t.price),
+        volume: Number(t.volume ?? 0),
+        quoteVolume: Number(t.quoteVolume ?? 0),
+        lastDirection: 'flat',
+        updatedAt: t.updatedAt ?? Date.now(),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> {
   if (symbols.length === 0) return [];
   const unique = Array.from(new Set(symbols.map((s) => s.toUpperCase())));
@@ -1612,11 +1971,50 @@ export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> 
     binance_dapi: [],
     yahoo: [],
     twelvedata_fxcm: [],
+    mt5: [],
   };
 
+  let hasNonBinance = false;
   for (const sym of unique) {
     const info = getSymbolInfo(sym);
-    groups[info.source].push(info);
+    if (
+      info.source !== 'binance_spot' &&
+      info.source !== 'binance_fapi' &&
+      info.source !== 'binance_dapi'
+    ) {
+      hasNonBinance = true;
+    }
+  }
+
+  if (hasNonBinance && isMt5BridgeEnabled()) {
+    await ensureMt5CatalogLoaded();
+  }
+
+  const mt5Group: SymbolInfo[] = [];
+  const mt5FallbackOrigin = new Map<string, SymbolInfo>();
+  for (const sym of unique) {
+    const info = getSymbolInfo(sym);
+    const mt5Sym = resolveMt5SymbolForInfo(info);
+    if (mt5Sym) {
+      mt5Group.push(info);
+      if (info.source !== 'mt5') {
+        mt5FallbackOrigin.set(info.symbol.toUpperCase(), info);
+      }
+    } else {
+      groups[info.source].push(info);
+    }
+  }
+
+  const mt5Tickers = mt5Group.length > 0 ? await fetchMt5TickersBatch(mt5Group) : [];
+  const mt5HitSet = new Set(mt5Tickers.map((t) => t.symbol.toUpperCase()));
+  for (const info of mt5Group) {
+    const up = info.symbol.toUpperCase();
+    if (!mt5HitSet.has(up)) {
+      const origin = mt5FallbackOrigin.get(up);
+      if (origin && origin.source !== 'mt5') {
+        groups[origin.source].push(origin);
+      }
+    }
   }
 
   const [spot, fapi, dapi, yahoo, tdFxcm] = await Promise.all([
@@ -1627,7 +2025,7 @@ export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> 
     fetchTwelveDataFxcmTickersBatch(groups.twelvedata_fxcm),
   ]);
 
-  return [...spot, ...fapi, ...dapi, ...yahoo, ...tdFxcm];
+  return [...spot, ...fapi, ...dapi, ...mt5Tickers, ...yahoo, ...tdFxcm];
 }
 
 // ---------- WebSocket & Polling Realtime Managers ----------
@@ -1704,13 +2102,22 @@ class KlineWebSocketManager {
         closedByUs: false,
       };
       this.subs.set(key, entry);
-      if (info.source === 'twelvedata_fxcm') {
+      const isBinance =
+        info.source === 'binance_spot' ||
+        info.source === 'binance_fapi' ||
+        info.source === 'binance_dapi';
+
+      if (isBinance) {
+        this.ensureOnlineListener();
+        this.connectBinance(info, interval, entry);
+      } else if (isMt5BridgeEnabled()) {
+        void this.startWithMt5OrFallback(info, interval, entry);
+      } else if (info.source === 'twelvedata_fxcm') {
         this.startFxcmLivePoll(info, interval, entry);
       } else if (info.source === 'yahoo') {
         this.startYahooPoll(info, interval, entry);
       } else {
-        this.ensureOnlineListener();
-        this.connectBinance(info, interval, entry);
+        this.startDemoTicks(info.symbol, interval, entry);
       }
     }
     entry.callbacks.add(cb);
@@ -1728,6 +2135,95 @@ class KlineWebSocketManager {
         this.subs.delete(key);
       }
     };
+  }
+
+  private startFallbackNonBinance(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
+    if (entry.closedByUs || entry.pollTimer || entry.demoTimer) return;
+    if (info.source === 'twelvedata_fxcm') {
+      this.startFxcmLivePoll(info, interval, entry);
+    } else if (info.source === 'yahoo') {
+      this.startYahooPoll(info, interval, entry);
+    } else {
+      this.startDemoTicks(info.symbol, interval, entry);
+    }
+  }
+
+  private async startWithMt5OrFallback(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
+    await ensureMt5CatalogLoaded();
+    if (entry.closedByUs) return;
+    const mt5Sym = resolveMt5SymbolForInfo(info);
+    if (mt5Sym) {
+      this.connectMt5(info, interval, entry);
+    } else {
+      this.startFallbackNonBinance(info, interval, entry);
+    }
+  }
+
+  private connectMt5(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
+    if (entry.closedByUs) return;
+    const proto = getWsProtocol();
+    const host = typeof window !== 'undefined' ? window.location.host : 'localhost:5173';
+    const url = `${proto}//${host}${MT5_BASE}/ws/kline?symbol=${encodeURIComponent(info.symbol)}&interval=${encodeURIComponent(interval)}`;
+
+    try {
+      const ws = new WebSocket(url);
+      entry.ws = ws;
+
+      ws.onopen = () => {
+        entry.retries = 0;
+        if (entry.pollTimer) {
+          window.clearInterval(entry.pollTimer);
+          entry.pollTimer = null;
+        }
+        if (entry.demoTimer) {
+          window.clearInterval(entry.demoTimer);
+          entry.demoTimer = null;
+        }
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data as string) as {
+            candle?: Candle;
+            isClosed?: boolean;
+          };
+          if (!msg?.candle || !Number.isFinite(msg.candle.close)) return;
+          const candle: Candle = {
+            time: Number(msg.candle.time),
+            open: Number(msg.candle.open),
+            high: Number(msg.candle.high),
+            low: Number(msg.candle.low),
+            close: Number(msg.candle.close),
+            volume: Number(msg.candle.volume ?? 0),
+          };
+          lastDemoPriceMap.set(info.symbol, candle.close);
+          entry.callbacks.forEach((cb) => cb(candle, Boolean(msg.isClosed)));
+        } catch {
+          // Ignore malformed WS message
+        }
+      };
+
+      ws.onerror = () => {
+        ws.close();
+      };
+
+      ws.onclose = () => {
+        entry.ws = null;
+        if (entry.closedByUs) return;
+        entry.retries += 1;
+        if (entry.retries >= 2) {
+          this.startFallbackNonBinance(info, interval, entry);
+        }
+        if (!isMt5BridgeEnabled()) return;
+        const delay = Math.min(15000, 1500 * Math.pow(1.6, entry.retries));
+        entry.reconnectTimer = window.setTimeout(() => {
+          entry.reconnectTimer = null;
+          this.connectMt5(info, interval, entry);
+        }, delay);
+      };
+    } catch {
+      this.startFallbackNonBinance(info, interval, entry);
+    }
   }
 
   private startFxcmLivePoll(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
@@ -1958,9 +2454,13 @@ class TickerWebSocketManager {
   private closed = true;
   private listenersAttached = false;
 
+  private lastSubscribedSymbols: string[] = [];
   private spotSymbols = new Set<string>();
   private fapiProviderToCanonicals = new Map<string, string[]>();
   private dapiSymbols = new Set<string>();
+  private mt5Symbols = new Map<string, string>();
+  private mt5WsSymbolsKey = '';
+  private mt5FallbackPollInfos = new Map<string, SymbolInfo>();
   private yahooInfos = new Map<string, SymbolInfo>();
   private fxcmInfos = new Map<string, SymbolInfo>();
 
@@ -1988,6 +2488,15 @@ class TickerWebSocketManager {
     watchdogTimer: null,
     lastMessageAt: 0,
   };
+  private mt5State: WsStreamState = {
+    ws: null,
+    baseIdx: 0,
+    retries: 0,
+    reconnectTimer: null,
+    watchdogTimer: null,
+    lastMessageAt: 0,
+  };
+  private mt5PollTimer: number | null = null;
   private yahooPollTimer: number | null = null;
   private fxcmPollTimer: number | null = null;
 
@@ -2028,6 +2537,7 @@ class TickerWebSocketManager {
       this.spotSymbols.size > 0 ||
       (this.fapiProviderToCanonicals.size === 0 &&
         this.dapiSymbols.size === 0 &&
+        this.mt5Symbols.size === 0 &&
         this.yahooInfos.size === 0 &&
         this.fxcmInfos.size === 0)
     );
@@ -2040,6 +2550,7 @@ class TickerWebSocketManager {
       { state: this.spotState, needed: this.isSpotNeeded() },
       { state: this.fapiState, needed: this.fapiProviderToCanonicals.size > 0 },
       { state: this.dapiState, needed: this.dapiSymbols.size > 0 },
+      { state: this.mt5State, needed: this.mt5Symbols.size > 0 },
     ];
     for (const { state, needed } of checks) {
       if (!needed) continue;
@@ -2061,15 +2572,23 @@ class TickerWebSocketManager {
     this.syncStreams();
   }
 
+  refreshMt5Routing() {
+    if (this.lastSubscribedSymbols.length > 0) {
+      this.setSubscribedSymbols(this.lastSubscribedSymbols);
+    }
+  }
+
   setSubscribedSymbols(symbols: string[]) {
+    this.lastSubscribedSymbols = Array.from(new Set(symbols.map((s) => s.toUpperCase())));
     const nextSpot = new Set<string>();
     const nextFapi = new Map<string, string[]>();
     const nextDapi = new Set<string>();
+    const nextMt5 = new Map<string, string>();
+    const nextMt5Infos = new Map<string, SymbolInfo>();
     const nextYahoo = new Map<string, SymbolInfo>();
     const nextFxcm = new Map<string, SymbolInfo>();
 
-    for (const raw of symbols) {
-      const sym = raw.toUpperCase();
+    for (const sym of this.lastSubscribedSymbols) {
       const info = getSymbolInfo(sym);
       if (info.source === 'binance_spot') {
         nextSpot.add(info.providerSymbol.toUpperCase());
@@ -2080,18 +2599,34 @@ class TickerWebSocketManager {
         nextFapi.set(prov, arr);
       } else if (info.source === 'binance_dapi') {
         nextDapi.add(info.providerSymbol.toUpperCase());
-      } else if (info.source === 'twelvedata_fxcm') {
-        nextFxcm.set(info.symbol, info);
       } else {
-        nextYahoo.set(info.symbol, info);
+        const mt5Sym = resolveMt5SymbolForInfo(info);
+        if (mt5Sym) {
+          nextMt5.set(info.symbol, mt5Sym);
+          nextMt5Infos.set(info.symbol, info);
+        } else if (info.source === 'twelvedata_fxcm') {
+          nextFxcm.set(info.symbol, info);
+        } else if (info.source === 'yahoo') {
+          nextYahoo.set(info.symbol, info);
+        }
       }
     }
+
+    const nextMt5Key = Array.from(nextMt5.keys()).sort().join(',');
+    const mt5Changed = nextMt5Key !== this.mt5WsSymbolsKey;
 
     this.spotSymbols = nextSpot;
     this.fapiProviderToCanonicals = nextFapi;
     this.dapiSymbols = nextDapi;
+    this.mt5Symbols = nextMt5;
+    this.mt5FallbackPollInfos = nextMt5Infos;
     this.yahooInfos = nextYahoo;
     this.fxcmInfos = nextFxcm;
+
+    if (mt5Changed) {
+      this.mt5WsSymbolsKey = nextMt5Key;
+      this.closeState(this.mt5State);
+    }
 
     if (!this.closed) {
       this.syncStreams();
@@ -2104,6 +2639,11 @@ class TickerWebSocketManager {
     this.closeState(this.spotState);
     this.closeState(this.fapiState);
     this.closeState(this.dapiState);
+    this.closeState(this.mt5State);
+    if (this.mt5PollTimer) {
+      window.clearInterval(this.mt5PollTimer);
+      this.mt5PollTimer = null;
+    }
     if (this.yahooPollTimer) {
       window.clearInterval(this.yahooPollTimer);
       this.yahooPollTimer = null;
@@ -2158,6 +2698,19 @@ class TickerWebSocketManager {
       this.closeState(this.dapiState);
     }
 
+    // MT5 local ticker WebSocket: active only when MT5-routed symbols are subscribed
+    if (this.mt5Symbols.size > 0) {
+      if (!this.mt5State.ws && !this.mt5State.reconnectTimer) {
+        this.connectMt5Tickers();
+      }
+    } else {
+      this.closeState(this.mt5State);
+      if (this.mt5PollTimer) {
+        window.clearInterval(this.mt5PollTimer);
+        this.mt5PollTimer = null;
+      }
+    }
+
     // Yahoo polling timer: active only when Yahoo symbols are subscribed
     if (this.yahooInfos.size > 0) {
       if (!this.yahooPollTimer) {
@@ -2180,6 +2733,115 @@ class TickerWebSocketManager {
     } else if (this.fxcmPollTimer) {
       window.clearInterval(this.fxcmPollTimer);
       this.fxcmPollTimer = null;
+    }
+  }
+
+  private connectMt5Tickers() {
+    if (this.closed || this.mt5Symbols.size === 0) return;
+    const state = this.mt5State;
+    if (state.watchdogTimer) {
+      window.clearInterval(state.watchdogTimer);
+      state.watchdogTimer = null;
+    }
+    const list = Array.from(this.mt5Symbols.keys());
+    const proto = getWsProtocol();
+    const host = typeof window !== 'undefined' ? window.location.host : 'localhost:5173';
+    const url = `${proto}//${host}${MT5_BASE}/ws/tickers?symbols=${encodeURIComponent(list.join(','))}`;
+
+    try {
+      const ws = new WebSocket(url);
+      state.ws = ws;
+
+      ws.onopen = () => {
+        state.retries = 0;
+        state.lastMessageAt = Date.now();
+        if (this.mt5PollTimer) {
+          window.clearInterval(this.mt5PollTimer);
+          this.mt5PollTimer = null;
+        }
+        state.watchdogTimer = window.setInterval(() => {
+          if (this.closed || state.ws !== ws) {
+            if (state.watchdogTimer) {
+              window.clearInterval(state.watchdogTimer);
+              state.watchdogTimer = null;
+            }
+            return;
+          }
+          if (typeof document !== 'undefined' && document.hidden) return;
+          if (Date.now() - state.lastMessageAt > 30_000) {
+            ws.close();
+          }
+        }, 10000);
+      };
+
+      ws.onmessage = (event) => {
+        state.lastMessageAt = Date.now();
+        if (!this.cb) return;
+        try {
+          const msg = JSON.parse(event.data as string) as { updates?: Partial<TickerData>[] };
+          if (Array.isArray(msg?.updates) && msg.updates.length > 0) {
+            for (const u of msg.updates) {
+              if (u.symbol && typeof u.price === 'number') {
+                lastDemoPriceMap.set(u.symbol, u.price);
+              }
+            }
+            this.cb(msg.updates);
+          }
+        } catch {
+          // ignore
+        }
+      };
+
+      ws.onerror = () => ws.close();
+
+      ws.onclose = () => {
+        if (state.watchdogTimer) {
+          window.clearInterval(state.watchdogTimer);
+          state.watchdogTimer = null;
+        }
+        state.ws = null;
+        if (this.closed || this.mt5Symbols.size === 0) return;
+        state.retries += 1;
+        if (state.retries >= 2 && !this.mt5PollTimer) {
+          this.mt5PollTimer = window.setInterval(() => {
+            void this.pollMt5FallbackTickers();
+          }, 3000);
+        }
+        const delay = Math.min(15000, 1500 * Math.pow(1.5, state.retries));
+        state.reconnectTimer = window.setTimeout(() => {
+          state.reconnectTimer = null;
+          this.connectMt5Tickers();
+        }, delay);
+      };
+    } catch {
+      state.ws = null;
+      if (!this.mt5PollTimer) {
+        this.mt5PollTimer = window.setInterval(() => {
+          void this.pollMt5FallbackTickers();
+        }, 3000);
+      }
+    }
+  }
+
+  private async pollMt5FallbackTickers() {
+    if (this.closed || !this.cb || this.mt5FallbackPollInfos.size === 0) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const infos = Array.from(this.mt5FallbackPollInfos.values());
+    const mt5Hits = await fetchMt5TickersBatch(infos);
+    if (mt5Hits.length > 0 && !this.closed && this.cb) {
+      this.cb(mt5Hits);
+      return;
+    }
+    // If MT5 is completely offline, fall back to FXCM/Yahoo for non-MT5-only symbols
+    const fxcmFallback = infos.filter((i) => i.source === 'twelvedata_fxcm');
+    const yahooFallback = infos.filter((i) => i.source === 'yahoo');
+    const [fx, yh] = await Promise.all([
+      fetchTwelveDataFxcmTickersBatch(fxcmFallback),
+      fetchYahooTickersBatch(yahooFallback),
+    ]);
+    const merged = [...fx, ...yh];
+    if (merged.length > 0 && !this.closed && this.cb) {
+      this.cb(merged);
     }
   }
 

@@ -1,9 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, X, XCircle } from 'lucide-react';
 import {
+  ensureMt5CatalogLoaded,
   getTwelveDataApiKey,
   hasCustomTwelveDataKey,
+  isMt5BridgeEnabled,
+  setMt5BridgeEnabled,
   setTwelveDataApiKey,
+  testMt5BridgeConnection,
   testTwelveDataConnection,
 } from '../../services/marketData';
 import { useTradeStore } from '../../store/useTradeStore';
@@ -22,6 +26,35 @@ export const ApiSettingsModal: React.FC = () => {
     message: string;
   } | null>(null);
 
+  const [mt5Enabled, setMt5Enabled] = useState(true);
+  const [mt5Testing, setMt5Testing] = useState(false);
+  const [mt5Status, setMt5Status] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  const checkMt5 = async () => {
+    setMt5Testing(true);
+    try {
+      const res = await testMt5BridgeConnection();
+      if (res.ok) {
+        const srv = res.server || 'MT5';
+        const cnt = res.symbolCount ?? 0;
+        setMt5Status({
+          ok: true,
+          message: `Connected • ${srv} (${cnt} symbols)`,
+        });
+      } else {
+        setMt5Status({
+          ok: false,
+          message: res.error || 'Offline',
+        });
+      }
+    } finally {
+      setMt5Testing(false);
+    }
+  };
+
   useEffect(() => {
     if (!apiSettingsModalOpen) return;
     setApiKey(getTwelveDataApiKey());
@@ -29,6 +62,9 @@ export const ApiSettingsModal: React.FC = () => {
     setTesting(false);
     setTestResult(null);
     setUsingCustom(hasCustomTwelveDataKey());
+    setMt5Enabled(isMt5BridgeEnabled());
+    setMt5Status(null);
+    void checkMt5();
   }, [apiSettingsModalOpen]);
 
   if (!apiSettingsModalOpen) return null;
@@ -59,13 +95,17 @@ export const ApiSettingsModal: React.FC = () => {
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    setMt5BridgeEnabled(mt5Enabled);
+    if (mt5Enabled) {
+      void ensureMt5CatalogLoaded(true);
+    }
     setTwelveDataApiKey(apiKey);
     const trimmed = apiKey.trim();
     pushNotification(
-      'Data Feed API Key updated',
+      'Data Feed Settings updated',
       trimmed
-        ? 'Saved Twelve Data API key. Re-open chart to refresh Spot XAUUSD candles.'
-        : 'Cleared custom key (falling back to env/default if configured).',
+        ? 'Saved MT5 & Twelve Data preferences. Reload chart if needed.'
+        : `MT5 Local priority ${mt5Enabled ? 'enabled' : 'disabled'}.`,
       'info'
     );
     setApiSettingsModalOpen(false);
@@ -116,12 +156,75 @@ export const ApiSettingsModal: React.FC = () => {
         </div>
 
         <div className="space-y-4 px-5 py-4">
+          {/* MT5 Local Bridge Section */}
+          <div
+            className="space-y-2.5 rounded-lg p-3"
+            style={{
+              backgroundColor: 'var(--tv-bg-panel)',
+              border: '1px solid var(--tv-border-strong)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
+                MT5 Local Bridge
+              </span>
+              <button
+                type="button"
+                className="flex h-[26px] shrink-0 items-center gap-1 rounded px-2.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--tv-bg-hover)] disabled:opacity-50"
+                style={{
+                  border: '1px solid var(--tv-border-strong)',
+                  color: 'var(--tv-text-bright)',
+                }}
+                onClick={() => void checkMt5()}
+                disabled={mt5Testing}
+                data-testid="mt5-test-btn"
+              >
+                {mt5Testing && <Loader2 size={12} className="animate-spin" />}
+                Test
+              </button>
+            </div>
+
+            {mt5Status && (
+              <div
+                className="flex items-center gap-2 rounded px-2.5 py-1.5 text-[12px]"
+                style={{
+                  backgroundColor: mt5Status.ok ? 'var(--tv-up-bg)' : 'var(--tv-down-bg)',
+                  color: mt5Status.ok ? 'var(--tv-up)' : 'var(--tv-down)',
+                }}
+                data-testid="mt5-status-badge"
+              >
+                {mt5Status.ok ? (
+                  <CheckCircle2 size={14} className="shrink-0" />
+                ) : (
+                  <XCircle size={14} className="shrink-0" />
+                )}
+                <span className="truncate">{mt5Status.message}</span>
+              </div>
+            )}
+
+            <label className="flex cursor-pointer items-start gap-2 pt-0.5 text-[12px]" style={{ color: 'var(--tv-text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={mt5Enabled}
+                onChange={(e) => setMt5Enabled(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-[var(--tv-accent)]"
+                data-testid="mt5-enabled-checkbox"
+              />
+              <span>
+                Use <strong style={{ color: 'var(--tv-text-bright)' }}>MT5 Local</strong> for Forex,
+                Gold, Commodities &amp; Indices (tick volume + realtime WebSocket). Crypto stays on
+                Binance.
+              </span>
+            </label>
+          </div>
+
           <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--tv-text-secondary)' }}>
-            Spot <strong style={{ color: 'var(--tv-text-bright)' }}>XAUUSD</strong> uses{' '}
+            Fallback when MT5 is offline: Spot{' '}
+            <strong style={{ color: 'var(--tv-text-bright)' }}>XAUUSD</strong> uses{' '}
             <strong style={{ color: 'var(--tv-text-bright)' }}>Twelve Data</strong> for historical
             OHLC candles and{' '}
-            <strong style={{ color: 'var(--tv-text-bright)' }}>FXCM RatesXML</strong> for free
-            unlimited live ticks.
+            <strong style={{ color: 'var(--tv-text-bright)' }}>FXCM RatesXML</strong> for live
+            ticks.
           </p>
 
           <div>

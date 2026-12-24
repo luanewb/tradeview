@@ -8,6 +8,8 @@ pushd "%PROJECT_DIR%" || exit /b 1
 
 if not exist "logs" mkdir "logs"
 
+start "" /B cmd /c "%SCRIPT_DIR%start-mt5-bridge.cmd"
+
 netstat -ano | findstr /R /C:":5173 .*LISTENING" >nul 2>&1
 if "%ERRORLEVEL%"=="0" (
   popd

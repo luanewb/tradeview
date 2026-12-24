@@ -10,6 +10,7 @@ import {
 import {
   fetchExchangeSymbols,
   getCachedExchangeSymbols,
+  isSymbolServedByMt5,
   searchYahooSymbols,
 } from '../../services/marketData';
 import { getWatchlistSymbols, useTradeStore } from '../../store/useTradeStore';
@@ -27,6 +28,11 @@ const FILTER_TABS: { id: FilterTab; label: string }[] = [
 ];
 
 function getTypeBadgeLabel(item: SymbolInfo): string {
+  if (item.source === 'mt5') {
+    if (item.category === 'forex') return 'FOREX';
+    if (item.category === 'commodities') return 'MT5 CFD';
+    return 'INDICES';
+  }
   if (item.source === 'twelvedata_fxcm') return 'COMMODITY CFD';
   if (item.category === 'commodities') return 'FUTURES';
   if (item.category === 'futures') return item.symbol.endsWith('.P') ? 'SWAP CRYPTO' : 'FUTURES';
@@ -37,8 +43,9 @@ function getTypeBadgeLabel(item: SymbolInfo): string {
   return 'STOCK';
 }
 
-function getExchangeBadgeStyle(item: SymbolInfo): { bg: string; color: string; label: string } {
+function getExchangeBadgeStyle(item: SymbolInfo, isMt5Active = false): { bg: string; color: string; label: string } {
   const ex = item.exchange.toUpperCase();
+  if (isMt5Active || ex === 'MT5') return { bg: '#089981', color: '#FFFFFF', label: 'M5' };
   if (ex.includes('BINANCE')) return { bg: '#F3BA2F', color: '#131722', label: 'B' };
   if (ex === 'FX') return { bg: '#1976D2', color: '#FFFFFF', label: 'FX' };
   if (ex === 'COMEX' || ex === 'NYMEX' || ex === 'CME' || ex === 'CBOT' || ex === 'ICE') {
@@ -403,9 +410,11 @@ export const SymbolSearchModal: React.FC = () => {
               const isSelected = idx === selectedIdx;
               const inWatchlist = watchlistSet.has(item.symbol.toUpperCase());
               const isGold = item.baseAsset === 'XAU';
+              const isMt5Active = item.source === 'mt5' || isSymbolServedByMt5(item.symbol);
               const badgeColor = isGold ? '#D4A017' : getSymbolBadgeColor(item);
               const badgeText = getSymbolBadgeText(item);
-              const exchBadge = getExchangeBadgeStyle(item);
+              const exchBadge = getExchangeBadgeStyle(item, isMt5Active);
+              const exchangeLabel = isMt5Active ? 'MT5' : item.exchange;
               const typeBadge = getTypeBadgeLabel(item);
 
               return (
@@ -471,7 +480,7 @@ export const SymbolSearchModal: React.FC = () => {
                         className="text-[13px] font-medium uppercase tracking-wide"
                         style={{ color: 'var(--tv-text-secondary)' }}
                       >
-                        {item.exchange}
+                        {exchangeLabel}
                       </span>
                       <span
                         className="flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold"

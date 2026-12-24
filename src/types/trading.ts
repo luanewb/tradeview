@@ -316,7 +316,7 @@ export interface PaperTradeHistory {
 }
 
 export type MarketCategory = 'spot' | 'futures' | 'forex' | 'commodities' | 'stocks';
-export type DataSource = 'binance_spot' | 'binance_fapi' | 'binance_dapi' | 'yahoo' | 'twelvedata_fxcm';
+export type DataSource = 'binance_spot' | 'binance_fapi' | 'binance_dapi' | 'yahoo' | 'twelvedata_fxcm' | 'mt5';
 export type SymbolSearchMode = 'chart' | 'watchlist';
 
 export interface SymbolInfo {
@@ -329,6 +329,7 @@ export interface SymbolInfo {
   source: DataSource;
   providerSymbol: string;
   fxcmSymbol?: string;
+  mt5Symbol?: string;
   keywords?: string[];
   contractType?: string;
 }

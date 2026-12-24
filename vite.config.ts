@@ -31,6 +31,12 @@ const yahooProxy = {
       Accept: 'application/json',
     },
   },
+  '/api/mt5': {
+    target: 'http://127.0.0.1:8765',
+    changeOrigin: true,
+    ws: true,
+    rewrite: (path: string) => path.replace(/^\/api\/mt5/, ''),
+  },
   '/api/fxcm-rates': {
     target: 'https://rates.fxcm.com',
     changeOrigin: true,
@@ -71,6 +77,9 @@ export default defineConfig({
     port: 5173,
     host: true,
     proxy: yahooProxy,
+    watch: {
+      ignored: ['**/mt5_bridge/**', '**/logs/**'],
+    },
   },
   preview: {
     proxy: yahooProxy,
