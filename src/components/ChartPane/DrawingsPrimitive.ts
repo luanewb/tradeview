@@ -22,6 +22,7 @@ import type {
   ThemeMode,
 } from '../../types/trading';
 import { formatPrice, formatVolume } from '../../utils/indicators';
+import { formatChartCrosshairTime } from '../../utils/timezones';
 import { drawFibGannCanvas } from './canvasFibGannRenderer';
 import {
   applyColorOpacity,
@@ -46,11 +47,13 @@ export interface DrawingsPrimitiveState {
   drawings: DrawingObject[];
   draft: DrawingObject | null;
   magnetSnapPoint: DrawingPoint | null;
+  drawingCursorPoint: DrawingPoint | null;
   selectedDrawingId: string | null;
   hideDrawings: boolean;
   activeTool: DrawingTool;
   interval: Interval;
   theme: ThemeMode;
+  effectiveTimezone: string;
   getCandles: () => Candle[];
 }
 
@@ -64,6 +67,10 @@ interface DrawingPriceLabelItem {
 const CHART_FONT =
   '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
 
+function isIntradayInterval(interval: Interval): boolean {
+  return interval !== '1d' && interval !== '3d' && interval !== '1w' && interval !== '1M';
+}
+
 function getThemeColors(theme: ThemeMode) {
   if (theme === 'light') {
     return {
@@ -72,6 +79,8 @@ function getThemeColors(theme: ThemeMode) {
       borderStrong: '#d1d4dc',
       accent: '#2962ff',
       textSecondary: '#6a6d78',
+      crosshair: '#9598A1',
+      crosshairLabelBg: '#1E222D',
     };
   }
   return {
@@ -80,6 +89,8 @@ function getThemeColors(theme: ThemeMode) {
     borderStrong: '#363a45',
     accent: '#2962ff',
     textSecondary: '#787b86',
+    crosshair: '#758696',
+    crosshairLabelBg: '#363A45',
   };
 }
 
@@ -236,6 +247,171 @@ class DrawingPriceAxisView implements ISeriesPrimitiveAxisView {
   }
 }
 
+class CrosshairPriceAxisView implements ISeriesPrimitiveAxisView {
+  private _getState: () => DrawingsPrimitiveState;
+  private _getSeries: () => ISeriesApi<SeriesType> | null;
+  private _getChart: () => IChartApi | null;
+  private _coordinate = -10000;
+  private _visible = false;
+  private _price = 0;
+
+  constructor(
+    getState: () => DrawingsPrimitiveState,
+    getSeries: () => ISeriesApi<SeriesType> | null,
+    getChart: () => IChartApi | null
+  ) {
+    this._getState = getState;
+    this._getSeries = getSeries;
+    this._getChart = getChart;
+  }
+
+  update(): void {
+    const st = this._getState();
+    const series = this._getSeries();
+    const chart = this._getChart();
+    const pt = st.activeTool !== 'cursor' ? (st.magnetSnapPoint ?? st.drawingCursorPoint) : null;
+    if (!series || !chart || !pt) {
+      this._visible = false;
+      this._coordinate = -10000;
+      return;
+    }
+    try {
+      const y = series.priceToCoordinate(pt.price);
+      const paneHeight = chart.paneSize(0).height;
+      if (
+        y === null ||
+        !Number.isFinite(y) ||
+        (paneHeight > 0 && (y < -20 || y > paneHeight + 20))
+      ) {
+        this._visible = false;
+        this._coordinate = -10000;
+      } else {
+        this._visible = true;
+        this._coordinate = y;
+        this._price = pt.price;
+      }
+    } catch {
+      this._visible = false;
+      this._coordinate = -10000;
+    }
+  }
+
+  coordinate(): number {
+    return -10000;
+  }
+
+  fixedCoordinate(): number | undefined {
+    return this._visible ? this._coordinate : undefined;
+  }
+
+  text(): string {
+    const series = this._getSeries();
+    try {
+      return series?.priceFormatter().format(this._price) ?? formatPrice(this._price);
+    } catch {
+      return formatPrice(this._price);
+    }
+  }
+
+  textColor(): string {
+    return '#FFFFFF';
+  }
+
+  backColor(): string {
+    return getThemeColors(this._getState().theme).crosshairLabelBg;
+  }
+
+  visible(): boolean {
+    return this._visible;
+  }
+
+  tickVisible(): boolean {
+    return false;
+  }
+}
+
+class CrosshairTimeAxisView implements ISeriesPrimitiveAxisView {
+  private _getState: () => DrawingsPrimitiveState;
+  private _getChart: () => IChartApi | null;
+  private _coordinate = -10000;
+  private _visible = false;
+  private _time = 0;
+
+  constructor(getState: () => DrawingsPrimitiveState, getChart: () => IChartApi | null) {
+    this._getState = getState;
+    this._getChart = getChart;
+  }
+
+  update(): void {
+    const st = this._getState();
+    const chart = this._getChart();
+    const pt = st.activeTool !== 'cursor' ? (st.magnetSnapPoint ?? st.drawingCursorPoint) : null;
+    if (!chart || !pt) {
+      this._visible = false;
+      this._coordinate = -10000;
+      return;
+    }
+    const candles = st.getCandles();
+    if (candles.length === 0) {
+      this._visible = false;
+      this._coordinate = -10000;
+      return;
+    }
+    try {
+      const x = timeToXCoord(pt.time, chart, candles, INTERVAL_SECONDS[st.interval]);
+      const paneWidth = chart.paneSize(0).width;
+      if (
+        x === null ||
+        !Number.isFinite(x) ||
+        (paneWidth > 0 && (x < 0 || x > paneWidth))
+      ) {
+        this._visible = false;
+        this._coordinate = -10000;
+      } else {
+        this._visible = true;
+        this._coordinate = x;
+        this._time = pt.time;
+      }
+    } catch {
+      this._visible = false;
+      this._coordinate = -10000;
+    }
+  }
+
+  coordinate(): number {
+    return -10000;
+  }
+
+  fixedCoordinate(): number | undefined {
+    return this._visible ? this._coordinate : undefined;
+  }
+
+  text(): string {
+    const st = this._getState();
+    return formatChartCrosshairTime(
+      this._time as Time,
+      isIntradayInterval(st.interval),
+      st.effectiveTimezone
+    );
+  }
+
+  textColor(): string {
+    return '#FFFFFF';
+  }
+
+  backColor(): string {
+    return getThemeColors(this._getState().theme).crosshairLabelBg;
+  }
+
+  visible(): boolean {
+    return this._visible;
+  }
+
+  tickVisible(): boolean {
+    return false;
+  }
+}
+
 export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   private _chart: IChartApi | null = null;
   private _series: ISeriesApi<SeriesType> | null = null;
@@ -244,14 +420,20 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     drawings: [],
     draft: null,
     magnetSnapPoint: null,
+    drawingCursorPoint: null,
     selectedDrawingId: null,
     hideDrawings: false,
     activeTool: 'cursor',
     interval: '1h',
     theme: 'dark',
+    effectiveTimezone: 'UTC',
     getCandles: () => [],
   };
   private _axisViews: DrawingPriceAxisView[] = [];
+  private _combinedPriceAxisViews: ISeriesPrimitiveAxisView[] = [];
+  private readonly _crosshairPriceView: CrosshairPriceAxisView;
+  private readonly _crosshairTimeView: CrosshairTimeAxisView;
+  private readonly _timeAxisViewsArray: readonly ISeriesPrimitiveAxisView[];
   private _axisSig = '';
   private _hoveredDrawingId: string | null = null;
   private _draggingDrawingId: string | null = null;
@@ -260,6 +442,17 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   private readonly _renderer: IPrimitivePaneRenderer;
 
   constructor() {
+    this._crosshairPriceView = new CrosshairPriceAxisView(
+      () => this._state,
+      () => this._series,
+      () => this._chart
+    );
+    this._crosshairTimeView = new CrosshairTimeAxisView(
+      () => this._state,
+      () => this._chart
+    );
+    this._combinedPriceAxisViews = [this._crosshairPriceView];
+    this._timeAxisViewsArray = [this._crosshairTimeView];
     this._renderer = {
       draw: (target: CanvasRenderTarget) => this._draw(target),
     };
@@ -275,6 +468,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     this._series = param.series;
     this._requestUpdate = param.requestUpdate;
     this._syncAxisViews(true);
+    this._crosshairPriceView.update();
+    this._crosshairTimeView.update();
     this._requestUpdate?.();
   }
 
@@ -290,6 +485,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       this._hoveredDrawingId = null;
     }
     this._syncAxisViews(false);
+    this._crosshairPriceView.update();
+    this._crosshairTimeView.update();
     this._requestUpdate?.();
   }
 
@@ -315,6 +512,18 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     if (prev === pt) return;
     if (prev && pt && prev.time === pt.time && prev.price === pt.price) return;
     this._state = { ...this._state, magnetSnapPoint: pt };
+    this._crosshairPriceView.update();
+    this._crosshairTimeView.update();
+    this._requestUpdate?.();
+  }
+
+  setDrawingCursorPoint(pt: DrawingPoint | null): void {
+    const prev = this._state.drawingCursorPoint;
+    if (prev === pt) return;
+    if (prev && pt && prev.time === pt.time && prev.price === pt.price) return;
+    this._state = { ...this._state, drawingCursorPoint: pt };
+    this._crosshairPriceView.update();
+    this._crosshairTimeView.update();
     this._requestUpdate?.();
   }
 
@@ -327,6 +536,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     for (const view of this._axisViews) {
       view.update();
     }
+    this._crosshairPriceView.update();
+    this._crosshairTimeView.update();
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
@@ -334,7 +545,11 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   }
 
   priceAxisViews(): readonly ISeriesPrimitiveAxisView[] {
-    return this._axisViews;
+    return this._combinedPriceAxisViews;
+  }
+
+  timeAxisViews(): readonly ISeriesPrimitiveAxisView[] {
+    return this._timeAxisViewsArray;
   }
 
   hitTest(x: number, y: number): PrimitiveHoveredItem | null {
@@ -446,17 +661,27 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       v.update();
       return v;
     });
+    this._combinedPriceAxisViews = [...this._axisViews, this._crosshairPriceView];
   }
 
   private _draw(target: CanvasRenderTarget): void {
     const chart = this._chart;
     const series = this._series;
     const st = this._state;
-    if (!chart || !series || st.hideDrawings) return;
+    if (!chart || !series) return;
+    const isDrawingMode = st.activeTool !== 'cursor';
+    if (st.hideDrawings && !isDrawingMode) return;
 
     const candles = st.getCandles();
     if (candles.length === 0) return;
-    if (st.drawings.length === 0 && !st.draft && !st.magnetSnapPoint) return;
+    if (
+      (st.hideDrawings || st.drawings.length === 0) &&
+      !st.draft &&
+      !st.magnetSnapPoint &&
+      !(isDrawingMode && st.drawingCursorPoint)
+    ) {
+      return;
+    }
 
     const stepSec = INTERVAL_SECONDS[st.interval];
     const palette = getThemeColors(st.theme);
@@ -470,8 +695,10 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.rect(0, 0, width, height);
       ctx.clip();
 
-      for (const d of st.drawings) {
-        this._drawShape(ctx, d, false, chart, series, candles, stepSec, width, height, palette);
+      if (!st.hideDrawings) {
+        for (const d of st.drawings) {
+          this._drawShape(ctx, d, false, chart, series, candles, stepSec, width, height, palette);
+        }
       }
       if (st.draft) {
         this._drawShape(
@@ -488,7 +715,47 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
         );
       }
 
-      if (st.magnetSnapPoint) {
+      if (isDrawingMode) {
+        const activePt = st.magnetSnapPoint ?? st.drawingCursorPoint;
+        if (activePt) {
+          const ptXY = pointToXY(activePt, chart, series, candles, stepSec);
+          if (ptXY) {
+            const cx = snapHalf(ptXY.x);
+            const cy = snapHalf(ptXY.y);
+            ctx.save();
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = palette.crosshair;
+            ctx.lineWidth = 1;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(cx, 0);
+            ctx.lineTo(cx, height);
+            ctx.moveTo(0, cy);
+            ctx.lineTo(width, cy);
+            ctx.stroke();
+
+            ctx.setLineDash([]);
+            // Soft outer halo
+            ctx.beginPath();
+            ctx.arc(ptXY.x, ptXY.y, 9, 0, Math.PI * 2);
+            ctx.fillStyle = st.magnetSnapPoint
+              ? 'rgba(41, 98, 255, 0.22)'
+              : 'rgba(41, 98, 255, 0.14)';
+            ctx.fill();
+            // Crisp ring
+            ctx.beginPath();
+            ctx.arc(ptXY.x, ptXY.y, 5, 0, Math.PI * 2);
+            ctx.fillStyle = '#2962FF';
+            ctx.fill();
+            // Inner dot
+            ctx.beginPath();
+            ctx.arc(ptXY.x, ptXY.y, 2.5, 0, Math.PI * 2);
+            ctx.fillStyle = palette.bgPanel;
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+      } else if (st.magnetSnapPoint) {
         const snapXY = pointToXY(st.magnetSnapPoint, chart, series, candles, stepSec);
         if (snapXY) {
           ctx.save();

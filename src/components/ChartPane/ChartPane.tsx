@@ -1221,6 +1221,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             interval={pane.interval}
             chartStyle={pane.style}
             theme={theme}
+            effectiveTimezone={effectiveTimezone}
             width={pane0Size.width}
             height={pane0Size.height}
             onActivatePane={() => {

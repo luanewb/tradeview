@@ -40,6 +40,7 @@ interface DrawingOverlayProps {
   interval: Interval;
   chartStyle: ChartStyle;
   theme: ThemeMode;
+  effectiveTimezone: string;
   width: number;
   height: number;
   onActivatePane: () => void;
@@ -88,6 +89,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   interval,
   chartStyle,
   theme,
+  effectiveTimezone,
   width,
   height,
   onActivatePane,
@@ -101,6 +103,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     drawingToolDefaults,
     drawings,
     selectedDrawingId,
+    setActiveTool,
     setSelectedDrawingId,
     setEditingDrawingId,
     addDrawing,
@@ -115,6 +118,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       drawingToolDefaults: s.drawingToolDefaults,
       drawings: s.drawings,
       selectedDrawingId: s.selectedDrawingId,
+      setActiveTool: s.setActiveTool,
       setSelectedDrawingId: s.setSelectedDrawingId,
       setEditingDrawingId: s.setEditingDrawingId,
       addDrawing: s.addDrawing,
@@ -127,6 +131,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   const draftPointsRef = useRef<DrawingPoint[]>([]);
   const hoverPointRef = useRef<DrawingPoint | null>(null);
   const magnetSnapPointRef = useRef<DrawingPoint | null>(null);
+  const drawingCursorPointRef = useRef<DrawingPoint | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
@@ -135,6 +140,20 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     magnetSnapPointRef.current = pt;
     primitiveRef.current?.setMagnetSnapPoint(pt);
   }, []);
+
+  const setDrawingCursor = useCallback((pt: DrawingPoint | null) => {
+    drawingCursorPointRef.current = pt;
+    primitiveRef.current?.setDrawingCursorPoint(pt);
+  }, []);
+
+  const cancelDrawingTool = useCallback(() => {
+    draftPointsRef.current = [];
+    hoverPointRef.current = null;
+    setSnapIndicator(null);
+    setDrawingCursor(null);
+    primitiveRef.current?.setDraft(null);
+    setActiveTool('cursor');
+  }, [setSnapIndicator, setDrawingCursor, setActiveTool]);
 
   const stepSec = INTERVAL_SECONDS[interval];
   const symbolDrawings = useMemo(
@@ -160,6 +179,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     symbol,
     interval,
     theme,
+    effectiveTimezone,
     onActivatePane,
   });
   latestRef.current = {
@@ -176,6 +196,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     symbol,
     interval,
     theme,
+    effectiveTimezone,
     onActivatePane,
   };
 
@@ -201,11 +222,13 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         cur.drawingToolDefaults
       ),
       magnetSnapPoint: magnetSnapPointRef.current,
+      drawingCursorPoint: drawingCursorPointRef.current,
       selectedDrawingId: cur.selectedDrawingId,
       hideDrawings: cur.hideDrawings,
       activeTool: cur.activeTool,
       interval: cur.interval,
       theme: cur.theme,
+      effectiveTimezone: cur.effectiveTimezone,
       getCandles: () => candlesRef.current,
     });
 
@@ -237,11 +260,13 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         drawingToolDefaults
       ),
       magnetSnapPoint: magnetSnapPointRef.current,
+      drawingCursorPoint: drawingCursorPointRef.current,
       selectedDrawingId,
       hideDrawings,
       activeTool,
       interval,
       theme,
+      effectiveTimezone,
       getCandles: () => candlesRef.current,
     });
   }, [
@@ -251,6 +276,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     activeTool,
     interval,
     theme,
+    effectiveTimezone,
     symbol,
     drawingToolDefaults,
     candlesRef,
@@ -261,8 +287,16 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     draftPointsRef.current = [];
     hoverPointRef.current = null;
     setSnapIndicator(null);
+    setDrawingCursor(null);
     primitiveRef.current?.setDraft(null);
-  }, [activeTool, symbol, setSnapIndicator]);
+    if (activeTool !== 'cursor') {
+      try {
+        chart?.clearCrosshairPosition();
+      } catch {
+        // chart may already be disposed
+      }
+    }
+  }, [activeTool, symbol, setSnapIndicator, setDrawingCursor, chart]);
 
   // Escape cancels draft or inline text editor
   useEffect(() => {
@@ -271,13 +305,14 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         draftPointsRef.current = [];
         hoverPointRef.current = null;
         setSnapIndicator(null);
+        setDrawingCursor(null);
         primitiveRef.current?.setDraft(null);
         setEditingTextId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setSnapIndicator]);
+  }, [setSnapIndicator, setDrawingCursor]);
 
   // Cleanup any active drag window listeners on unmount
   useEffect(() => {
@@ -563,14 +598,23 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       }
     };
 
+    const onContextMenuCapture = (e: MouseEvent) => {
+      if (latestRef.current.activeTool === 'cursor') return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelDrawingTool();
+    };
+
     container.addEventListener('mousedown', onMouseDownCapture, { capture: true });
     container.addEventListener('dblclick', onDblClickCapture, { capture: true });
+    container.addEventListener('contextmenu', onContextMenuCapture, { capture: true });
     container.addEventListener('mousemove', onMouseMove);
     container.addEventListener('mouseleave', onMouseLeave);
 
     return () => {
       container.removeEventListener('mousedown', onMouseDownCapture, { capture: true });
       container.removeEventListener('dblclick', onDblClickCapture, { capture: true });
+      container.removeEventListener('contextmenu', onContextMenuCapture, { capture: true });
       container.removeEventListener('mousemove', onMouseMove);
       container.removeEventListener('mouseleave', onMouseLeave);
       primitiveRef.current?.setHoveredDrawingId(null);
@@ -588,6 +632,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     updateDrawing,
     getSnapCandles,
     setSnapIndicator,
+    cancelDrawingTool,
   ]);
 
   const getDrawLayerXY = useCallback((e: React.MouseEvent) => {
@@ -597,6 +642,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   }, []);
 
   const handleDrawClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     if (!chart || !mainSeries || width <= 0 || height <= 0 || activeTool === 'cursor') return;
     const xy = getDrawLayerXY(e);
     if (!xy) return;
@@ -710,10 +756,6 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
   const handleDrawMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!chart || !mainSeries || activeTool === 'cursor') return;
-    if (draftPointsRef.current.length === 0 && !magnetMode) {
-      setSnapIndicator(null);
-      return;
-    }
     const xy = getDrawLayerXY(e);
     if (!xy) return;
     const res = xyToPointWithSnap(
@@ -726,7 +768,12 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       magnetMode,
       magnetStrength
     );
-    if (!res) return;
+    if (!res) {
+      setDrawingCursor(null);
+      setSnapIndicator(null);
+      return;
+    }
+    setDrawingCursor(res.point);
     setSnapIndicator(res.snapped ? res.point : null);
     if (draftPointsRef.current.length > 0) {
       hoverPointRef.current = res.point;
@@ -758,7 +805,15 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           style={{ width, height }}
           onClick={handleDrawClick}
           onMouseMove={handleDrawMouseMove}
-          onMouseLeave={() => setSnapIndicator(null)}
+          onMouseLeave={() => {
+            setSnapIndicator(null);
+            setDrawingCursor(null);
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            cancelDrawingTool();
+          }}
         />
       )}
 
