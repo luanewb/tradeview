@@ -1118,6 +1118,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const changeVal = shown ? shown.close - shown.open : 0;
     const changePct = shown && shown.open > 0 ? (changeVal / shown.open) * 100 : 0;
     const isUp = changeVal >= 0;
+    const changeText = `${isUp ? '+' : ''}${formatPrice(changeVal)} (${isUp ? '+' : ''}${changePct.toFixed(2)}%)`;
     const livePrice = lastCandle?.close ?? liveTickerPrice ?? 0;
 
     return (
@@ -1151,6 +1152,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           {/* Canvas2D Drawing Interaction Controller (rendering runs inside Lightweight Charts primitive) */}
           <DrawingOverlay
             chart={chartInstance}
+            chartRef={chartRef}
             mainSeries={seriesInstance}
             chartContainerRef={containerRef}
             candlesRef={candlesRef}
@@ -1225,9 +1227,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     </span>
                   </span>
                   <span ref={chgRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
-                    {isUp ? '+' : ''}
-                    {formatPrice(changeVal)} ({isUp ? '+' : ''}
-                    {changePct.toFixed(2)}%)
+                    {changeText}
                   </span>
                   {countdown && (
                     <span

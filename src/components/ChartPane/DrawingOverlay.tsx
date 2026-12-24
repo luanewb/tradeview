@@ -23,6 +23,7 @@ import { DrawingStyleToolbar } from './DrawingStyleToolbar';
 
 interface DrawingOverlayProps {
   chart: IChartApi | null;
+  chartRef: React.RefObject<IChartApi | null>;
   mainSeries: ISeriesApi<SeriesType> | null;
   chartContainerRef: React.RefObject<HTMLDivElement | null>;
   candlesRef: React.MutableRefObject<Candle[]>;
@@ -88,6 +89,7 @@ function buildDraftObject(
 
 export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   chart,
+  chartRef,
   mainSeries,
   chartContainerRef,
   candlesRef,
@@ -171,7 +173,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
   // Attach/detach native Canvas2D primitive when mainSeries changes
   useEffect(() => {
-    if (!mainSeries) return;
+    if (!chart || !mainSeries) return;
     const primitive = new DrawingsPrimitive();
     mainSeries.attachPrimitive(primitive);
     primitiveRef.current = primitive;
@@ -193,16 +195,20 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     });
 
     return () => {
-      try {
-        mainSeries.detachPrimitive(primitive);
-      } catch {
-        // series or chart may already be removed
+      if (chartRef.current === chart) {
+        try {
+          mainSeries.detachPrimitive(primitive);
+        } catch {
+          // series or chart may already be removed
+        }
+      } else {
+        primitive.detached();
       }
       if (primitiveRef.current === primitive) {
         primitiveRef.current = null;
       }
     };
-  }, [mainSeries, candlesRef]);
+  }, [chart, chartRef, mainSeries, candlesRef]);
 
   // Sync React state -> primitive when drawings, selection, visibility, tool, interval, or theme change
   useEffect(() => {
