@@ -26,10 +26,13 @@ const SPOT_REST_BASES = [
 const SPOT_WS_BASES = ['wss://stream.binance.com:9443/ws', 'wss://data-stream.binance.vision/ws'];
 
 const FAPI_REST_BASES = ['/api/binance-fapi', 'https://fapi.binance.com'];
-const FAPI_WS_BASE = 'wss://fstream.binance.com/ws';
+const FAPI_WS_BASES = ['wss://fstream.binance.com/market/ws'];
 
 const DAPI_REST_BASES = ['/api/binance-dapi', 'https://dapi.binance.com'];
-const DAPI_WS_BASE = 'wss://dstream.binance.com/ws';
+const DAPI_WS_BASES = [
+  'wss://dstream.binance.com/market/ws',
+  'wss://dstream.binance.com/ws',
+];
 
 const YAHOO_BASES = ['/api/yahoo', '/api/yahoo2'];
 const TWELVEDATA_BASE = '/api/twelvedata';
@@ -1631,6 +1634,8 @@ export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> 
 type KlineCallback = (candle: Candle, isClosed: boolean) => void;
 
 interface KlineSubEntry {
+  info: SymbolInfo;
+  interval: Interval;
   ws: WebSocket | null;
   callbacks: Set<KlineCallback>;
   retries: number;
@@ -1655,6 +1660,31 @@ function safeCloseWs(ws: WebSocket | null) {
 
 class KlineWebSocketManager {
   private subs = new Map<string, KlineSubEntry>();
+  private onlineListenerAttached = false;
+
+  private handleOnline = () => {
+    this.subs.forEach((entry) => {
+      if (entry.closedByUs) return;
+      const src = entry.info.source;
+      if (src !== 'binance_spot' && src !== 'binance_fapi' && src !== 'binance_dapi') return;
+      const notOpen = !entry.ws || entry.ws.readyState !== WebSocket.OPEN;
+      if (!notOpen && entry.reconnectTimer === null) return;
+      if (entry.reconnectTimer) {
+        window.clearTimeout(entry.reconnectTimer);
+        entry.reconnectTimer = null;
+      }
+      entry.retries = 0;
+      safeCloseWs(entry.ws);
+      entry.ws = null;
+      this.connectBinance(entry.info, entry.interval, entry);
+    });
+  };
+
+  private ensureOnlineListener() {
+    if (this.onlineListenerAttached || typeof window === 'undefined') return;
+    window.addEventListener('online', this.handleOnline);
+    this.onlineListenerAttached = true;
+  }
 
   subscribe(symbol: string, interval: Interval, cb: KlineCallback): () => void {
     const info = getSymbolInfo(symbol);
@@ -1662,6 +1692,8 @@ class KlineWebSocketManager {
     let entry = this.subs.get(key);
     if (!entry) {
       entry = {
+        info,
+        interval,
         ws: null,
         callbacks: new Set(),
         retries: 0,
@@ -1677,6 +1709,7 @@ class KlineWebSocketManager {
       } else if (info.source === 'yahoo') {
         this.startYahooPoll(info, interval, entry);
       } else {
+        this.ensureOnlineListener();
         this.connectBinance(info, interval, entry);
       }
     }
@@ -1789,9 +1822,9 @@ class KlineWebSocketManager {
     if (entry.closedByUs) return;
     const bases =
       info.source === 'binance_fapi'
-        ? [FAPI_WS_BASE]
+        ? FAPI_WS_BASES
         : info.source === 'binance_dapi'
-        ? [DAPI_WS_BASE]
+        ? DAPI_WS_BASES
         : SPOT_WS_BASES;
     const base = bases[entry.baseIdx % bases.length];
     const stream = `${info.providerSymbol.toLowerCase()}@kline_${interval}`;
@@ -1916,11 +1949,14 @@ interface WsStreamState {
   baseIdx: number;
   retries: number;
   reconnectTimer: number | null;
+  watchdogTimer: number | null;
+  lastMessageAt: number;
 }
 
 class TickerWebSocketManager {
   private cb: TickerCallback | null = null;
   private closed = true;
+  private listenersAttached = false;
 
   private spotSymbols = new Set<string>();
   private fapiProviderToCanonicals = new Map<string, string[]>();
@@ -1928,15 +1964,100 @@ class TickerWebSocketManager {
   private yahooInfos = new Map<string, SymbolInfo>();
   private fxcmInfos = new Map<string, SymbolInfo>();
 
-  private spotState: WsStreamState = { ws: null, baseIdx: 0, retries: 0, reconnectTimer: null };
-  private fapiState: WsStreamState = { ws: null, baseIdx: 0, retries: 0, reconnectTimer: null };
-  private dapiState: WsStreamState = { ws: null, baseIdx: 0, retries: 0, reconnectTimer: null };
+  private spotState: WsStreamState = {
+    ws: null,
+    baseIdx: 0,
+    retries: 0,
+    reconnectTimer: null,
+    watchdogTimer: null,
+    lastMessageAt: 0,
+  };
+  private fapiState: WsStreamState = {
+    ws: null,
+    baseIdx: 0,
+    retries: 0,
+    reconnectTimer: null,
+    watchdogTimer: null,
+    lastMessageAt: 0,
+  };
+  private dapiState: WsStreamState = {
+    ws: null,
+    baseIdx: 0,
+    retries: 0,
+    reconnectTimer: null,
+    watchdogTimer: null,
+    lastMessageAt: 0,
+  };
   private yahooPollTimer: number | null = null;
   private fxcmPollTimer: number | null = null;
+
+  private handleOnline = () => {
+    this.recoverStaleStreams(true);
+  };
+
+  private handleVisibilityChange = () => {
+    if (typeof document !== 'undefined' && !document.hidden) {
+      this.recoverStaleStreams(false);
+    }
+  };
+
+  private attachListeners() {
+    this.detachListeners();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', this.handleOnline);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    this.listenersAttached = true;
+  }
+
+  private detachListeners() {
+    if (!this.listenersAttached) return;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', this.handleOnline);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+    this.listenersAttached = false;
+  }
+
+  private isSpotNeeded(): boolean {
+    return (
+      this.spotSymbols.size > 0 ||
+      (this.fapiProviderToCanonicals.size === 0 &&
+        this.dapiSymbols.size === 0 &&
+        this.yahooInfos.size === 0 &&
+        this.fxcmInfos.size === 0)
+    );
+  }
+
+  private recoverStaleStreams(forceDisconnected: boolean) {
+    if (this.closed) return;
+    const now = Date.now();
+    const checks: { state: WsStreamState; needed: boolean }[] = [
+      { state: this.spotState, needed: this.isSpotNeeded() },
+      { state: this.fapiState, needed: this.fapiProviderToCanonicals.size > 0 },
+      { state: this.dapiState, needed: this.dapiSymbols.size > 0 },
+    ];
+    for (const { state, needed } of checks) {
+      if (!needed) continue;
+      const isStale =
+        state.ws !== null && state.lastMessageAt > 0 && now - state.lastMessageAt > 15_000;
+      const isDisconnected = !state.ws || state.ws.readyState !== WebSocket.OPEN;
+      if (state.reconnectTimer !== null || (forceDisconnected && isDisconnected) || isStale) {
+        state.retries = 0;
+        this.closeState(state);
+      }
+    }
+    this.syncStreams();
+  }
 
   start(cb: TickerCallback) {
     this.cb = cb;
     this.closed = false;
+    this.attachListeners();
     this.syncStreams();
   }
 
@@ -1979,6 +2100,7 @@ class TickerWebSocketManager {
 
   stop() {
     this.closed = true;
+    this.detachListeners();
     this.closeState(this.spotState);
     this.closeState(this.fapiState);
     this.closeState(this.dapiState);
@@ -1997,6 +2119,11 @@ class TickerWebSocketManager {
       window.clearTimeout(state.reconnectTimer);
       state.reconnectTimer = null;
     }
+    if (state.watchdogTimer) {
+      window.clearInterval(state.watchdogTimer);
+      state.watchdogTimer = null;
+    }
+    state.lastMessageAt = 0;
     safeCloseWs(state.ws);
     state.ws = null;
   }
@@ -2005,13 +2132,7 @@ class TickerWebSocketManager {
     if (this.closed) return;
 
     // Spot stream: keep open if subscribed or no symbols configured yet
-    if (
-      this.spotSymbols.size > 0 ||
-      (this.fapiProviderToCanonicals.size === 0 &&
-        this.dapiSymbols.size === 0 &&
-        this.yahooInfos.size === 0 &&
-        this.fxcmInfos.size === 0)
-    ) {
+    if (this.isSpotNeeded()) {
       if (!this.spotState.ws && !this.spotState.reconnectTimer) {
         this.connectMiniTicker('spot', SPOT_WS_BASES, this.spotState);
       }
@@ -2022,7 +2143,7 @@ class TickerWebSocketManager {
     // FAPI stream: lazy open only when Futures USD-M symbols are subscribed
     if (this.fapiProviderToCanonicals.size > 0) {
       if (!this.fapiState.ws && !this.fapiState.reconnectTimer) {
-        this.connectMiniTicker('fapi', [FAPI_WS_BASE], this.fapiState);
+        this.connectMiniTicker('fapi', FAPI_WS_BASES, this.fapiState);
       }
     } else {
       this.closeState(this.fapiState);
@@ -2031,7 +2152,7 @@ class TickerWebSocketManager {
     // DAPI stream: lazy open only when Futures COIN-M symbols are subscribed
     if (this.dapiSymbols.size > 0) {
       if (!this.dapiState.ws && !this.dapiState.reconnectTimer) {
-        this.connectMiniTicker('dapi', [DAPI_WS_BASE], this.dapiState);
+        this.connectMiniTicker('dapi', DAPI_WS_BASES, this.dapiState);
       }
     } else {
       this.closeState(this.dapiState);
@@ -2088,6 +2209,10 @@ class TickerWebSocketManager {
     state: WsStreamState
   ) {
     if (this.closed) return;
+    if (state.watchdogTimer) {
+      window.clearInterval(state.watchdogTimer);
+      state.watchdogTimer = null;
+    }
     const base = bases[state.baseIdx % bases.length];
     try {
       const ws = new WebSocket(`${base}/!miniTicker@arr`);
@@ -2095,9 +2220,27 @@ class TickerWebSocketManager {
 
       ws.onopen = () => {
         state.retries = 0;
+        state.lastMessageAt = Date.now();
+        if (state.watchdogTimer) {
+          window.clearInterval(state.watchdogTimer);
+        }
+        state.watchdogTimer = window.setInterval(() => {
+          if (this.closed || state.ws !== ws) {
+            if (state.watchdogTimer) {
+              window.clearInterval(state.watchdogTimer);
+              state.watchdogTimer = null;
+            }
+            return;
+          }
+          if (typeof document !== 'undefined' && document.hidden) return;
+          if (Date.now() - state.lastMessageAt > 15_000) {
+            ws.close();
+          }
+        }, 5000);
       };
 
       ws.onmessage = (event) => {
+        state.lastMessageAt = Date.now();
         if (!this.cb) return;
         try {
           const arr = JSON.parse(event.data as string) as {
@@ -2175,6 +2318,10 @@ class TickerWebSocketManager {
       ws.onerror = () => ws.close();
 
       ws.onclose = () => {
+        if (state.watchdogTimer) {
+          window.clearInterval(state.watchdogTimer);
+          state.watchdogTimer = null;
+        }
         state.ws = null;
         if (this.closed) return;
         const stillNeeded =
