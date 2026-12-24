@@ -115,14 +115,32 @@ export const App: React.FC = () => {
     syncLayoutIdInUrl(activeLayoutId);
   }, [activeLayoutId]);
 
-  // Sync savedLayouts across browser tabs without clobbering this tab's active layout
+  // Sync savedLayouts and drawingToolDefaults across browser tabs without clobbering this tab's active layout
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key !== 'tradeview-storage-v1' || !e.newValue) return;
       try {
-        const parsed = JSON.parse(e.newValue) as { state?: { savedLayouts?: unknown } };
+        const parsed = JSON.parse(e.newValue) as {
+          state?: {
+            savedLayouts?: unknown;
+            drawingToolDefaults?: unknown;
+          };
+        };
         if (Array.isArray(parsed?.state?.savedLayouts)) {
           useTradeStore.getState().syncSavedLayoutsFromStorage(parsed.state.savedLayouts);
+        }
+        if (
+          parsed?.state?.drawingToolDefaults &&
+          typeof parsed.state.drawingToolDefaults === 'object' &&
+          !Array.isArray(parsed.state.drawingToolDefaults)
+        ) {
+          useTradeStore
+            .getState()
+            .syncDrawingToolDefaultsFromStorage(
+              parsed.state.drawingToolDefaults as Parameters<
+                ReturnType<typeof useTradeStore.getState>['syncDrawingToolDefaultsFromStorage']
+              >[0]
+            );
         }
       } catch {
         // Ignore malformed storage payload

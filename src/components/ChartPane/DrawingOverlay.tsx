@@ -2,21 +2,30 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
 import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
-import { getRequiredPointCount, isFibGannTool, isPositionTool } from '../../constants/drawingTools';
+import {
+  getRequiredPointCount,
+  isPositionTool,
+  resolveDrawingStyle,
+} from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
   Candle,
+  ChartStyle,
   DrawingObject,
   DrawingPoint,
   DrawingTool,
+  DrawingToolStyleDefaults,
+  FavoriteDrawingTool,
   Interval,
   ThemeMode,
 } from '../../types/trading';
+import { calculateHeikinAshi } from '../../utils/indicators';
 import {
   hitTestDrawings,
   isVisibleOnInterval,
   pointToXY,
   xyToPoint,
+  xyToPointWithSnap,
 } from './drawingGeometry';
 import { DrawingsPrimitive } from './DrawingsPrimitive';
 import { DrawingStyleToolbar } from './DrawingStyleToolbar';
@@ -29,6 +38,7 @@ interface DrawingOverlayProps {
   candlesRef: React.MutableRefObject<Candle[]>;
   symbol: string;
   interval: Interval;
+  chartStyle: ChartStyle;
   theme: ThemeMode;
   width: number;
   height: number;
@@ -39,7 +49,8 @@ function buildDraftObject(
   activeTool: DrawingTool,
   symbol: string,
   draftPoints: DrawingPoint[],
-  hoverPoint: DrawingPoint | null
+  hoverPoint: DrawingPoint | null,
+  toolDefaults: Partial<Record<FavoriteDrawingTool, DrawingToolStyleDefaults>>
 ): DrawingObject | null {
   if (
     draftPoints.length === 0 ||
@@ -55,33 +66,13 @@ function buildDraftObject(
   ) {
     return null;
   }
-  const isRange = activeTool === 'price_range' || activeTool === 'date_range';
-  const isVp = activeTool === 'volume_profile';
+  const style = resolveDrawingStyle(activeTool, toolDefaults[activeTool]);
   return {
     id: 'draft',
     symbol,
     tool: activeTool,
     points: [...draftPoints, hoverPoint],
-    color: '#2962FF',
-    opacity: 100,
-    lineWidth: isFibGannTool(activeTool) ? 1 : 1.5,
-    lineStyle: 'solid',
-    showBackground: true,
-    bgOpacity: isRange ? 16 : 12,
-    showLabels: true,
-    ...(isVp
-      ? {
-          vpRows: 24,
-          vpValueAreaPct: 70,
-          vpWidthPct: 30,
-          vpPlacement: 'left' as const,
-          vpUpColor: '#2962FF',
-          vpDownColor: '#F2A900',
-          vpPocColor: '#F23645',
-          vpShowPoc: true,
-          vpShowVa: true,
-        }
-      : {}),
+    ...style,
     visible: true,
     locked: false,
   };
@@ -95,6 +86,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   candlesRef,
   symbol,
   interval,
+  chartStyle,
   theme,
   width,
   height,
@@ -103,8 +95,10 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   const {
     activeTool,
     magnetMode,
+    magnetStrength,
     lockDrawings,
     hideDrawings,
+    drawingToolDefaults,
     drawings,
     selectedDrawingId,
     setSelectedDrawingId,
@@ -115,8 +109,10 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     useShallow((s) => ({
       activeTool: s.activeTool,
       magnetMode: s.magnetMode,
+      magnetStrength: s.magnetStrength,
       lockDrawings: s.lockDrawings,
       hideDrawings: s.hideDrawings,
+      drawingToolDefaults: s.drawingToolDefaults,
       drawings: s.drawings,
       selectedDrawingId: s.selectedDrawingId,
       setSelectedDrawingId: s.setSelectedDrawingId,
@@ -130,9 +126,15 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   const drawLayerRef = useRef<HTMLDivElement>(null);
   const draftPointsRef = useRef<DrawingPoint[]>([]);
   const hoverPointRef = useRef<DrawingPoint | null>(null);
+  const magnetSnapPointRef = useRef<DrawingPoint | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+
+  const setSnapIndicator = useCallback((pt: DrawingPoint | null) => {
+    magnetSnapPointRef.current = pt;
+    primitiveRef.current?.setMagnetSnapPoint(pt);
+  }, []);
 
   const stepSec = INTERVAL_SECONDS[interval];
   const symbolDrawings = useMemo(
@@ -150,7 +152,10 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     hideDrawings,
     activeTool,
     magnetMode,
+    magnetStrength,
     lockDrawings,
+    drawingToolDefaults,
+    chartStyle,
     stepSec,
     symbol,
     interval,
@@ -163,13 +168,21 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     hideDrawings,
     activeTool,
     magnetMode,
+    magnetStrength,
     lockDrawings,
+    drawingToolDefaults,
+    chartStyle,
     stepSec,
     symbol,
     interval,
     theme,
     onActivatePane,
   };
+
+  const getSnapCandles = useCallback(() => {
+    const raw = candlesRef.current;
+    return latestRef.current.chartStyle === 'heikinAshi' ? calculateHeikinAshi(raw) : raw;
+  }, [candlesRef]);
 
   // Attach/detach native Canvas2D primitive when mainSeries changes
   useEffect(() => {
@@ -184,8 +197,10 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         cur.activeTool,
         cur.symbol,
         draftPointsRef.current,
-        hoverPointRef.current
+        hoverPointRef.current,
+        cur.drawingToolDefaults
       ),
+      magnetSnapPoint: magnetSnapPointRef.current,
       selectedDrawingId: cur.selectedDrawingId,
       hideDrawings: cur.hideDrawings,
       activeTool: cur.activeTool,
@@ -218,8 +233,10 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         activeTool,
         symbol,
         draftPointsRef.current,
-        hoverPointRef.current
+        hoverPointRef.current,
+        drawingToolDefaults
       ),
+      magnetSnapPoint: magnetSnapPointRef.current,
       selectedDrawingId,
       hideDrawings,
       activeTool,
@@ -227,14 +244,25 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       theme,
       getCandles: () => candlesRef.current,
     });
-  }, [symbolDrawings, selectedDrawingId, hideDrawings, activeTool, interval, theme, symbol, candlesRef]);
+  }, [
+    symbolDrawings,
+    selectedDrawingId,
+    hideDrawings,
+    activeTool,
+    interval,
+    theme,
+    symbol,
+    drawingToolDefaults,
+    candlesRef,
+  ]);
 
   // Reset in-progress draft when tool or symbol changes
   useEffect(() => {
     draftPointsRef.current = [];
     hoverPointRef.current = null;
+    setSnapIndicator(null);
     primitiveRef.current?.setDraft(null);
-  }, [activeTool, symbol]);
+  }, [activeTool, symbol, setSnapIndicator]);
 
   // Escape cancels draft or inline text editor
   useEffect(() => {
@@ -242,13 +270,14 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       if (e.key === 'Escape') {
         draftPointsRef.current = [];
         hoverPointRef.current = null;
+        setSnapIndicator(null);
         primitiveRef.current?.setDraft(null);
         setEditingTextId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [setSnapIndicator]);
 
   // Cleanup any active drag window listeners on unmount
   useEffect(() => {
@@ -320,17 +349,64 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       const onWindowMove = (ev: MouseEvent) => {
         const latest = latestRef.current;
         const mxy = getLocalXY(ev);
-        const pt = xyToPoint(
-          mxy.x,
-          mxy.y,
-          chart,
-          mainSeries,
-          candlesRef.current,
-          latest.stepSec,
-          latest.magnetMode && handleIdx !== 'body'
-        );
-        if (!pt) return;
+        const snapCandles = getSnapCandles();
+
         if (handleIdx === 'body') {
+          if (drawingTool === 'hline' || drawingTool === 'hray' || drawingTool === 'crossline') {
+            const res = xyToPointWithSnap(
+              mxy.x,
+              mxy.y,
+              chart,
+              mainSeries,
+              snapCandles,
+              latest.stepSec,
+              latest.magnetMode,
+              latest.magnetStrength,
+              { fallbackTime: drawingTool === 'hray' ? originalPoints[0].time : undefined }
+            );
+            if (!res) return;
+            setSnapIndicator(res.snapped ? res.point : null);
+            if (res.snapped) {
+              if (drawingTool === 'crossline') {
+                updateDrawing(drawingId, { points: [res.point] }, false);
+              } else {
+                const dt = res.point.time - startPoint.time;
+                updateDrawing(
+                  drawingId,
+                  {
+                    points: [{ time: originalPoints[0].time + dt, price: res.point.price }],
+                  },
+                  false
+                );
+              }
+            } else {
+              const dt = res.point.time - startPoint.time;
+              const dp = res.point.price - startPoint.price;
+              updateDrawing(
+                drawingId,
+                {
+                  points: originalPoints.map((p) => ({
+                    time: p.time + dt,
+                    price: p.price + dp,
+                  })),
+                },
+                false
+              );
+            }
+            return;
+          }
+
+          setSnapIndicator(null);
+          const pt = xyToPoint(
+            mxy.x,
+            mxy.y,
+            chart,
+            mainSeries,
+            candlesRef.current,
+            latest.stepSec,
+            false
+          );
+          if (!pt) return;
           const dt = pt.time - startPoint.time;
           const dp = pt.price - startPoint.price;
           updateDrawing(
@@ -343,7 +419,24 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             },
             false
           );
-        } else if (isPositionTool(drawingTool) && originalPoints.length >= 3) {
+          return;
+        }
+
+        const res = xyToPointWithSnap(
+          mxy.x,
+          mxy.y,
+          chart,
+          mainSeries,
+          snapCandles,
+          latest.stepSec,
+          latest.magnetMode,
+          latest.magnetStrength
+        );
+        if (!res) return;
+        const pt = res.point;
+        setSnapIndicator(res.snapped ? pt : null);
+
+        if (isPositionTool(drawingTool) && originalPoints.length >= 3) {
           const nextPts = originalPoints.map((p) => ({ ...p }));
           const isLong = drawingTool === 'long_position';
           const minGap = Math.max(Math.abs(originalPoints[0].price) * 1e-5, 1e-8);
@@ -386,6 +479,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       };
 
       const onWindowUp = () => {
+        setSnapIndicator(null);
         window.removeEventListener('mousemove', onWindowMove);
         window.removeEventListener('mouseup', onWindowUp);
         dragCleanupRef.current = null;
@@ -446,6 +540,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     setSelectedDrawingId,
     setEditingDrawingId,
     updateDrawing,
+    getSnapCandles,
+    setSnapIndicator,
   ]);
 
   const getDrawLayerXY = useCallback((e: React.MouseEvent) => {
@@ -459,10 +555,21 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     const xy = getDrawLayerXY(e);
     if (!xy) return;
 
-    const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, magnetMode);
-    if (!pt) return;
+    const snapRes = xyToPointWithSnap(
+      xy.x,
+      xy.y,
+      chart,
+      mainSeries,
+      getSnapCandles(),
+      stepSec,
+      magnetMode,
+      magnetStrength
+    );
+    if (!snapRes) return;
+    const pt = snapRes.point;
 
     const required = getRequiredPointCount(activeTool);
+    const resolvedStyle = resolveDrawingStyle(activeTool, drawingToolDefaults[activeTool]);
 
     if (
       activeTool === 'hline' ||
@@ -470,16 +577,13 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       activeTool === 'vline' ||
       activeTool === 'crossline'
     ) {
+      setSnapIndicator(null);
       addDrawing({
         id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         symbol,
         tool: activeTool,
         points: [pt],
-        color: '#2962FF',
-        opacity: 100,
-        lineWidth: 1.5,
-        lineStyle: 'solid',
-        showPriceLabel: true,
+        ...resolvedStyle,
         visible: true,
         locked: false,
       });
@@ -502,21 +606,13 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         activeTool === 'long_position' ? Math.max(1e-8, pt.price - risk) : pt.price + risk;
       const endTime = pt.time + 20 * stepSec;
 
+      setSnapIndicator(null);
       addDrawing({
         id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         symbol,
         tool: activeTool,
         points: [pt, { time: endTime, price: tpPrice }, { time: pt.time, price: slPrice }],
-        color: '#787B86',
-        opacity: 100,
-        lineWidth: 1,
-        lineStyle: 'solid',
-        profitColor: '#089981',
-        stopColor: '#F23645',
-        showBackground: true,
-        bgOpacity: 20,
-        showLabels: true,
-        showPriceLabel: true,
+        ...resolvedStyle,
         visible: true,
         locked: false,
       });
@@ -525,15 +621,13 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
     if (activeTool === 'text') {
       const id = `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setSnapIndicator(null);
       addDrawing({
         id,
         symbol,
         tool: 'text',
         points: [pt],
-        color: '#D1D4DC',
-        opacity: 100,
-        lineWidth: 1,
-        lineStyle: 'solid',
+        ...resolvedStyle,
         text: 'Note',
         showText: true,
         visible: true,
@@ -547,41 +641,21 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       const nextDraftPts = [...draftPointsRef.current, pt];
       draftPointsRef.current = nextDraftPts;
       hoverPointRef.current = pt;
-      primitiveRef.current?.setDraft(buildDraftObject(activeTool, symbol, nextDraftPts, pt));
+      primitiveRef.current?.setDraft(
+        buildDraftObject(activeTool, symbol, nextDraftPts, pt, drawingToolDefaults)
+      );
     } else {
       const finalPts = [...draftPointsRef.current, pt];
-      const fibGann = isFibGannTool(activeTool);
-      const isRange = activeTool === 'price_range' || activeTool === 'date_range';
-      const isVp = activeTool === 'volume_profile';
       draftPointsRef.current = [];
       hoverPointRef.current = null;
+      setSnapIndicator(null);
       primitiveRef.current?.setDraft(null);
       addDrawing({
         id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         symbol,
         tool: activeTool,
         points: finalPts,
-        color: '#2962FF',
-        opacity: 100,
-        lineWidth: fibGann ? 1 : isRange || isVp ? 1.5 : 2,
-        lineStyle: 'solid',
-        showPriceLabel: true,
-        ...(fibGann ? { showBackground: true, bgOpacity: 12, showLabels: true } : {}),
-        ...(isRange ? { showBackground: true, bgOpacity: 16, showLabels: true } : {}),
-        ...(isVp
-          ? {
-              showLabels: true,
-              vpRows: 24,
-              vpValueAreaPct: 70,
-              vpWidthPct: 30,
-              vpPlacement: 'left' as const,
-              vpUpColor: '#2962FF',
-              vpDownColor: '#F2A900',
-              vpPocColor: '#F23645',
-              vpShowPoc: true,
-              vpShowVa: true,
-            }
-          : {}),
+        ...resolvedStyle,
         visible: true,
         locked: false,
       });
@@ -589,16 +663,31 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   };
 
   const handleDrawMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!chart || !mainSeries || activeTool === 'cursor' || draftPointsRef.current.length === 0) {
+    if (!chart || !mainSeries || activeTool === 'cursor') return;
+    if (draftPointsRef.current.length === 0 && !magnetMode) {
+      setSnapIndicator(null);
       return;
     }
     const xy = getDrawLayerXY(e);
     if (!xy) return;
-    const pt = xyToPoint(xy.x, xy.y, chart, mainSeries, candlesRef.current, stepSec, magnetMode);
-    hoverPointRef.current = pt;
-    primitiveRef.current?.setDraft(
-      buildDraftObject(activeTool, symbol, draftPointsRef.current, pt)
+    const res = xyToPointWithSnap(
+      xy.x,
+      xy.y,
+      chart,
+      mainSeries,
+      getSnapCandles(),
+      stepSec,
+      magnetMode,
+      magnetStrength
     );
+    if (!res) return;
+    setSnapIndicator(res.snapped ? res.point : null);
+    if (draftPointsRef.current.length > 0) {
+      hoverPointRef.current = res.point;
+      primitiveRef.current?.setDraft(
+        buildDraftObject(activeTool, symbol, draftPointsRef.current, res.point, drawingToolDefaults)
+      );
+    }
   };
 
   if (!chart || !mainSeries || width <= 0 || height <= 0) return null;
@@ -623,6 +712,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           style={{ width, height }}
           onClick={handleDrawClick}
           onMouseMove={handleDrawMouseMove}
+          onMouseLeave={() => setSnapIndicator(null)}
         />
       )}
 

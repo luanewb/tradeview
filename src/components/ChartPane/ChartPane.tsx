@@ -1158,6 +1158,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             candlesRef={candlesRef}
             symbol={pane.symbol}
             interval={pane.interval}
+            chartStyle={pane.style}
             theme={theme}
             width={pane0Size.width}
             height={pane0Size.height}

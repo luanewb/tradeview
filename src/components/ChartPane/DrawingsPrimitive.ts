@@ -16,6 +16,7 @@ import { getPositionRR, isFibGannTool, isPositionTool } from '../../constants/dr
 import type {
   Candle,
   DrawingObject,
+  DrawingPoint,
   DrawingTool,
   Interval,
   ThemeMode,
@@ -43,6 +44,7 @@ type CanvasRenderTarget = Parameters<IPrimitivePaneRenderer['draw']>[0];
 export interface DrawingsPrimitiveState {
   drawings: DrawingObject[];
   draft: DrawingObject | null;
+  magnetSnapPoint: DrawingPoint | null;
   selectedDrawingId: string | null;
   hideDrawings: boolean;
   activeTool: DrawingTool;
@@ -240,6 +242,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   private _state: DrawingsPrimitiveState = {
     drawings: [],
     draft: null,
+    magnetSnapPoint: null,
     selectedDrawingId: null,
     hideDrawings: false,
     activeTool: 'cursor',
@@ -286,6 +289,14 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
   setDraft(draft: DrawingObject | null): void {
     this._state = { ...this._state, draft };
+    this._requestUpdate?.();
+  }
+
+  setMagnetSnapPoint(pt: DrawingPoint | null): void {
+    const prev = this._state.magnetSnapPoint;
+    if (prev === pt) return;
+    if (prev && pt && prev.time === pt.time && prev.price === pt.price) return;
+    this._state = { ...this._state, magnetSnapPoint: pt };
     this._requestUpdate?.();
   }
 
@@ -427,7 +438,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
     const candles = st.getCandles();
     if (candles.length === 0) return;
-    if (st.drawings.length === 0 && !st.draft) return;
+    if (st.drawings.length === 0 && !st.draft && !st.magnetSnapPoint) return;
 
     const stepSec = INTERVAL_SECONDS[st.interval];
     const palette = getThemeColors(st.theme);
@@ -457,6 +468,31 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
           height,
           palette
         );
+      }
+
+      if (st.magnetSnapPoint) {
+        const snapXY = pointToXY(st.magnetSnapPoint, chart, series, candles, stepSec);
+        if (snapXY) {
+          ctx.save();
+          ctx.globalAlpha = 1;
+          ctx.setLineDash([]);
+          // Soft outer halo
+          ctx.beginPath();
+          ctx.arc(snapXY.x, snapXY.y, 9, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(41, 98, 255, 0.22)';
+          ctx.fill();
+          // Crisp ring
+          ctx.beginPath();
+          ctx.arc(snapXY.x, snapXY.y, 5, 0, Math.PI * 2);
+          ctx.fillStyle = '#2962FF';
+          ctx.fill();
+          // Inner dot
+          ctx.beginPath();
+          ctx.arc(snapXY.x, snapXY.y, 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = palette.bgPanel;
+          ctx.fill();
+          ctx.restore();
+        }
       }
 
       ctx.restore();

@@ -16,6 +16,7 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   computePositionTargetForRR,
   getPositionRR,
+  getResetToDefaultPatch,
   isPositionTool,
 } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
@@ -45,6 +46,8 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
     saveDrawingTemplate,
     deleteDrawingTemplate,
     applyDrawingTemplate,
+    saveDrawingToolDefaults,
+    resetDrawingToolDefaults,
     updateDrawing,
     deleteDrawing,
     cloneDrawing,
@@ -58,6 +61,8 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
       saveDrawingTemplate: s.saveDrawingTemplate,
       deleteDrawingTemplate: s.deleteDrawingTemplate,
       applyDrawingTemplate: s.applyDrawingTemplate,
+      saveDrawingToolDefaults: s.saveDrawingToolDefaults,
+      resetDrawingToolDefaults: s.resetDrawingToolDefaults,
       updateDrawing: s.updateDrawing,
       deleteDrawing: s.deleteDrawing,
       cloneDrawing: s.cloneDrawing,
@@ -65,6 +70,11 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
       openAlertModal: s.openAlertModal,
     }))
   );
+
+  const updateDrawingStyle = (patch: Partial<DrawingObject>, recordUndo: boolean) => {
+    updateDrawing(drawing.id, patch, recordUndo);
+    saveDrawingToolDefaults(drawing.tool, patch);
+  };
 
   const [openPop, setOpenPop] = useState<PopoverType>(null);
   const [tplName, setTplName] = useState('');
@@ -230,11 +240,8 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
               type="button"
               className="flex w-full items-center rounded px-2 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
               onClick={() => {
-                updateDrawing(
-                  drawing.id,
-                  { color: '#2962FF', opacity: 100, lineWidth: 1.5, lineStyle: 'solid', showPriceLabel: true },
-                  true
-                );
+                updateDrawing(drawing.id, getResetToDefaultPatch(drawing.tool), true);
+                resetDrawingToolDefaults(drawing.tool);
                 setOpenPop(null);
               }}
             >
@@ -360,9 +367,9 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                 <TvColorPicker
                   color={drawing.profitColor ?? '#089981'}
                   opacity={drawing.bgOpacity ?? 20}
-                  onChangeColor={(hex) => updateDrawing(drawing.id, { profitColor: hex }, true)}
+                  onChangeColor={(hex) => updateDrawingStyle({ profitColor: hex }, true)}
                   onChangeOpacity={(op) =>
-                    updateDrawing(drawing.id, { bgOpacity: Math.min(60, op) }, false)
+                    updateDrawingStyle({ bgOpacity: Math.min(60, op) }, false)
                   }
                   testId="profit-color-picker"
                 />
@@ -391,9 +398,9 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                 <TvColorPicker
                   color={drawing.stopColor ?? '#F23645'}
                   opacity={drawing.bgOpacity ?? 20}
-                  onChangeColor={(hex) => updateDrawing(drawing.id, { stopColor: hex }, true)}
+                  onChangeColor={(hex) => updateDrawingStyle({ stopColor: hex }, true)}
                   onChangeOpacity={(op) =>
-                    updateDrawing(drawing.id, { bgOpacity: Math.min(60, op) }, false)
+                    updateDrawingStyle({ bgOpacity: Math.min(60, op) }, false)
                   }
                   testId="stop-color-picker"
                 />
@@ -425,8 +432,8 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
             <TvColorPicker
               color={drawing.color}
               opacity={lineOpacity}
-              onChangeColor={(hex) => updateDrawing(drawing.id, { color: hex }, true)}
-              onChangeOpacity={(op) => updateDrawing(drawing.id, { opacity: op }, false)}
+              onChangeColor={(hex) => updateDrawingStyle({ color: hex }, true)}
+              onChangeOpacity={(op) => updateDrawingStyle({ opacity: op }, false)}
               testId="line-color-picker"
             />
           </div>
@@ -456,10 +463,10 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
               color={textColor}
               opacity={textOpacity}
               onChangeColor={(hex) =>
-                updateDrawing(drawing.id, { textColor: hex, showText: true }, true)
+                updateDrawingStyle({ textColor: hex, showText: true }, true)
               }
               onChangeOpacity={(op) =>
-                updateDrawing(drawing.id, { textOpacity: op, showText: true }, false)
+                updateDrawingStyle({ textOpacity: op, showText: true }, false)
               }
               testId="text-color-picker"
             />
@@ -508,7 +515,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                       : 'var(--tv-text-primary)',
                 }}
                 onClick={() => {
-                  updateDrawing(drawing.id, { lineWidth: w }, true);
+                  updateDrawingStyle({ lineWidth: w }, true);
                   setOpenPop(null);
                 }}
               >
@@ -576,7 +583,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                       : 'var(--tv-text-primary)',
                 }}
                 onClick={() => {
-                  updateDrawing(drawing.id, { lineStyle: s.id }, true);
+                  updateDrawingStyle({ lineStyle: s.id }, true);
                   setOpenPop(null);
                 }}
               >

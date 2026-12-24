@@ -5,9 +5,11 @@ import { INTERVAL_SECONDS } from '../../constants/defaults';
 import {
   DRAWING_TOOL_NAMES,
   computePositionTargetForRR,
+  extractDrawingStyleDefaults,
   formatGannRatio,
   getDefaultLevelsForTool,
   getPositionRR,
+  getResetToDefaultPatch,
   isFibGannTool,
   isPositionTool,
   toolSupportsExtend,
@@ -75,6 +77,8 @@ export const DrawingSettingsModal: React.FC = () => {
     saveDrawingTemplate,
     deleteDrawingTemplate,
     applyDrawingTemplate,
+    saveDrawingToolDefaults,
+    resetDrawingToolDefaults,
     theme,
   } = useTradeStore(
     useShallow((s) => ({
@@ -86,6 +90,8 @@ export const DrawingSettingsModal: React.FC = () => {
       saveDrawingTemplate: s.saveDrawingTemplate,
       deleteDrawingTemplate: s.deleteDrawingTemplate,
       applyDrawingTemplate: s.applyDrawingTemplate,
+      saveDrawingToolDefaults: s.saveDrawingToolDefaults,
+      resetDrawingToolDefaults: s.resetDrawingToolDefaults,
       theme: s.theme,
     }))
   );
@@ -97,6 +103,8 @@ export const DrawingSettingsModal: React.FC = () => {
   const [showTextPicker, setShowTextPicker] = useState(false);
   const [showTplMenu, setShowTplMenu] = useState(false);
   const [tplName, setTplName] = useState('');
+  const [appliedFactoryDefault, setAppliedFactoryDefault] = useState(false);
+  const [defaultStyleSig, setDefaultStyleSig] = useState<string | null>(null);
 
   useEffect(() => {
     if (editingDrawingId && drawing) {
@@ -104,6 +112,8 @@ export const DrawingSettingsModal: React.FC = () => {
       setShowLinePicker(false);
       setShowTextPicker(false);
       setShowTplMenu(false);
+      setAppliedFactoryDefault(false);
+      setDefaultStyleSig(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingDrawingId]);
@@ -134,6 +144,12 @@ export const DrawingSettingsModal: React.FC = () => {
 
   const confirm = (e: React.FormEvent) => {
     e.preventDefault();
+    const curStyle = extractDrawingStyleDefaults(drawing);
+    if (appliedFactoryDefault && defaultStyleSig === JSON.stringify(curStyle)) {
+      resetDrawingToolDefaults(drawing.tool);
+    } else {
+      saveDrawingToolDefaults(drawing.tool, curStyle);
+    }
     setEditingDrawingId(null);
   };
 
@@ -1220,10 +1236,11 @@ export const DrawingSettingsModal: React.FC = () => {
                   type="button"
                   className="w-full rounded px-2 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
                   onClick={() => {
-                    updateDrawing(
-                      drawing.id,
-                      { color: '#2962FF', opacity: 100, lineWidth: 1.5, lineStyle: 'solid', showPriceLabel: true },
-                      false
+                    const resetPatch = getResetToDefaultPatch(drawing.tool);
+                    updateDrawing(drawing.id, resetPatch, false);
+                    setAppliedFactoryDefault(true);
+                    setDefaultStyleSig(
+                      JSON.stringify(extractDrawingStyleDefaults({ ...drawing, ...resetPatch }))
                     );
                     setShowTplMenu(false);
                   }}

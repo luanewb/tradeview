@@ -91,6 +91,42 @@ export type DrawingTool =
 
 export type FavoriteDrawingTool = Exclude<DrawingTool, 'cursor'>;
 
+export type MagnetStrength = 'weak' | 'strong';
+
+export interface DrawingToolStyleDefaults {
+  color?: string;
+  opacity?: number;
+  lineWidth?: number;
+  lineStyle?: 'solid' | 'dashed' | 'dotted';
+  textColor?: string;
+  textOpacity?: number;
+  fontSize?: number;
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  textVAlign?: 'top' | 'middle' | 'bottom';
+  textHAlign?: 'left' | 'center' | 'right';
+  showPriceLabel?: boolean;
+  extendLeft?: boolean;
+  extendRight?: boolean;
+  showBackground?: boolean;
+  bgOpacity?: number;
+  showLabels?: boolean;
+  reverse?: boolean;
+  customLevels?: FibLevelConfig[];
+  profitColor?: string;
+  stopColor?: string;
+  vpRows?: number;
+  vpValueAreaPct?: number;
+  vpWidthPct?: number;
+  vpPlacement?: 'left' | 'right';
+  vpUpColor?: string;
+  vpDownColor?: string;
+  vpPocColor?: string;
+  vpShowPoc?: boolean;
+  vpShowVa?: boolean;
+  visibility?: DrawingVisibility;
+}
+
 export interface FibLevelConfig {
   level: number;
   enabled: boolean;

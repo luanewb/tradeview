@@ -6,6 +6,7 @@ import {
   createFreshPanes,
   createIndicatorConfig,
 } from '../constants/defaults';
+import { extractDrawingStyleDefaults } from '../constants/drawingTools';
 import { getLayoutIdFromUrl } from '../utils/layoutShare';
 import type {
   AlertNotification,
@@ -15,11 +16,13 @@ import type {
   DrawingObject,
   DrawingTemplate,
   DrawingTool,
+  DrawingToolStyleDefaults,
   FavoriteDrawingTool,
   IndicatorConfig,
   IndicatorType,
   Interval,
   LayoutMode,
+  MagnetStrength,
   OrderSide,
   OrderType,
   PaperOrder,
@@ -239,6 +242,7 @@ interface TradeStore {
   // Drawing tools
   activeTool: DrawingTool;
   magnetMode: boolean;
+  magnetStrength: MagnetStrength;
   stayInDrawingMode: boolean;
   lockDrawings: boolean;
   hideDrawings: boolean;
@@ -247,6 +251,7 @@ interface TradeStore {
   favoritesToolbarPos: { x: number; y: number };
   customColors: string[];
   drawingTemplates: DrawingTemplate[];
+  drawingToolDefaults: Partial<Record<FavoriteDrawingTool, DrawingToolStyleDefaults>>;
   drawingToolbarPos: { x: number; y: number } | null;
   drawings: DrawingObject[];
   selectedDrawingId: string | null;
@@ -321,6 +326,7 @@ interface TradeStore {
 
   setActiveTool: (tool: DrawingTool) => void;
   toggleMagnetMode: () => void;
+  setMagnetStrength: (strength: MagnetStrength) => void;
   toggleStayInDrawingMode: () => void;
   toggleLockDrawings: () => void;
   toggleHideDrawings: () => void;
@@ -331,6 +337,11 @@ interface TradeStore {
   saveDrawingTemplate: (name: string, drawing: DrawingObject) => void;
   deleteDrawingTemplate: (id: string) => void;
   applyDrawingTemplate: (drawingId: string, template: DrawingTemplate) => void;
+  saveDrawingToolDefaults: (tool: FavoriteDrawingTool, style: DrawingToolStyleDefaults) => void;
+  resetDrawingToolDefaults: (tool: FavoriteDrawingTool) => void;
+  syncDrawingToolDefaultsFromStorage: (
+    incoming: Partial<Record<FavoriteDrawingTool, DrawingToolStyleDefaults>>
+  ) => void;
   cloneDrawing: (id: string) => void;
   setDrawingToolbarPos: (pos: { x: number; y: number } | null) => void;
   addDrawing: (drawing: DrawingObject) => void;
@@ -417,6 +428,7 @@ export const useTradeStore = create<TradeStore>()(
 
       activeTool: 'cursor',
       magnetMode: false,
+      magnetStrength: 'weak',
       stayInDrawingMode: false,
       lockDrawings: false,
       hideDrawings: false,
@@ -425,6 +437,7 @@ export const useTradeStore = create<TradeStore>()(
       favoritesToolbarPos: { x: 268, y: 74 },
       customColors: ['#FF00FF', '#206B50', '#6E2634'],
       drawingTemplates: [],
+      drawingToolDefaults: {},
       drawingToolbarPos: null,
       drawings: [],
       selectedDrawingId: null,
@@ -959,6 +972,7 @@ export const useTradeStore = create<TradeStore>()(
 
       setActiveTool: (activeTool) => set({ activeTool }),
       toggleMagnetMode: () => set((s) => ({ magnetMode: !s.magnetMode })),
+      setMagnetStrength: (magnetStrength) => set({ magnetStrength, magnetMode: true }),
       toggleStayInDrawingMode: () => set((s) => ({ stayInDrawingMode: !s.stayInDrawingMode })),
       toggleLockDrawings: () => set((s) => ({ lockDrawings: !s.lockDrawings })),
       toggleHideDrawings: () => set((s) => ({ hideDrawings: !s.hideDrawings })),
@@ -1010,8 +1024,29 @@ export const useTradeStore = create<TradeStore>()(
       deleteDrawingTemplate: (id) =>
         set((s) => ({ drawingTemplates: s.drawingTemplates.filter((t) => t.id !== id) })),
       applyDrawingTemplate: (drawingId, tpl) =>
-        set((s) =>
-          withLayoutSync(s, {
+        set((s) => {
+          const target = s.drawings.find((d) => d.id === drawingId);
+          const tplDefaults: DrawingToolStyleDefaults = extractDrawingStyleDefaults({
+            color: tpl.color,
+            opacity: tpl.opacity,
+            lineWidth: tpl.lineWidth,
+            lineStyle: tpl.lineStyle,
+            textColor: tpl.textColor,
+            textOpacity: tpl.textOpacity,
+            fontSize: tpl.fontSize,
+            showPriceLabel: tpl.showPriceLabel,
+          });
+          const nextDrawingToolDefaults = target
+            ? {
+                ...s.drawingToolDefaults,
+                [target.tool]: {
+                  ...(s.drawingToolDefaults[target.tool] ?? {}),
+                  ...tplDefaults,
+                },
+              }
+            : s.drawingToolDefaults;
+          return withLayoutSync(s, {
+            drawingToolDefaults: nextDrawingToolDefaults,
             undoStack: [...s.undoStack.slice(-30), s.drawings],
             redoStack: [],
             drawings: s.drawings.map((d) =>
@@ -1029,8 +1064,40 @@ export const useTradeStore = create<TradeStore>()(
                   }
                 : d
             ),
-          })
-        ),
+          });
+        }),
+      saveDrawingToolDefaults: (tool, style) =>
+        set((s) => {
+          const extracted = extractDrawingStyleDefaults(style);
+          if (Object.keys(extracted).length === 0) return s;
+          return {
+            drawingToolDefaults: {
+              ...s.drawingToolDefaults,
+              [tool]: {
+                ...(s.drawingToolDefaults[tool] ?? {}),
+                ...extracted,
+              },
+            },
+          };
+        }),
+      resetDrawingToolDefaults: (tool) =>
+        set((s) => {
+          if (!(tool in s.drawingToolDefaults)) return s;
+          const next = { ...s.drawingToolDefaults };
+          delete next[tool];
+          return { drawingToolDefaults: next };
+        }),
+      syncDrawingToolDefaultsFromStorage: (incoming) => {
+        if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) return;
+        const state = get();
+        if (JSON.stringify(incoming) === JSON.stringify(state.drawingToolDefaults)) return;
+        suppressPersistWrite = true;
+        try {
+          set({ drawingToolDefaults: incoming });
+        } finally {
+          suppressPersistWrite = false;
+        }
+      },
       cloneDrawing: (id) =>
         set((s) => {
           const src = s.drawings.find((d) => d.id === id);
@@ -1601,6 +1668,13 @@ export const useTradeStore = create<TradeStore>()(
         }
         merged.layoutHasUnsavedChanges = false;
         merged.layoutManagerOpen = false;
+        merged.drawingToolDefaults =
+          persisted.drawingToolDefaults &&
+          typeof persisted.drawingToolDefaults === 'object' &&
+          !Array.isArray(persisted.drawingToolDefaults)
+            ? (persisted.drawingToolDefaults as TradeStore['drawingToolDefaults'])
+            : {};
+        merged.magnetStrength = persisted.magnetStrength === 'strong' ? 'strong' : 'weak';
         return merged;
       },
       partialize: (state) => ({
@@ -1619,6 +1693,7 @@ export const useTradeStore = create<TradeStore>()(
         activePaneId: state.activePaneId,
         panes: state.panes,
         magnetMode: state.magnetMode,
+        magnetStrength: state.magnetStrength,
         stayInDrawingMode: state.stayInDrawingMode,
         lockDrawings: state.lockDrawings,
         hideDrawings: state.hideDrawings,
@@ -1627,6 +1702,7 @@ export const useTradeStore = create<TradeStore>()(
         favoritesToolbarPos: state.favoritesToolbarPos,
         customColors: state.customColors,
         drawingTemplates: state.drawingTemplates,
+        drawingToolDefaults: state.drawingToolDefaults,
         drawingToolbarPos: state.drawingToolbarPos,
         drawings: state.drawings,
         watchlists: state.watchlists,

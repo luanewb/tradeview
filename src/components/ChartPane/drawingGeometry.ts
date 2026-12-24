@@ -6,6 +6,7 @@ import type {
   DrawingPoint,
   FibLevelConfig,
   Interval,
+  MagnetStrength,
 } from '../../types/trading';
 
 export interface XY {
@@ -277,15 +278,35 @@ export function pointToXY(
   return { x, y };
 }
 
-export function xyToPoint(
+export interface XYToPointResult {
+  point: DrawingPoint;
+  snapped: boolean;
+}
+
+function findNearestCandleIndex(candles: Candle[], targetTime: number): number {
+  let bestIdx = 0;
+  let bestDiff = Infinity;
+  for (let i = 0; i < candles.length; i++) {
+    const diff = Math.abs(candles[i].time - targetTime);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+export function xyToPointWithSnap(
   x: number,
   y: number,
   chart: IChartApi,
   series: ISeriesApi<SeriesType>,
   candles: Candle[],
   stepSec: number,
-  magnet: boolean
-): DrawingPoint | null {
+  magnet: boolean,
+  magnetStrength: MagnetStrength = 'weak',
+  options?: { fallbackTime?: number }
+): XYToPointResult | null {
   const priceRaw = series.coordinateToPrice(y);
   const logicalRaw = chart.timeScale().coordinateToLogical(x);
   if (priceRaw === null || logicalRaw === null || candles.length === 0) return null;
@@ -306,23 +327,127 @@ export function xyToPoint(
   }
 
   let price = Number(priceRaw);
-  if (magnet) {
-    const snapIdx = Math.max(0, Math.min(lastIdx, Math.round(logical)));
-    const c = candles[snapIdx];
-    const candidates = [c.open, c.high, c.low, c.close];
-    let best = price;
-    let minDiff = Infinity;
-    for (const v of candidates) {
-      const cy = series.priceToCoordinate(v);
-      if (cy !== null && Math.abs(cy - y) < 28 && Math.abs(v - price) < minDiff) {
-        minDiff = Math.abs(v - price);
-        best = v;
-      }
-    }
-    price = best;
+  if (!magnet) {
+    return { point: { time, price }, snapped: false };
   }
 
-  return { time, price };
+  const centerIdx = Math.round(logical);
+  const clampedCenter = Math.max(0, Math.min(lastIdx, centerIdx));
+
+  if (magnetStrength === 'strong') {
+    const useFallback =
+      options?.fallbackTime !== undefined && (centerIdx < 0 || centerIdx > lastIdx);
+    const idx = useFallback ? findNearestCandleIndex(candles, options.fallbackTime!) : clampedCenter;
+    const c = candles[idx];
+    const candidates = [c.open, c.high, c.low, c.close];
+    let bestPrice = price;
+    let bestDy = Infinity;
+    for (const v of candidates) {
+      const cy = series.priceToCoordinate(v);
+      if (cy === null) continue;
+      const dy = Math.abs(cy - y);
+      if (dy < bestDy) {
+        bestDy = dy;
+        bestPrice = v;
+      }
+    }
+    if (bestDy < Infinity) {
+      return {
+        point: { time: useFallback ? time : c.time, price: bestPrice },
+        snapped: true,
+      };
+    }
+    return { point: { time, price }, snapped: false };
+  }
+
+  // Weak Magnet: generous pixel-space vertical snap + neighboring bars + optional fallback bar
+  const WEAK_Y_RADIUS = 50;
+  let barSpacingPx = 12;
+  const ts = chart.timeScale();
+  const xCenter = ts.logicalToCoordinate(
+    clampedCenter as unknown as Parameters<typeof ts.logicalToCoordinate>[0]
+  );
+  const neighbor = clampedCenter < lastIdx ? clampedCenter + 1 : clampedCenter - 1;
+  if (xCenter !== null && neighbor >= 0 && neighbor <= lastIdx) {
+    const xNeighbor = ts.logicalToCoordinate(
+      neighbor as unknown as Parameters<typeof ts.logicalToCoordinate>[0]
+    );
+    if (xNeighbor !== null && Math.abs(xNeighbor - xCenter) > 0) {
+      barSpacingPx = Math.abs(xNeighbor - xCenter);
+    }
+  }
+  const WEAK_X_RADIUS = Math.max(24, barSpacingPx * 0.9);
+
+  const candidateIndices = new Set<number>();
+  for (let delta = -1; delta <= 1; delta++) {
+    const idx = centerIdx + delta;
+    if (idx >= 0 && idx <= lastIdx) {
+      candidateIndices.add(idx);
+    }
+  }
+
+  let bestScore = Infinity;
+  let bestPrice = price;
+  let bestTime = time;
+  let snapped = false;
+  let matchedX = false;
+
+  for (const idx of candidateIndices) {
+    const c = candles[idx];
+    const cx = timeToXCoord(c.time, chart, candles, stepSec);
+    if (cx === null || Math.abs(cx - x) > WEAK_X_RADIUS) continue;
+    matchedX = true;
+    const dx = Math.abs(cx - x);
+    for (const v of [c.open, c.high, c.low, c.close]) {
+      const cy = series.priceToCoordinate(v);
+      if (cy === null) continue;
+      const dy = Math.abs(cy - y);
+      if (dy <= WEAK_Y_RADIUS) {
+        const score = dy + dx * 0.35;
+        if (score < bestScore) {
+          bestScore = score;
+          bestPrice = v;
+          bestTime = c.time;
+          snapped = true;
+        }
+      }
+    }
+  }
+
+  // Fallback for dragging an hray body in empty space right of the last bar
+  if (!matchedX && options?.fallbackTime !== undefined) {
+    const fbIdx = findNearestCandleIndex(candles, options.fallbackTime);
+    const c = candles[fbIdx];
+    let bestDy = Infinity;
+    for (const v of [c.open, c.high, c.low, c.close]) {
+      const cy = series.priceToCoordinate(v);
+      if (cy === null) continue;
+      const dy = Math.abs(cy - y);
+      if (dy <= WEAK_Y_RADIUS && dy < bestDy) {
+        bestDy = dy;
+        bestPrice = v;
+        bestTime = time;
+        snapped = true;
+      }
+    }
+  }
+
+  return { point: { time: bestTime, price: bestPrice }, snapped };
+}
+
+export function xyToPoint(
+  x: number,
+  y: number,
+  chart: IChartApi,
+  series: ISeriesApi<SeriesType>,
+  candles: Candle[],
+  stepSec: number,
+  magnet: boolean,
+  magnetStrength: MagnetStrength = 'weak'
+): DrawingPoint | null {
+  return (
+    xyToPointWithSnap(x, y, chart, series, candles, stepSec, magnet, magnetStrength)?.point ?? null
+  );
 }
 
 export function extendLine(

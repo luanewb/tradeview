@@ -114,6 +114,8 @@ export const DrawingToolbar: React.FC = () => {
     setActiveTool,
     magnetMode,
     toggleMagnetMode,
+    magnetStrength,
+    setMagnetStrength,
     stayInDrawingMode,
     toggleStayInDrawingMode,
     lockDrawings,
@@ -136,6 +138,8 @@ export const DrawingToolbar: React.FC = () => {
         setActiveTool: s.setActiveTool,
         magnetMode: s.magnetMode,
         toggleMagnetMode: s.toggleMagnetMode,
+        magnetStrength: s.magnetStrength,
+        setMagnetStrength: s.setMagnetStrength,
         stayInDrawingMode: s.stayInDrawingMode,
         toggleStayInDrawingMode: s.toggleStayInDrawingMode,
         lockDrawings: s.lockDrawings,
@@ -157,7 +161,7 @@ export const DrawingToolbar: React.FC = () => {
   const [lastLineTool, setLastLineTool] = useState<DrawingTool>('trendline');
   const [lastFibGannTool, setLastFibGannTool] = useState<DrawingTool>('fibonacci');
   const [lastProjectionTool, setLastProjectionTool] = useState<DrawingTool>('long_position');
-  const [openFlyout, setOpenFlyout] = useState<'lines' | 'fibgann' | 'projection' | 'trash' | null>(null);
+  const [openFlyout, setOpenFlyout] = useState<'lines' | 'fibgann' | 'projection' | 'magnet' | 'trash' | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -562,15 +566,107 @@ export const DrawingToolbar: React.FC = () => {
       <div className="my-1.5 h-px w-[28px]" style={{ backgroundColor: 'var(--tv-border)' }} />
 
       {/* Magnet */}
-      <button
-        className={`tv-btn tv-tool-btn relative h-[38px] w-[40px] rounded-[6px] ${
-          magnetMode ? 'tv-tool-magnet-active' : ''
-        }`}
-        onClick={toggleMagnetMode}
-        title="Weak Magnet Mode"
-      >
-        <MagnetIcon size={28} />
-      </button>
+      <div className="group relative flex items-center">
+        <button
+          className={`tv-btn tv-tool-btn relative h-[38px] w-[40px] rounded-[6px] ${
+            magnetMode ? 'tv-tool-magnet-active' : ''
+          }`}
+          onClick={toggleMagnetMode}
+          title={magnetStrength === 'strong' ? 'Strong Magnet Mode' : 'Weak Magnet Mode'}
+          data-testid="tool-magnet"
+        >
+          <MagnetIcon size={28} />
+          {magnetStrength === 'strong' && (
+            <span
+              className="pointer-events-none absolute bottom-[3px] right-[4px] flex h-[11px] min-w-[11px] items-center justify-center rounded-sm px-[2px] text-[8px] font-bold leading-none"
+              style={{
+                backgroundColor: magnetMode ? 'var(--tv-accent)' : 'var(--tv-text-muted)',
+                color: '#FFFFFF',
+              }}
+            >
+              S
+            </span>
+          )}
+        </button>
+        <button
+          className="absolute -right-[7px] flex h-[30px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100"
+          style={{
+            color: 'var(--tv-text-secondary)',
+            opacity: openFlyout === 'magnet' ? 1 : undefined,
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpenFlyout(openFlyout === 'magnet' ? null : 'magnet');
+          }}
+          title="Magnet mode options"
+          data-testid="tool-magnet-flyout-btn"
+        >
+          <ChevronRight size={11} />
+        </button>
+
+        {openFlyout === 'magnet' && (
+          <div
+            className="tv-modal-enter absolute bottom-0 left-[52px] z-50 w-[220px] rounded-md py-1.5"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border-strong)',
+              boxShadow: 'var(--tv-shadow)',
+            }}
+            data-testid="magnet-flyout-menu"
+          >
+            <div
+              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
+              style={{ color: 'var(--tv-text-muted)' }}
+            >
+              MAGNET MODE
+            </div>
+            {(
+              [
+                {
+                  id: 'weak' as const,
+                  label: 'Weak Magnet',
+                  desc: 'Snaps to candle OHLC when near',
+                },
+                {
+                  id: 'strong' as const,
+                  label: 'Strong Magnet',
+                  desc: 'Always snaps to nearest OHLC',
+                },
+              ] as const
+            ).map((opt) => {
+              const active = magnetMode && magnetStrength === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className="flex w-full items-start gap-2.5 px-3 py-1.5 text-left transition-colors hover:bg-[var(--tv-bg-hover)]"
+                  style={{
+                    color: active ? 'var(--tv-accent)' : 'var(--tv-text-primary)',
+                  }}
+                  onClick={() => {
+                    setMagnetStrength(opt.id);
+                    setOpenFlyout(null);
+                  }}
+                  data-testid={`magnet-strength-${opt.id}`}
+                >
+                  <span className="mt-0.5 shrink-0">
+                    <MagnetIcon size={18} />
+                  </span>
+                  <span className="flex flex-col leading-tight">
+                    <span className="text-[12.5px] font-medium">{opt.label}</span>
+                    <span
+                      className="mt-0.5 text-[10.5px]"
+                      style={{ color: 'var(--tv-text-muted)' }}
+                    >
+                      {opt.desc}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Stay in Drawing Mode */}
       <button

@@ -1,4 +1,10 @@
-import type { DrawingObject, DrawingTool, FavoriteDrawingTool, FibLevelConfig } from '../types/trading';
+import type {
+  DrawingObject,
+  DrawingTool,
+  DrawingToolStyleDefaults,
+  FavoriteDrawingTool,
+  FibLevelConfig,
+} from '../types/trading';
 
 export const FIB_TOOL_IDS: FavoriteDrawingTool[] = [
   'fibonacci',
@@ -323,4 +329,177 @@ export function toolSupportsExtend(tool: DrawingTool): boolean {
 export function toolSupportsLevels(tool: DrawingTool): boolean {
   if (tool === 'cursor') return false;
   return getDefaultLevelsForTool(tool).length > 0;
+}
+
+const DRAWING_STYLE_KEYS: ReadonlyArray<keyof DrawingToolStyleDefaults> = [
+  'color',
+  'opacity',
+  'lineWidth',
+  'lineStyle',
+  'textColor',
+  'textOpacity',
+  'fontSize',
+  'fontBold',
+  'fontItalic',
+  'textVAlign',
+  'textHAlign',
+  'showPriceLabel',
+  'extendLeft',
+  'extendRight',
+  'showBackground',
+  'bgOpacity',
+  'showLabels',
+  'reverse',
+  'customLevels',
+  'profitColor',
+  'stopColor',
+  'vpRows',
+  'vpValueAreaPct',
+  'vpWidthPct',
+  'vpPlacement',
+  'vpUpColor',
+  'vpDownColor',
+  'vpPocColor',
+  'vpShowPoc',
+  'vpShowVa',
+  'visibility',
+];
+
+export type ResolvedDrawingStyle = DrawingToolStyleDefaults & {
+  color: string;
+  opacity: number;
+  lineWidth: number;
+  lineStyle: 'solid' | 'dashed' | 'dotted';
+};
+
+export function getFactoryDrawingDefaults(tool: FavoriteDrawingTool): ResolvedDrawingStyle {
+  if (tool === 'hline' || tool === 'hray' || tool === 'vline' || tool === 'crossline') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 1.5,
+      lineStyle: 'solid',
+      showPriceLabel: true,
+    };
+  }
+  if (tool === 'long_position' || tool === 'short_position') {
+    return {
+      color: '#787B86',
+      opacity: 100,
+      lineWidth: 1,
+      lineStyle: 'solid',
+      profitColor: '#089981',
+      stopColor: '#F23645',
+      showBackground: true,
+      bgOpacity: 20,
+      showLabels: true,
+      showPriceLabel: true,
+    };
+  }
+  if (tool === 'text') {
+    return {
+      color: '#D1D4DC',
+      opacity: 100,
+      lineWidth: 1,
+      lineStyle: 'solid',
+    };
+  }
+  if (tool === 'volume_profile') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 1.5,
+      lineStyle: 'solid',
+      showPriceLabel: true,
+      showLabels: true,
+      vpRows: 24,
+      vpValueAreaPct: 70,
+      vpWidthPct: 30,
+      vpPlacement: 'left',
+      vpUpColor: '#2962FF',
+      vpDownColor: '#F2A900',
+      vpPocColor: '#F23645',
+      vpShowPoc: true,
+      vpShowVa: true,
+    };
+  }
+  if (tool === 'price_range' || tool === 'date_range') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 1.5,
+      lineStyle: 'solid',
+      showPriceLabel: true,
+      showBackground: true,
+      bgOpacity: 16,
+      showLabels: true,
+    };
+  }
+  if (isFibGannTool(tool)) {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 1,
+      lineStyle: 'solid',
+      showPriceLabel: true,
+      showBackground: true,
+      bgOpacity: 12,
+      showLabels: true,
+    };
+  }
+  return {
+    color: '#2962FF',
+    opacity: 100,
+    lineWidth: 2,
+    lineStyle: 'solid',
+    showPriceLabel: true,
+  };
+}
+
+export function extractDrawingStyleDefaults(
+  source: Partial<DrawingObject>
+): DrawingToolStyleDefaults {
+  const out: DrawingToolStyleDefaults = {};
+  for (const key of DRAWING_STYLE_KEYS) {
+    const val = source[key];
+    if (val === undefined) continue;
+    if (key === 'customLevels' && Array.isArray(val)) {
+      out.customLevels = val.map((lvl) => ({ ...lvl }));
+    } else if (key === 'visibility' && val && typeof val === 'object') {
+      out.visibility = { ...(val as NonNullable<DrawingObject['visibility']>) };
+    } else {
+      (out as Record<string, unknown>)[key] = val;
+    }
+  }
+  return out;
+}
+
+export function resolveDrawingStyle(
+  tool: FavoriteDrawingTool,
+  saved?: DrawingToolStyleDefaults
+): ResolvedDrawingStyle {
+  const factory = getFactoryDrawingDefaults(tool);
+  if (!saved) return factory;
+  return {
+    ...factory,
+    ...extractDrawingStyleDefaults(saved),
+  };
+}
+
+export function getResetToDefaultPatch(tool: FavoriteDrawingTool): Partial<DrawingObject> {
+  return {
+    textColor: undefined,
+    textOpacity: 100,
+    fontSize: 12,
+    fontBold: false,
+    fontItalic: false,
+    textVAlign: 'top',
+    textHAlign: 'center',
+    extendLeft: false,
+    extendRight: false,
+    reverse: false,
+    customLevels: undefined,
+    visibility: undefined,
+    ...getFactoryDrawingDefaults(tool),
+  };
 }
