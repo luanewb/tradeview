@@ -200,6 +200,51 @@ textarea {
   background-color: var(--tv-bg-active);
 }
 
+/* TradingView-style left drawing toolbar buttons */
+.tv-tool-btn {
+  border-radius: 6px;
+}
+
+.tv-tool-active {
+  background-color: #2a2e39;
+  color: #f0f3fa;
+}
+
+.tv-tool-active:hover {
+  background-color: #363a45;
+  color: #ffffff;
+}
+
+[data-theme="light"] .tv-tool-active {
+  background-color: #e0e3eb;
+  color: #131722;
+}
+
+[data-theme="light"] .tv-tool-active:hover {
+  background-color: #d1d4dc;
+  color: #000000;
+}
+
+.tv-tool-magnet-active {
+  background-color: #f0f3fa;
+  color: #131722;
+}
+
+.tv-tool-magnet-active:hover {
+  background-color: #e0e3eb;
+  color: #000000;
+}
+
+[data-theme="light"] .tv-tool-magnet-active {
+  background-color: #131722;
+  color: #ffffff;
+}
+
+[data-theme="light"] .tv-tool-magnet-active:hover {
+  background-color: #2a2e39;
+  color: #ffffff;
+}
+
 /* Hide TradingView attribution watermark cleanly if compact, keep layout crisp */
 .tv-lightweight-charts-wrapper a[href*="tradingview.com"] {
   opacity: 0.45;

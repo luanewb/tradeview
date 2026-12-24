@@ -30,17 +30,17 @@ const LINE_TOOLS: {
   tool: FavoriteDrawingTool;
   label: string;
   shortcut?: string;
-  icon: React.ReactNode;
+  renderIcon: (size: number) => React.ReactNode;
 }[] = [
-  { tool: 'trendline', label: 'Trendline', shortcut: 'Alt + T', icon: <TrendLineIcon size={20} /> },
-  { tool: 'ray', label: 'Ray', icon: <RayIcon size={20} /> },
-  { tool: 'infoline', label: 'Info line', icon: <InfoLineIcon size={20} /> },
-  { tool: 'extended', label: 'Extended line', icon: <ExtendedLineIcon size={20} /> },
-  { tool: 'trendangle', label: 'Trend angle', icon: <TrendAngleIcon size={20} /> },
-  { tool: 'hline', label: 'Horizontal line', shortcut: 'Alt + H', icon: <HorizontalLineIcon size={20} /> },
-  { tool: 'hray', label: 'Horizontal ray', shortcut: 'Alt + J', icon: <HorizontalRayIcon size={20} /> },
-  { tool: 'vline', label: 'Vertical line', shortcut: 'Alt + V', icon: <VerticalLineIcon size={20} /> },
-  { tool: 'crossline', label: 'Crossline', shortcut: 'Alt + C', icon: <CrossLineIcon size={20} /> },
+  { tool: 'trendline', label: 'Trendline', shortcut: 'Alt + T', renderIcon: (s) => <TrendLineIcon size={s} /> },
+  { tool: 'ray', label: 'Ray', renderIcon: (s) => <RayIcon size={s} /> },
+  { tool: 'infoline', label: 'Info line', renderIcon: (s) => <InfoLineIcon size={s} /> },
+  { tool: 'extended', label: 'Extended line', renderIcon: (s) => <ExtendedLineIcon size={s} /> },
+  { tool: 'trendangle', label: 'Trend angle', renderIcon: (s) => <TrendAngleIcon size={s} /> },
+  { tool: 'hline', label: 'Horizontal line', shortcut: 'Alt + H', renderIcon: (s) => <HorizontalLineIcon size={s} /> },
+  { tool: 'hray', label: 'Horizontal ray', shortcut: 'Alt + J', renderIcon: (s) => <HorizontalRayIcon size={s} /> },
+  { tool: 'vline', label: 'Vertical line', shortcut: 'Alt + V', renderIcon: (s) => <VerticalLineIcon size={s} /> },
+  { tool: 'crossline', label: 'Crossline', shortcut: 'Alt + C', renderIcon: (s) => <CrossLineIcon size={s} /> },
 ];
 
 export const DrawingToolbar: React.FC = () => {
@@ -109,12 +109,12 @@ export const DrawingToolbar: React.FC = () => {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  const lineIcon =
-    LINE_TOOLS.find((l) => l.tool === lastLineTool)?.icon ?? <TrendLineIcon size={22} />;
+  const lineMeta = LINE_TOOLS.find((l) => l.tool === lastLineTool);
+  const lineIcon = lineMeta ? lineMeta.renderIcon(28) : <TrendLineIcon size={28} />;
   const isLineActive = LINE_TOOLS.some((l) => l.tool === activeTool);
 
   const btnCls = (active: boolean) =>
-    `tv-btn relative h-[34px] w-[36px] ${active ? 'tv-btn-active' : ''}`;
+    `tv-btn tv-tool-btn relative h-[38px] w-[40px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`;
 
   const handleStarContext = (e: React.MouseEvent, tool: FavoriteDrawingTool) => {
     e.preventDefault();
@@ -124,7 +124,7 @@ export const DrawingToolbar: React.FC = () => {
   return (
     <aside
       ref={toolbarRef}
-      className="relative z-40 flex w-[50px] shrink-0 flex-col items-center gap-0.5 py-1.5"
+      className="relative z-40 flex w-[54px] shrink-0 flex-col items-center gap-0.5 py-1.5"
       style={{
         backgroundColor: 'var(--tv-bg-panel)',
         borderRadius: '4px',
@@ -137,7 +137,7 @@ export const DrawingToolbar: React.FC = () => {
         title="Crosshair ( Esc )"
         data-testid="tool-cursor"
       >
-        <CrosshairIcon size={22} />
+        <CrosshairIcon size={28} />
       </button>
 
       {/* Trend Line Group (All 9 TradingView LINES) */}
@@ -145,13 +145,13 @@ export const DrawingToolbar: React.FC = () => {
         <button
           className={btnCls(isLineActive)}
           onClick={() => setActiveTool(lastLineTool)}
-          title={LINE_TOOLS.find((l) => l.tool === lastLineTool)?.label ?? 'Trendline'}
+          title={lineMeta?.label ?? 'Trendline'}
           data-testid="tool-line-group"
         >
           {lineIcon}
         </button>
         <button
-          className="absolute -right-[6px] flex h-[28px] w-[10px] items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100"
+          className="absolute -right-[7px] flex h-[30px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100"
           style={{
             color: 'var(--tv-text-secondary)',
             opacity: openFlyout === 'lines' ? 1 : undefined,
@@ -163,12 +163,12 @@ export const DrawingToolbar: React.FC = () => {
           title="Lines menu"
           data-testid="tool-line-flyout-btn"
         >
-          <ChevronRight size={10} />
+          <ChevronRight size={11} />
         </button>
 
         {openFlyout === 'lines' && (
           <div
-            className="tv-modal-enter absolute left-[48px] top-0 z-50 w-[258px] rounded-md py-1.5"
+            className="tv-modal-enter absolute left-[52px] top-0 z-50 w-[268px] rounded-md py-1.5"
             style={{
               backgroundColor: 'var(--tv-bg-elevated)',
               border: '1px solid var(--tv-border-strong)',
@@ -199,7 +199,7 @@ export const DrawingToolbar: React.FC = () => {
                   }}
                   data-testid={`line-tool-${item.tool}`}
                 >
-                  <span className="shrink-0">{item.icon}</span>
+                  <span className="shrink-0">{item.renderIcon(24)}</span>
                   <span className="flex-1 truncate font-medium">{item.label}</span>
                   {item.shortcut && (
                     <span
@@ -224,7 +224,7 @@ export const DrawingToolbar: React.FC = () => {
                     title={isFav ? 'Remove from favorites' : 'Add to favorites'}
                     data-testid={`star-tool-${item.tool}`}
                   >
-                    <StarIcon size={15} filled={isFav} />
+                    <StarIcon size={16} filled={isFav} />
                   </button>
                 </div>
               );
@@ -241,7 +241,7 @@ export const DrawingToolbar: React.FC = () => {
         title="Fib Retracement ( Alt+F ) · Right-click to ★ Favorite"
         data-testid="tool-fibonacci"
       >
-        <FibRetracementIcon size={22} />
+        <FibRetracementIcon size={28} />
       </button>
 
       {/* Rectangle */}
@@ -252,7 +252,7 @@ export const DrawingToolbar: React.FC = () => {
         title="Rectangle · Right-click to ★ Favorite"
         data-testid="tool-rectangle"
       >
-        <RectangleIcon size={22} />
+        <RectangleIcon size={28} />
       </button>
 
       {/* Text */}
@@ -263,10 +263,10 @@ export const DrawingToolbar: React.FC = () => {
         title="Text · Right-click to ★ Favorite"
         data-testid="tool-text"
       >
-        <TextToolIcon size={22} />
+        <TextToolIcon size={28} />
       </button>
 
-      <div className="my-1.5 h-px w-[24px]" style={{ backgroundColor: 'var(--tv-border)' }} />
+      <div className="my-1.5 h-px w-[28px]" style={{ backgroundColor: 'var(--tv-border)' }} />
 
       {/* Measure */}
       <button
@@ -276,18 +276,20 @@ export const DrawingToolbar: React.FC = () => {
         title="Measure · Right-click to ★ Favorite"
         data-testid="tool-measure"
       >
-        <MeasureIcon size={22} />
+        <MeasureIcon size={28} />
       </button>
 
-      <div className="my-1.5 h-px w-[24px]" style={{ backgroundColor: 'var(--tv-border)' }} />
+      <div className="my-1.5 h-px w-[28px]" style={{ backgroundColor: 'var(--tv-border)' }} />
 
       {/* Magnet */}
       <button
-        className={btnCls(magnetMode)}
+        className={`tv-btn tv-tool-btn relative h-[38px] w-[40px] rounded-[6px] ${
+          magnetMode ? 'tv-tool-magnet-active' : ''
+        }`}
         onClick={toggleMagnetMode}
         title="Weak Magnet Mode"
       >
-        <MagnetIcon size={22} />
+        <MagnetIcon size={28} />
       </button>
 
       {/* Stay in Drawing Mode */}
@@ -296,7 +298,7 @@ export const DrawingToolbar: React.FC = () => {
         onClick={toggleStayInDrawingMode}
         title="Stay in Drawing Mode"
       >
-        <StayInDrawingIcon size={22} />
+        <StayInDrawingIcon size={28} />
       </button>
 
       {/* Lock all drawings */}
@@ -305,7 +307,7 @@ export const DrawingToolbar: React.FC = () => {
         onClick={toggleLockDrawings}
         title="Lock All Drawing Tools"
       >
-        <LockIcon size={22} locked={lockDrawings} />
+        <LockIcon size={28} locked={lockDrawings} />
       </button>
 
       {/* Hide all drawings */}
@@ -314,23 +316,23 @@ export const DrawingToolbar: React.FC = () => {
         onClick={toggleHideDrawings}
         title="Hide All Drawings"
       >
-        <EyeIcon size={22} hidden={hideDrawings} />
+        <EyeIcon size={28} hidden={hideDrawings} />
       </button>
 
-      <div className="my-1.5 h-px w-[24px]" style={{ backgroundColor: 'var(--tv-border)' }} />
+      <div className="my-1.5 h-px w-[28px]" style={{ backgroundColor: 'var(--tv-border)' }} />
 
       {/* Remove / Trash */}
       <div className="relative">
         <button
-          className="tv-btn h-[34px] w-[36px]"
+          className="tv-btn tv-tool-btn h-[38px] w-[40px] rounded-[6px]"
           onClick={() => setOpenFlyout(openFlyout === 'trash' ? null : 'trash')}
           title="Remove objects"
         >
-          <TrashIcon size={22} />
+          <TrashIcon size={28} />
         </button>
         {openFlyout === 'trash' && (
           <div
-            className="tv-modal-enter absolute bottom-0 left-[48px] z-50 w-[190px] rounded-md py-1"
+            className="tv-modal-enter absolute bottom-0 left-[52px] z-50 w-[190px] rounded-md py-1"
             style={{
               backgroundColor: 'var(--tv-bg-elevated)',
               border: '1px solid var(--tv-border-strong)',
@@ -373,12 +375,14 @@ export const DrawingToolbar: React.FC = () => {
 
       {/* Bottom Favorites toolbar toggle */}
       <button
-        className={`tv-btn mt-auto h-[34px] w-[36px] ${showFavoritesToolbar ? 'tv-btn-active' : ''}`}
+        className={`tv-btn tv-tool-btn mt-auto h-[38px] w-[40px] rounded-[6px] ${
+          showFavoritesToolbar ? 'tv-tool-active' : ''
+        }`}
         onClick={toggleShowFavoritesToolbar}
         title={showFavoritesToolbar ? 'Hide Favorite Drawing Tools Toolbar' : 'Show Favorite Drawing Tools Toolbar'}
         data-testid="toggle-favorites-toolbar"
       >
-        <StarIcon size={19} filled={showFavoritesToolbar} />
+        <StarIcon size={20} filled={showFavoritesToolbar} />
       </button>
     </aside>
   );

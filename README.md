@@ -1,4 +1,4 @@
-# TradeView (`v1.0.0`)
+# TradeView (`v1.0.4`)
 
 A TradingView Supercharts-inspired crypto charting web application built with **React 19 + TypeScript + Vite + Tailwind CSS + Lightweight Charts v5**, powered by live **Binance REST & WebSocket** market data.
 
@@ -24,6 +24,22 @@ npm install
 npm run dev
 npm run build
 ```
+
+## Windows Auto-Start (`http://localhost:5173`)
+
+Run the installer script once to start TradeView silently in the background whenever Windows boots (no console window, no browser auto-open):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install-autostart.ps1
+```
+
+To remove auto-start and stop the running server:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\uninstall-autostart.ps1
+```
+
+Server logs are written to `logs/server.log`. You can also double-click `scripts/start-tradeview.vbs` anytime to start the server silently.
 
 ## Keyboard Shortcuts
 

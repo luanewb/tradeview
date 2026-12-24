@@ -106,7 +106,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
     : { left: '50%', top: '78px', transform: 'translateX(-50%)' };
 
   const btnCls = (active = false) =>
-    `tv-btn relative h-[30px] w-[30px] rounded ${active ? 'tv-btn-active' : ''}`;
+    `tv-btn relative h-[32px] w-[32px] rounded ${active ? 'tv-btn-active' : ''}`;
 
   return (
     <div
@@ -126,13 +126,13 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
       <button
         type="button"
         onMouseDown={startDrag}
-        className={`flex h-[28px] w-[16px] items-center justify-center rounded ${
+        className={`flex h-[30px] w-[18px] items-center justify-center rounded ${
           dragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
         style={{ color: 'var(--tv-text-muted)' }}
         title="Drag toolbar"
       >
-        <GripVertical size={14} />
+        <GripVertical size={17} />
       </button>
 
       {/* Templates */}
@@ -143,7 +143,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
           onClick={() => togglePop('template')}
           title="Templates"
         >
-          <LayoutGrid size={16} />
+          <LayoutGrid size={18} />
         </button>
         {openPop === 'template' && (
           <div
@@ -245,9 +245,9 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
           data-testid="dst-line-color-btn"
         >
           <div className="flex flex-col items-center justify-center">
-            <Pencil size={14} />
+            <Pencil size={17} />
             <span
-              className="mt-[1px] h-[3px] w-[16px] rounded-full"
+              className="mt-[1px] h-[3px] w-[18px] rounded-full"
               style={{ backgroundColor: drawing.color, opacity: Math.max(0.25, lineOpacity / 100) }}
             />
           </div>
@@ -303,7 +303,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
       <div className="relative">
         <button
           type="button"
-          className="tv-btn h-[30px] gap-1 rounded px-2 text-[12px] tabular-nums"
+          className="tv-btn h-[32px] gap-1 rounded px-2 text-[12px] tabular-nums"
           style={{
             backgroundColor: openPop === 'width' ? 'var(--tv-bg-hover)' : undefined,
           }}
@@ -441,7 +441,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
         title="Settings"
         data-testid="dst-settings-btn"
       >
-        <Settings size={16} />
+        <Settings size={18} />
       </button>
 
       {/* Add alert on line */}
@@ -454,7 +454,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
         }}
         title="Add alert on this line"
       >
-        <AlarmClockPlus size={16} />
+        <AlarmClockPlus size={18} />
       </button>
 
       {/* Lock */}
@@ -464,7 +464,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
         onClick={() => updateDrawing(drawing.id, { locked: !drawing.locked }, true)}
         title={drawing.locked ? 'Unlock' : 'Lock'}
       >
-        {drawing.locked ? <Lock size={15} /> : <Unlock size={15} />}
+        {drawing.locked ? <Lock size={17} /> : <Unlock size={17} />}
       </button>
 
       {/* Delete */}
@@ -475,7 +475,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
         onClick={() => deleteDrawing(drawing.id)}
         title="Remove ( Del )"
       >
-        <Trash2 size={15} />
+        <Trash2 size={17} />
       </button>
 
       {/* More (...) */}
@@ -486,7 +486,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
           onClick={() => togglePop('more')}
           title="More"
         >
-          <MoreHorizontal size={16} />
+          <MoreHorizontal size={18} />
         </button>
         {openPop === 'more' && (
           <div

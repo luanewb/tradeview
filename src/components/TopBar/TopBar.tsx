@@ -41,30 +41,30 @@ import {
 function getStyleIcon(style: ChartStyle) {
   switch (style) {
     case 'bars':
-      return <BarsIcon size={20} />;
+      return <BarsIcon size={24} />;
     case 'candles':
-      return <CandlesIcon size={20} />;
+      return <CandlesIcon size={24} />;
     case 'hollow':
-      return <HollowCandlesIcon size={20} />;
+      return <HollowCandlesIcon size={24} />;
     case 'line':
-      return <LineChartIcon size={20} />;
+      return <LineChartIcon size={24} />;
     case 'area':
-      return <AreaChartIcon size={20} />;
+      return <AreaChartIcon size={24} />;
     case 'heikinAshi':
-      return <CandlesIcon size={20} />;
+      return <CandlesIcon size={24} />;
   }
 }
 
 function getLayoutIcon(layout: LayoutMode) {
   switch (layout) {
     case '1':
-      return <Layout1Icon size={18} />;
+      return <Layout1Icon size={22} />;
     case '2v':
-      return <Layout2VIcon size={18} />;
+      return <Layout2VIcon size={22} />;
     case '2h':
-      return <Layout2HIcon size={18} />;
+      return <Layout2HIcon size={22} />;
     case '2x2':
-      return <Layout2x2Icon size={18} />;
+      return <Layout2x2Icon size={22} />;
   }
 }
 
@@ -159,7 +159,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
   return (
     <header
       ref={menuRef}
-      className="relative z-40 flex h-[38px] w-full shrink-0 items-center justify-between px-1.5"
+      className="relative z-40 flex h-[42px] w-full shrink-0 items-center justify-between px-1.5"
       style={{
         backgroundColor: 'var(--tv-bg-panel)',
         borderRadius: '4px',
@@ -170,16 +170,16 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
         {/* App / Profile Menu */}
         <div className="relative">
           <button
-            className="tv-btn h-[30px] w-[36px] px-1"
+            className="tv-btn h-[34px] w-[40px] px-1"
             onClick={() => setOpenMenu(openMenu === 'app' ? null : 'app')}
             title="TradeView Menu"
             aria-label="TradeView Menu"
           >
-            <TvLogoIcon size={22} />
+            <TvLogoIcon size={26} />
           </button>
           {openMenu === 'app' && (
             <div
-              className="tv-modal-enter absolute left-0 top-[36px] z-50 w-[230px] rounded-md py-1.5 text-[13px]"
+              className="tv-modal-enter absolute left-0 top-[40px] z-50 w-[230px] rounded-md py-1.5 text-[13px]"
               style={{
                 backgroundColor: 'var(--tv-bg-elevated)',
                 border: '1px solid var(--tv-border-strong)',
@@ -238,12 +238,12 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
         {/* Symbol Search */}
         <button
-          className="tv-btn h-[30px] gap-1.5 px-2 text-[14px] font-semibold tracking-tight"
+          className="tv-btn h-[34px] gap-1.5 px-2 text-[14px] font-semibold tracking-tight"
           onClick={() => setSymbolSearchOpen(true)}
           title="Symbol Search ( / )"
           data-testid="topbar-symbol-btn"
         >
-          <Search size={15} style={{ color: 'var(--tv-text-secondary)' }} />
+          <Search size={17} style={{ color: 'var(--tv-text-secondary)' }} />
           <span style={{ color: 'var(--tv-text-bright)' }}>{activePane.symbol}</span>
         </button>
 
@@ -256,7 +256,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
             return (
               <button
                 key={tf}
-                className={`tv-btn h-[28px] px-1.5 text-[13px] font-medium ${active ? 'tv-btn-active' : ''}`}
+                className={`tv-btn h-[32px] px-1.5 text-[13px] font-medium ${active ? 'tv-btn-active' : ''}`}
                 onClick={() => setActiveInterval(tf)}
                 title={INTERVAL_FULL_LABELS[tf]}
               >
@@ -266,7 +266,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
           })}
           <div className="relative">
             <button
-              className={`tv-btn h-[28px] px-1 text-[12px] ${isCustomTf ? 'tv-btn-active' : ''}`}
+              className={`tv-btn h-[32px] px-1 text-[12px] ${isCustomTf ? 'tv-btn-active' : ''}`}
               onClick={() => setOpenMenu(openMenu === 'tf' ? null : 'tf')}
               title="More intervals"
             >
@@ -275,7 +275,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
             </button>
             {openMenu === 'tf' && (
               <div
-                className="tv-modal-enter absolute left-0 top-[34px] z-50 w-[180px] rounded-md py-1.5"
+                className="tv-modal-enter absolute left-0 top-[40px] z-50 w-[180px] rounded-md py-1.5"
                 style={{
                   backgroundColor: 'var(--tv-bg-elevated)',
                   border: '1px solid var(--tv-border-strong)',
@@ -323,7 +323,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
         {/* Chart Style */}
         <div className="relative">
           <button
-            className="tv-btn h-[30px] gap-0.5 px-1.5"
+            className="tv-btn h-[34px] gap-0.5 px-1.5"
             onClick={() => setOpenMenu(openMenu === 'style' ? null : 'style')}
             title="Chart style"
           >
@@ -332,7 +332,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
           </button>
           {openMenu === 'style' && (
             <div
-              className="tv-modal-enter absolute left-0 top-[36px] z-50 w-[180px] rounded-md py-1"
+              className="tv-modal-enter absolute left-0 top-[40px] z-50 w-[180px] rounded-md py-1"
               style={{
                 backgroundColor: 'var(--tv-bg-elevated)',
                 border: '1px solid var(--tv-border-strong)',
@@ -367,25 +367,25 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
         {/* Indicators */}
         <button
-          className="tv-btn h-[30px] gap-1.5 px-2 text-[13px] font-medium"
+          className="tv-btn h-[34px] gap-1.5 px-2 text-[13px] font-medium"
           onClick={() => setIndicatorsModalOpen(true)}
           title="Indicators, Metrics & Strategies"
           data-testid="topbar-indicators-btn"
         >
-          <IndicatorsIcon size={20} />
+          <IndicatorsIcon size={24} />
           <span className="hidden sm:inline">Indicators</span>
         </button>
 
         {/* Alert */}
         <button
-          className="tv-btn h-[30px] gap-1.5 px-2 text-[13px] font-medium"
+          className="tv-btn h-[34px] gap-1.5 px-2 text-[13px] font-medium"
           onClick={() =>
             openAlertModal(useTradeStore.getState().tickers[activePane.symbol]?.price ?? null)
           }
           title="Create Alert ( Alt+A )"
           data-testid="topbar-alert-btn"
         >
-          <AlertClockIcon size={20} />
+          <AlertClockIcon size={24} />
           <span className="hidden md:inline">Alert</span>
         </button>
 
@@ -393,20 +393,20 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
         {/* Undo / Redo */}
         <button
-          className="tv-btn h-[28px] w-[28px] disabled:opacity-35"
+          className="tv-btn h-[32px] w-[32px] disabled:opacity-35"
           disabled={undoCount === 0}
           onClick={undoDrawing}
           title="Undo drawing ( Ctrl+Z )"
         >
-          <Undo2 size={15} />
+          <Undo2 size={18} />
         </button>
         <button
-          className="tv-btn h-[28px] w-[28px] disabled:opacity-35"
+          className="tv-btn h-[32px] w-[32px] disabled:opacity-35"
           disabled={redoCount === 0}
           onClick={redoDrawing}
           title="Redo drawing ( Ctrl+Y )"
         >
-          <Redo2 size={15} />
+          <Redo2 size={18} />
         </button>
       </div>
 
@@ -415,7 +415,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
         {/* Multi-chart Layout */}
         <div className="relative">
           <button
-            className="tv-btn h-[30px] gap-0.5 px-1.5"
+            className="tv-btn h-[34px] gap-0.5 px-1.5"
             onClick={() => setOpenMenu(openMenu === 'layout' ? null : 'layout')}
             title="Select layout"
             data-testid="topbar-layout-btn"
@@ -425,7 +425,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
           </button>
           {openMenu === 'layout' && (
             <div
-              className="tv-modal-enter absolute right-0 top-[36px] z-50 w-[190px] rounded-md p-2"
+              className="tv-modal-enter absolute right-0 top-[40px] z-50 w-[190px] rounded-md p-2"
               style={{
                 backgroundColor: 'var(--tv-bg-elevated)',
                 border: '1px solid var(--tv-border-strong)',
@@ -473,30 +473,30 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
         {/* Theme toggle */}
         <button
-          className="tv-btn h-[30px] w-[30px]"
+          className="tv-btn h-[34px] w-[34px]"
           onClick={toggleTheme}
           title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
           data-testid="topbar-theme-btn"
         >
-          {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+          {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
         </button>
 
         {/* Fullscreen */}
         <button
-          className="tv-btn h-[30px] w-[30px]"
+          className="tv-btn h-[34px] w-[34px]"
           onClick={toggleFullscreen}
           title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen mode'}
         >
-          {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
         </button>
 
         {/* Screenshot */}
         <button
-          className="tv-btn h-[30px] w-[30px]"
+          className="tv-btn h-[34px] w-[34px]"
           onClick={onScreenshot}
           title="Take a snapshot"
         >
-          <Camera size={16} />
+          <Camera size={18} />
         </button>
 
         {/* Version badge */}

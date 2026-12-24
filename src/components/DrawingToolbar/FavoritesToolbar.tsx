@@ -20,19 +20,19 @@ import {
 } from '../icons/TvIcons';
 
 const TOOL_META: Record<FavoriteDrawingTool, { label: string; icon: React.ReactNode }> = {
-  trendline: { label: 'Trendline (Alt + T)', icon: <TrendLineIcon size={19} /> },
-  ray: { label: 'Ray', icon: <RayIcon size={19} /> },
-  infoline: { label: 'Info line', icon: <InfoLineIcon size={19} /> },
-  extended: { label: 'Extended line', icon: <ExtendedLineIcon size={19} /> },
-  trendangle: { label: 'Trend angle', icon: <TrendAngleIcon size={19} /> },
-  hline: { label: 'Horizontal line (Alt + H)', icon: <HorizontalLineIcon size={19} /> },
-  hray: { label: 'Horizontal ray (Alt + J)', icon: <HorizontalRayIcon size={19} /> },
-  vline: { label: 'Vertical line (Alt + V)', icon: <VerticalLineIcon size={19} /> },
-  crossline: { label: 'Crossline (Alt + C)', icon: <CrossLineIcon size={19} /> },
-  fibonacci: { label: 'Fib Retracement (Alt + F)', icon: <FibRetracementIcon size={19} /> },
-  rectangle: { label: 'Rectangle', icon: <RectangleIcon size={19} /> },
-  text: { label: 'Text', icon: <TextToolIcon size={19} /> },
-  measure: { label: 'Measure', icon: <MeasureIcon size={19} /> },
+  trendline: { label: 'Trendline (Alt + T)', icon: <TrendLineIcon size={24} /> },
+  ray: { label: 'Ray', icon: <RayIcon size={24} /> },
+  infoline: { label: 'Info line', icon: <InfoLineIcon size={24} /> },
+  extended: { label: 'Extended line', icon: <ExtendedLineIcon size={24} /> },
+  trendangle: { label: 'Trend angle', icon: <TrendAngleIcon size={24} /> },
+  hline: { label: 'Horizontal line (Alt + H)', icon: <HorizontalLineIcon size={24} /> },
+  hray: { label: 'Horizontal ray (Alt + J)', icon: <HorizontalRayIcon size={24} /> },
+  vline: { label: 'Vertical line (Alt + V)', icon: <VerticalLineIcon size={24} /> },
+  crossline: { label: 'Crossline (Alt + C)', icon: <CrossLineIcon size={24} /> },
+  fibonacci: { label: 'Fib Retracement (Alt + F)', icon: <FibRetracementIcon size={24} /> },
+  rectangle: { label: 'Rectangle', icon: <RectangleIcon size={24} /> },
+  text: { label: 'Text', icon: <TextToolIcon size={24} /> },
+  measure: { label: 'Measure', icon: <MeasureIcon size={24} /> },
 };
 
 export const FavoritesToolbar: React.FC = () => {
@@ -104,13 +104,13 @@ export const FavoritesToolbar: React.FC = () => {
       <button
         type="button"
         onMouseDown={startDrag}
-        className={`flex h-[28px] w-[18px] items-center justify-center rounded ${
+        className={`flex h-[32px] w-[20px] items-center justify-center rounded ${
           dragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
         style={{ color: 'var(--tv-text-muted)' }}
         title="Drag Favorites toolbar"
       >
-        <GripVertical size={14} />
+        <GripVertical size={16} />
       </button>
 
       {favoriteTools.map((tool) => {
@@ -121,7 +121,7 @@ export const FavoritesToolbar: React.FC = () => {
           <button
             key={tool}
             type="button"
-            className={`tv-btn h-[30px] w-[30px] ${active ? 'tv-btn-active' : ''}`}
+            className={`tv-btn h-[34px] w-[34px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`}
             onClick={() => setActiveTool(active ? 'cursor' : tool)}
             title={meta.label}
             data-testid={`fav-tool-${tool}`}

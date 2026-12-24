@@ -18,11 +18,11 @@ export const RightIconRail: React.FC = () => {
   );
 
   const btnCls = (active: boolean) =>
-    `tv-btn relative h-[38px] w-[36px] ${active ? 'tv-btn-active' : ''}`;
+    `tv-btn relative h-[38px] w-[40px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`;
 
   return (
     <aside
-      className="flex w-[44px] shrink-0 flex-col items-center gap-1 py-1.5"
+      className="flex w-[48px] shrink-0 flex-col items-center gap-1 py-1.5"
       style={{
         backgroundColor: 'var(--tv-bg-panel)',
         borderRadius: '4px',
@@ -34,7 +34,7 @@ export const RightIconRail: React.FC = () => {
         title="Watchlist and details"
         data-testid="rail-watchlist"
       >
-        <WatchlistRailIcon size={22} />
+        <WatchlistRailIcon size={26} />
       </button>
 
       <button
@@ -43,7 +43,7 @@ export const RightIconRail: React.FC = () => {
         title="Alerts"
         data-testid="rail-alerts"
       >
-        <AlertClockIcon size={22} />
+        <AlertClockIcon size={26} />
         {activeAlertCount > 0 && (
           <span
             className="absolute right-1 top-1 flex h-[14px] min-w-[14px] items-center justify-center rounded-full px-0.5 text-[9px] font-bold text-white"
@@ -60,7 +60,7 @@ export const RightIconRail: React.FC = () => {
         title="Order panel"
         data-testid="rail-order"
       >
-        <OrderTicketIcon size={22} />
+        <OrderTicketIcon size={26} />
       </button>
 
       <button
@@ -69,7 +69,7 @@ export const RightIconRail: React.FC = () => {
         title="Object tree"
         data-testid="rail-objects"
       >
-        <ObjectTreeIcon size={22} />
+        <ObjectTreeIcon size={26} />
       </button>
     </aside>
   );
