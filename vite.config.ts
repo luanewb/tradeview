@@ -39,6 +39,30 @@ const yahooProxy = {
       Accept: 'application/xml, text/xml, */*',
     },
   },
+  '/api/binance-fapi': {
+    target: 'https://fapi.binance.com',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/binance-fapi/, ''),
+    headers: { Accept: 'application/json' },
+  },
+  '/api/binance-dapi': {
+    target: 'https://dapi.binance.com',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/binance-dapi/, ''),
+    headers: { Accept: 'application/json' },
+  },
+  '/api/binance-spot': {
+    target: 'https://data-api.binance.vision',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/binance-spot/, ''),
+    headers: { Accept: 'application/json' },
+  },
+  '/api/binance-spot2': {
+    target: 'https://api.binance.com',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/binance-spot2/, ''),
+    headers: { Accept: 'application/json' },
+  },
 }
 
 export default defineConfig({

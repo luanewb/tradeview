@@ -17,13 +17,18 @@ export {
   normalizeSearchText,
 };
 
-const SPOT_REST_BASES = ['https://api.binance.com', 'https://data-api.binance.vision'];
+const SPOT_REST_BASES = [
+  '/api/binance-spot',
+  '/api/binance-spot2',
+  'https://data-api.binance.vision',
+  'https://api.binance.com',
+];
 const SPOT_WS_BASES = ['wss://stream.binance.com:9443/ws', 'wss://data-stream.binance.vision/ws'];
 
-const FAPI_REST_BASE = 'https://fapi.binance.com';
+const FAPI_REST_BASES = ['/api/binance-fapi', 'https://fapi.binance.com'];
 const FAPI_WS_BASE = 'wss://fstream.binance.com/ws';
 
-const DAPI_REST_BASE = 'https://dapi.binance.com';
+const DAPI_REST_BASES = ['/api/binance-dapi', 'https://dapi.binance.com'];
 const DAPI_WS_BASE = 'wss://dstream.binance.com/ws';
 
 const YAHOO_BASES = ['/api/yahoo', '/api/yahoo2'];
@@ -482,6 +487,24 @@ async function fetchSpotWithFallback(path: string, timeoutMs = 10000): Promise<R
   throw lastError ?? new Error('All Binance Spot endpoints failed');
 }
 
+async function fetchJsonWithFallback<T>(
+  bases: string[],
+  path: string,
+  timeoutMs = 10000
+): Promise<T> {
+  let lastError: unknown;
+  for (const base of bases) {
+    try {
+      const data = await fetchJsonWithTimeout<T>(`${base}${path}`, timeoutMs);
+      usingFallbackData = false;
+      return data;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError ?? new Error(`All endpoints failed for ${path}`);
+}
+
 async function fetchYahooJson<T>(path: string, timeoutMs = 10000): Promise<T> {
   let lastError: unknown;
   for (const base of YAHOO_BASES) {
@@ -729,14 +752,16 @@ export async function fetchKlines(
   try {
     let raw: unknown[][];
     if (info.source === 'binance_fapi') {
-      raw = await fetchJsonWithTimeout<unknown[][]>(
-        `${FAPI_REST_BASE}/fapi/v1/klines?${params.toString()}`,
+      raw = await fetchJsonWithFallback<unknown[][]>(
+        FAPI_REST_BASES,
+        `/fapi/v1/klines?${params.toString()}`,
         10000
       );
       usingFallbackData = false;
     } else if (info.source === 'binance_dapi') {
-      raw = await fetchJsonWithTimeout<unknown[][]>(
-        `${DAPI_REST_BASE}/dapi/v1/klines?${params.toString()}`,
+      raw = await fetchJsonWithFallback<unknown[][]>(
+        DAPI_REST_BASES,
+        `/dapi/v1/klines?${params.toString()}`,
         10000
       );
       usingFallbackData = false;
@@ -828,7 +853,7 @@ export async function fetchExchangeSymbols(
 
   if (!loadedFapi) {
     if (!fapiInflight) {
-      fapiInflight = fetchJsonWithTimeout<{
+      fapiInflight = fetchJsonWithFallback<{
         symbols: {
           symbol: string;
           status: string;
@@ -836,7 +861,7 @@ export async function fetchExchangeSymbols(
           quoteAsset: string;
           contractType?: string;
         }[];
-      }>(`${FAPI_REST_BASE}/fapi/v1/exchangeInfo`, 12000)
+      }>(FAPI_REST_BASES, '/fapi/v1/exchangeInfo', 12000)
         .then((data) => {
           if (!Array.isArray(data?.symbols)) return;
           cachedFapiSymbols = data.symbols
@@ -889,7 +914,7 @@ export async function fetchExchangeSymbols(
 
   if (!loadedDapi) {
     if (!dapiInflight) {
-      dapiInflight = fetchJsonWithTimeout<{
+      dapiInflight = fetchJsonWithFallback<{
         symbols: {
           symbol: string;
           contractStatus: string;
@@ -897,7 +922,7 @@ export async function fetchExchangeSymbols(
           quoteAsset: string;
           contractType?: string;
         }[];
-      }>(`${DAPI_REST_BASE}/dapi/v1/exchangeInfo`, 12000)
+      }>(DAPI_REST_BASES, '/dapi/v1/exchangeInfo', 12000)
         .then((data) => {
           if (!Array.isArray(data?.symbols)) return;
           cachedDapiSymbols = data.symbols
@@ -1170,14 +1195,19 @@ async function fetchFapiTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]>
   try {
     if (infos.length === 1) {
       const info = infos[0];
-      const d = await fetchJsonWithTimeout<Binance24hRaw>(
-        `${FAPI_REST_BASE}/fapi/v1/ticker/24hr?symbol=${encodeURIComponent(info.providerSymbol.toUpperCase())}`,
+      const d = await fetchJsonWithFallback<Binance24hRaw>(
+        FAPI_REST_BASES,
+        `/fapi/v1/ticker/24hr?symbol=${encodeURIComponent(info.providerSymbol.toUpperCase())}`,
         8000
       );
       return [mapBinance24h(info.symbol, d)];
     }
     if (Date.now() - fapiAllCache.ts > 4000 || fapiAllCache.map.size === 0) {
-      const all = await fetchJsonWithTimeout<Binance24hRaw[]>(`${FAPI_REST_BASE}/fapi/v1/ticker/24hr`, 10000);
+      const all = await fetchJsonWithFallback<Binance24hRaw[]>(
+        FAPI_REST_BASES,
+        '/fapi/v1/ticker/24hr',
+        10000
+      );
       fapiAllCache.map = new Map(all.map((x) => [x.symbol, x]));
       fapiAllCache.ts = Date.now();
     }
@@ -1196,7 +1226,11 @@ async function fetchDapiTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]>
   if (infos.length === 0) return [];
   try {
     if (Date.now() - dapiAllCache.ts > 4000 || dapiAllCache.map.size === 0) {
-      const all = await fetchJsonWithTimeout<Binance24hRaw[]>(`${DAPI_REST_BASE}/dapi/v1/ticker/24hr`, 10000);
+      const all = await fetchJsonWithFallback<Binance24hRaw[]>(
+        DAPI_REST_BASES,
+        '/dapi/v1/ticker/24hr',
+        10000
+      );
       dapiAllCache.map = new Map(all.map((x) => [x.symbol, x]));
       dapiAllCache.ts = Date.now();
     }

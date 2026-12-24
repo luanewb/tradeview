@@ -27,7 +27,7 @@ import {
 import { getSymbolInfo } from '../../constants/markets';
 import { fetchKlines, klineWS } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { Candle, ChartPaneConfig, IndicatorConfig } from '../../types/trading';
+import type { Candle, ChartPaneConfig, IndicatorConfig, Interval } from '../../types/trading';
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
 import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
 import {
@@ -54,6 +54,34 @@ interface ChartPaneProps {
   pane: ChartPaneConfig;
   isActive: boolean;
   showActiveBorder: boolean;
+}
+
+const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function isIntradayInterval(interval: Interval): boolean {
+  return interval !== '1d' && interval !== '3d' && interval !== '1w' && interval !== '1M';
+}
+
+function formatChartCrosshairTime(time: Time, includeTime: boolean): string {
+  let d: Date;
+  if (typeof time === 'number') {
+    d = new Date(time * 1000);
+  } else if (typeof time === 'string') {
+    d = new Date(time);
+  } else {
+    d = new Date(Date.UTC(time.year, time.month - 1, time.day));
+  }
+  if (Number.isNaN(d.getTime())) return '';
+  const wd = WEEKDAY_SHORT[d.getUTCDay()];
+  const dd = d.getUTCDate();
+  const mon = MONTH_SHORT[d.getUTCMonth()];
+  const yyyy = d.getUTCFullYear();
+  const datePart = `${wd} ${dd} ${mon} ${yyyy}`;
+  if (!includeTime) return datePart;
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${datePart}  ${hh}:${mm}`;
 }
 
 function getIndicatorLabel(ind: IndicatorConfig): string {
@@ -120,6 +148,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const hasMoreHistoryRef = useRef(true);
     const isSyncingCrosshairRef = useRef(false);
     const lastBarTimeRef = useRef<number>(0);
+    const paneIntervalRef = useRef<Interval>(pane.interval);
+    paneIntervalRef.current = pane.interval;
     const showScrollToRecentRef = useRef(false);
 
     // Direct DOM refs for zero-lag OHLCV updates (no React re-renders on crosshair move)
@@ -303,11 +333,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         },
         timeScale: {
           borderColor: isDark ? '#2A2E39' : '#E0E3EB',
-          timeVisible: true,
+          timeVisible: isIntradayInterval(paneIntervalRef.current),
           secondsVisible: false,
           rightOffset: 8,
           barSpacing: 7,
           minBarSpacing: 1.5,
+        },
+        localization: {
+          timeFormatter: (time: Time) =>
+            formatChartCrosshairTime(time, isIntradayInterval(paneIntervalRef.current)),
         },
       };
     }, []);
@@ -827,6 +861,19 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     useEffect(() => {
       chartRef.current?.applyOptions(getChartThemeOptions(theme));
     }, [theme, getChartThemeOptions]);
+
+    // Update crosshair time format when timeframe changes (show weekday + time on intraday, weekday + date on D/W/M)
+    useEffect(() => {
+      const chart = chartRef.current;
+      if (!chart) return;
+      const intraday = isIntradayInterval(pane.interval);
+      chart.applyOptions({
+        timeScale: { timeVisible: intraday, secondsVisible: false },
+        localization: {
+          timeFormatter: (time: Time) => formatChartCrosshairTime(time, intraday),
+        },
+      });
+    }, [pane.interval]);
 
     // Apply price scale mode (log / percent / auto)
     useEffect(() => {
