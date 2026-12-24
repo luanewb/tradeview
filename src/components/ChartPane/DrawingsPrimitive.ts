@@ -35,6 +35,7 @@ import {
   hexToRgba,
   hitTestDrawings,
   pointToXY,
+  simulatePositionTrade,
   timeToXCoord,
   type XY,
 } from './drawingGeometry';
@@ -252,6 +253,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   };
   private _axisViews: DrawingPriceAxisView[] = [];
   private _axisSig = '';
+  private _hoveredDrawingId: string | null = null;
+  private _draggingDrawingId: string | null = null;
   private readonly _paneView: IPrimitivePaneView;
   private readonly _paneViewsArray: readonly IPrimitivePaneView[];
   private readonly _renderer: IPrimitivePaneRenderer;
@@ -283,7 +286,22 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
   setState(next: DrawingsPrimitiveState): void {
     this._state = next;
+    if (next.hideDrawings || next.activeTool !== 'cursor') {
+      this._hoveredDrawingId = null;
+    }
     this._syncAxisViews(false);
+    this._requestUpdate?.();
+  }
+
+  setHoveredDrawingId(id: string | null): void {
+    if (id === this._hoveredDrawingId) return;
+    this._hoveredDrawingId = id;
+    this._requestUpdate?.();
+  }
+
+  setDraggingDrawingId(id: string | null): void {
+    if (id === this._draggingDrawingId) return;
+    this._draggingDrawingId = id;
     this._requestUpdate?.();
   }
 
@@ -517,7 +535,10 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     if (coords.length === 0) return;
 
     const isSelected = !isDraft && this._state.selectedDrawingId === d.id;
-    const showHandles = isSelected || isDraft;
+    const isHovered = !isDraft && this._hoveredDrawingId === d.id;
+    const isDragging = !isDraft && this._draggingDrawingId === d.id;
+    const showHandles =
+      isSelected || isDraft || (isPositionTool(d.tool) && (isHovered || isDragging));
     const strokeOpacity = Math.max(0, Math.min(1, (d.opacity ?? 100) / 100));
     const dash = getLineDash(d.lineStyle);
 
@@ -908,7 +929,62 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.lineTo(x1 + boxW, yEntry);
       ctx.stroke();
 
-      if (d.showLabels !== false) {
+      // Trade execution simulation & dashed arrow from fill to live/exit price
+      const trade = simulatePositionTrade(d, candles, stepSec);
+      if (
+        trade.status !== 'pending' &&
+        trade.fillTime !== null &&
+        trade.exitTime !== null &&
+        trade.exitPrice !== null
+      ) {
+        const rawFillX =
+          trade.fillIdx === trade.startIdx
+            ? x1
+            : (timeToXCoord(trade.fillTime, chart, candles, stepSec) ?? x1);
+        const startX = Math.max(x1, Math.min(x1 + boxW, rawFillX));
+        const rawExitX = timeToXCoord(trade.exitTime, chart, candles, stepSec);
+        const endY = series.priceToCoordinate(trade.exitPrice);
+        if (
+          rawExitX !== null &&
+          endY !== null &&
+          Number.isFinite(rawExitX) &&
+          Number.isFinite(endY)
+        ) {
+          const endX = Math.max(x1, Math.min(x1 + boxW, rawExitX));
+          const arrowColor = this._state.theme === 'dark' ? '#9598A1' : '#787B86';
+          ctx.save();
+          ctx.strokeStyle = arrowColor;
+          ctx.globalAlpha = 0.9 * strokeOpacity;
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(startX, yEntry);
+          ctx.lineTo(endX, endY);
+          ctx.stroke();
+
+          if (Math.hypot(endX - startX, endY - yEntry) >= 6) {
+            const angle = Math.atan2(endY - yEntry, endX - startX);
+            const headLen = 7;
+            const spread = Math.PI / 6.5;
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.moveTo(
+              endX - headLen * Math.cos(angle - spread),
+              endY - headLen * Math.sin(angle - spread)
+            );
+            ctx.lineTo(endX, endY);
+            ctx.lineTo(
+              endX - headLen * Math.cos(angle + spread),
+              endY - headLen * Math.sin(angle + spread)
+            );
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
+      const showPosLabels = d.showLabels !== false || isHovered || isDragging || isDraft;
+      if (showPosLabels) {
         const tpDelta = tpPt.price - entryPt.price;
         const tpPct = entryPt.price !== 0 ? (tpDelta / entryPt.price) * 100 : 0;
         const slDelta = slPt.price - entryPt.price;
@@ -946,18 +1022,81 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
           ctx.fillText(text, px + pw / 2, py + pillH / 2 + 0.5);
         };
 
-        const tpText = `Target: ${tpDelta >= 0 ? '+' : ''}${formatPrice(tpDelta)} (${tpPct >= 0 ? '+' : ''}${tpPct.toFixed(2)}%)`;
-        const entryText = `Entry: ${formatPrice(entryPt.price)}  ·  R:R ${rr !== null ? rr.toFixed(2) : '—'}`;
-        const slText = `Stop: ${slDelta >= 0 ? '+' : ''}${formatPrice(slDelta)} (${slPct >= 0 ? '+' : ''}${slPct.toFixed(2)}%)`;
+        const drawTwoLineBadge = (
+          line1: string,
+          line2: string,
+          centerY: number,
+          bg: string,
+          fg: string,
+          borderColor?: string
+        ) => {
+          ctx.font = `600 10.5px ${CHART_FONT}`;
+          const w1 = ctx.measureText(line1).width;
+          ctx.font = `500 10px ${CHART_FONT}`;
+          const w2 = ctx.measureText(line2).width;
+          const pw = Math.max(w1, w2) + 18;
+          const ph = 34;
+          const px = Math.max(4, Math.min(width - pw - 4, midX - pw / 2));
+          const py = Math.max(3, Math.min(height - ph - 3, centerY - ph / 2));
+          ctx.globalAlpha = 0.96;
+          ctx.setLineDash([]);
+          ctx.fillStyle = bg;
+          drawRoundedRect(ctx, px, py, pw, ph, 4);
+          ctx.fill();
+          if (borderColor) {
+            ctx.strokeStyle = borderColor;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = fg;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = `600 10.5px ${CHART_FONT}`;
+          ctx.fillText(line1, px + pw / 2, py + 11.5);
+          ctx.font = `500 10px ${CHART_FONT}`;
+          ctx.fillText(line2, px + pw / 2, py + 24);
+        };
+
+        const tpText = `Target: ${tpDelta >= 0 ? '+' : '-'}${formatPrice(Math.abs(tpDelta), d.symbol)} (${tpPct >= 0 ? '+' : ''}${tpPct.toFixed(2)}%)`;
+        const slText = `Stop: ${slDelta >= 0 ? '+' : '-'}${formatPrice(Math.abs(slDelta), d.symbol)} (${slPct >= 0 ? '+' : ''}${slPct.toFixed(2)}%)`;
+        const rrLine = `R:R ${rr !== null ? rr.toFixed(2) : '—'}`;
+
+        let midLine1: string;
+        let midBg: string;
+        let midFg: string;
+        let midBorder: string;
+        const activeBorder = 'rgba(255, 255, 255, 0.82)';
+
+        if (trade.status === 'pending') {
+          midLine1 = `Entry: ${formatPrice(entryPt.price, d.symbol)}`;
+          midBg = this._state.theme === 'dark' ? '#363A45' : '#1E222D';
+          midFg = '#FFFFFF';
+          midBorder = palette.borderStrong;
+        } else if (trade.status === 'open') {
+          midLine1 = `Open P&L: ${trade.pnl >= 0 ? '+' : '-'}${formatPrice(Math.abs(trade.pnl), d.symbol)} (${trade.pnlPct >= 0 ? '+' : ''}${trade.pnlPct.toFixed(2)}%)`;
+          midBg = trade.pnl >= 0 ? profitColor : stopColor;
+          midFg = getContrastTextColor(midBg);
+          midBorder = activeBorder;
+        } else if (trade.status === 'closed_tp') {
+          midLine1 = `Closed P&L: +${formatPrice(Math.abs(trade.pnl), d.symbol)} (+${Math.abs(trade.pnlPct).toFixed(2)}%) · TP`;
+          midBg = profitColor;
+          midFg = getContrastTextColor(midBg);
+          midBorder = activeBorder;
+        } else if (trade.status === 'closed_sl') {
+          midLine1 = `Closed P&L: -${formatPrice(Math.abs(trade.pnl), d.symbol)} (-${Math.abs(trade.pnlPct).toFixed(2)}%) · SL`;
+          midBg = stopColor;
+          midFg = getContrastTextColor(midBg);
+          midBorder = activeBorder;
+        } else {
+          midLine1 = `Closed P&L: ${trade.pnl >= 0 ? '+' : '-'}${formatPrice(Math.abs(trade.pnl), d.symbol)} (${trade.pnlPct >= 0 ? '+' : ''}${trade.pnlPct.toFixed(2)}%)`;
+          midBg = trade.pnl >= 0 ? profitColor : stopColor;
+          midFg = getContrastTextColor(midBg);
+          midBorder = activeBorder;
+        }
 
         drawPill(tpText, isLong ? yTp - 14 : yTp + 14, profitColor, getContrastTextColor(profitColor));
-        drawPill(
-          entryText,
-          yEntry,
-          this._state.theme === 'dark' ? '#363A45' : '#1E222D',
-          '#FFFFFF',
-          palette.borderStrong
-        );
+        drawTwoLineBadge(midLine1, rrLine, yEntry, midBg, midFg, midBorder);
         drawPill(slText, isLong ? ySl + 14 : ySl - 14, stopColor, getContrastTextColor(stopColor));
       }
       ctx.restore();

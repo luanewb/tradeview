@@ -305,6 +305,43 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       return { x: e.clientX - rect.left, y: e.clientY - rect.top };
     };
 
+    const updateHoverFromMouse = (e: MouseEvent) => {
+      const cur = latestRef.current;
+      if (cur.activeTool !== 'cursor' || cur.hideDrawings) {
+        primitiveRef.current?.setHoveredDrawingId(null);
+        return;
+      }
+      const paneSize = getPane0Bounds();
+      if (paneSize.width <= 0 || paneSize.height <= 0) {
+        primitiveRef.current?.setHoveredDrawingId(null);
+        return;
+      }
+      const { x, y } = getLocalXY(e);
+      if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) {
+        primitiveRef.current?.setHoveredDrawingId(null);
+        return;
+      }
+      const hit = hitTestDrawings(x, y, {
+        drawings: cur.symbolDrawings,
+        selectedDrawingId: cur.selectedDrawingId,
+        chart,
+        series: mainSeries,
+        candles: candlesRef.current,
+        stepSec: cur.stepSec,
+        width: paneSize.width,
+        height: paneSize.height,
+      });
+      primitiveRef.current?.setHoveredDrawingId(hit?.drawing.id ?? null);
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      updateHoverFromMouse(e);
+    };
+
+    const onMouseLeave = () => {
+      primitiveRef.current?.setHoveredDrawingId(null);
+    };
+
     const onMouseDownCapture = (e: MouseEvent) => {
       const cur = latestRef.current;
       if (e.button !== 0 || cur.activeTool !== 'cursor' || cur.hideDrawings) return;
@@ -343,6 +380,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
       // Record undo history snapshot once before dragging
       updateDrawing(drawingId, {}, true);
+      primitiveRef.current?.setDraggingDrawingId(drawingId);
 
       dragCleanupRef.current?.();
 
@@ -478,8 +516,10 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         }
       };
 
-      const onWindowUp = () => {
+      const onWindowUp = (ev?: MouseEvent) => {
         setSnapIndicator(null);
+        primitiveRef.current?.setDraggingDrawingId(null);
+        if (ev) updateHoverFromMouse(ev);
         window.removeEventListener('mousemove', onWindowMove);
         window.removeEventListener('mouseup', onWindowUp);
         dragCleanupRef.current = null;
@@ -525,10 +565,16 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
     container.addEventListener('mousedown', onMouseDownCapture, { capture: true });
     container.addEventListener('dblclick', onDblClickCapture, { capture: true });
+    container.addEventListener('mousemove', onMouseMove);
+    container.addEventListener('mouseleave', onMouseLeave);
 
     return () => {
       container.removeEventListener('mousedown', onMouseDownCapture, { capture: true });
       container.removeEventListener('dblclick', onDblClickCapture, { capture: true });
+      container.removeEventListener('mousemove', onMouseMove);
+      container.removeEventListener('mouseleave', onMouseLeave);
+      primitiveRef.current?.setHoveredDrawingId(null);
+      primitiveRef.current?.setDraggingDrawingId(null);
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
     };

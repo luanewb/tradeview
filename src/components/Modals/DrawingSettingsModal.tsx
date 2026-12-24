@@ -442,6 +442,9 @@ export const DrawingSettingsModal: React.FC = () => {
                       className="h-4 w-4 accent-[#2962FF]"
                     />
                     <span>Show labels</span>
+                    <span className="text-[11px]" style={{ color: 'var(--tv-text-muted)' }}>
+                      (hover to view when off)
+                    </span>
                   </label>
                 </div>
               )}

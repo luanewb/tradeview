@@ -1128,3 +1128,153 @@ export function hitTestDrawings(
 
   return null;
 }
+
+export type PositionTradeStatus =
+  | 'pending'
+  | 'open'
+  | 'closed_tp'
+  | 'closed_sl'
+  | 'closed_end';
+
+export interface PositionTradeState {
+  status: PositionTradeStatus;
+  startIdx: number;
+  fillIdx: number;
+  fillTime: number | null;
+  fillPrice: number;
+  exitTime: number | null;
+  exitPrice: number | null;
+  pnl: number;
+  pnlPct: number;
+}
+
+function containsPrice(a: number, b: number, target: number): boolean {
+  return (a <= target && target <= b) || (b <= target && target <= a);
+}
+
+function findFirstCandleAtOrAfter(candles: Candle[], targetTime: number): number {
+  let lo = 0;
+  let hi = candles.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].time < targetTime) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function findLastCandleAtOrBefore(candles: Candle[], targetTime: number): number {
+  let lo = -1;
+  let hi = candles.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (candles[mid].time <= targetTime) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+export function simulatePositionTrade(
+  d: DrawingObject,
+  candles: Candle[],
+  stepSec: number
+): PositionTradeState {
+  const entryPrice = d.points[0]?.price ?? 0;
+  const pending: PositionTradeState = {
+    status: 'pending',
+    startIdx: -1,
+    fillIdx: -1,
+    fillTime: null,
+    fillPrice: entryPrice,
+    exitTime: null,
+    exitPrice: null,
+    pnl: 0,
+    pnlPct: 0,
+  };
+
+  if (d.points.length < 3 || candles.length === 0) return pending;
+
+  const tpPrice = d.points[1].price;
+  const slPrice = d.points[2].price;
+  const isLong = d.tool === 'long_position';
+  const tStart = Math.min(d.points[0].time, d.points[1].time);
+  const tEnd = Math.max(d.points[0].time, d.points[1].time);
+
+  const startIdx = findFirstCandleAtOrAfter(candles, tStart - stepSec * 0.5);
+  const endIdx = findLastCandleAtOrBefore(candles, tEnd + stepSec * 0.5);
+  if (startIdx >= candles.length || endIdx < startIdx) return pending;
+
+  let filled = false;
+  let fillIdx = -1;
+  let fillTime: number | null = null;
+
+  for (let i = startIdx; i <= endIdx; i++) {
+    const c = candles[i];
+    const segs: Array<[number, number]> = [];
+    if (i > startIdx) {
+      segs.push([candles[i - 1].close, c.open]);
+    }
+    if (c.close >= c.open) {
+      segs.push([c.open, c.low], [c.low, c.high], [c.high, c.close]);
+    } else {
+      segs.push([c.open, c.high], [c.high, c.low], [c.low, c.close]);
+    }
+
+    for (let s = 0; s < segs.length; s++) {
+      const [a, b] = segs[s];
+      let segStart = a;
+      if (!filled) {
+        if (containsPrice(a, b, entryPrice)) {
+          filled = true;
+          fillIdx = i;
+          fillTime = c.time;
+          segStart = entryPrice;
+        } else {
+          continue;
+        }
+      }
+
+      const hitTp = containsPrice(segStart, b, tpPrice);
+      const hitSl = containsPrice(segStart, b, slPrice);
+      if (hitTp || hitSl) {
+        const winnerIsTp =
+          hitTp && hitSl
+            ? Math.abs(tpPrice - segStart) < Math.abs(slPrice - segStart)
+            : hitTp;
+        const exitPrice = winnerIsTp ? tpPrice : slPrice;
+        const pnl = isLong ? exitPrice - entryPrice : entryPrice - exitPrice;
+        const pnlPct = entryPrice !== 0 ? (pnl / entryPrice) * 100 : 0;
+        return {
+          status: winnerIsTp ? 'closed_tp' : 'closed_sl',
+          startIdx,
+          fillIdx,
+          fillTime,
+          fillPrice: entryPrice,
+          exitTime: c.time,
+          exitPrice,
+          pnl,
+          pnlPct,
+        };
+      }
+    }
+  }
+
+  if (!filled) return pending;
+
+  const exitCandle = candles[endIdx];
+  const exitPrice = exitCandle.close;
+  const pnl = isLong ? exitPrice - entryPrice : entryPrice - exitPrice;
+  const pnlPct = entryPrice !== 0 ? (pnl / entryPrice) * 100 : 0;
+  const isLiveOpen = endIdx === candles.length - 1;
+  return {
+    status: isLiveOpen ? 'open' : 'closed_end',
+    startIdx,
+    fillIdx,
+    fillTime,
+    fillPrice: entryPrice,
+    exitTime: exitCandle.time,
+    exitPrice,
+    pnl,
+    pnlPct,
+  };
+}
