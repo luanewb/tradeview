@@ -1,11 +1,12 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import {
   DEFAULT_PANES,
   DEFAULT_WATCHLIST,
   createFreshPanes,
   createIndicatorConfig,
 } from '../constants/defaults';
+import { getLayoutIdFromUrl } from '../utils/layoutShare';
 import type {
   AlertNotification,
   BottomPanelTab,
@@ -37,6 +38,17 @@ import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
 
 const INITIAL_BALANCE = 100000;
+
+let suppressPersistWrite = false;
+
+const tabSafeStorage = createJSONStorage(() => ({
+  getItem: (name: string) => localStorage.getItem(name),
+  setItem: (name: string, value: string) => {
+    if (suppressPersistWrite) return;
+    localStorage.setItem(name, value);
+  },
+  removeItem: (name: string) => localStorage.removeItem(name),
+}));
 
 export function getWatchlistSymbols(list: WatchlistList | undefined): string[] {
   if (!list) return [];
@@ -293,6 +305,8 @@ interface TradeStore {
   toggleStarSavedLayout: (id: string) => void;
   toggleShareSavedLayout: (id: string) => boolean;
   importSavedLayout: (payload: Partial<SavedChartLayout> & { name?: string }) => string | null;
+  touchSavedLayout: (id: string) => void;
+  syncSavedLayoutsFromStorage: (incomingLayouts: SavedChartLayout[]) => void;
 
   setActivePaneId: (id: string) => void;
   updatePane: (id: string, patch: Partial<ChartPaneConfig>) => void;
@@ -677,6 +691,52 @@ export const useTradeStore = create<TradeStore>()(
             l.id === id ? { ...l, name: clean, updatedAt: now } : l
           ),
         }));
+      },
+      touchSavedLayout: (id) => {
+        const now = Date.now();
+        set((s) => ({
+          savedLayouts: s.savedLayouts.map((l) =>
+            l.id === id ? { ...l, lastUsedAt: now } : l
+          ),
+        }));
+      },
+      syncSavedLayoutsFromStorage: (incomingLayouts) => {
+        if (!Array.isArray(incomingLayouts) || incomingLayouts.length === 0) return;
+        const state = get();
+        const localActive = state.savedLayouts.find((l) => l.id === state.activeLayoutId);
+        let hasActive = false;
+
+        const nextSavedLayouts = incomingLayouts.map((incoming) => {
+          if (incoming.id === state.activeLayoutId && localActive) {
+            hasActive = true;
+            return {
+              ...localActive,
+              name: incoming.name,
+              starred: incoming.starred,
+              shared: incoming.shared,
+            };
+          }
+          return {
+            ...incoming,
+            panes: Array.isArray(incoming.panes) ? clonePanes(incoming.panes) : clonePanes(DEFAULT_PANES),
+            drawings: Array.isArray(incoming.drawings) ? cloneDrawings(incoming.drawings) : [],
+          };
+        });
+
+        if (!hasActive && localActive) {
+          nextSavedLayouts.push(localActive);
+        }
+
+        if (JSON.stringify(nextSavedLayouts) === JSON.stringify(state.savedLayouts)) {
+          return;
+        }
+
+        suppressPersistWrite = true;
+        try {
+          set({ savedLayouts: nextSavedLayouts });
+        } finally {
+          suppressPersistWrite = false;
+        }
       },
       deleteSavedLayout: (id) => {
         const state = get();
@@ -1493,6 +1553,7 @@ export const useTradeStore = create<TradeStore>()(
     }),
     {
       name: 'tradeview-storage-v1',
+      storage: tabSafeStorage,
       merge: (persistedState, currentState) => {
         const persisted = (persistedState ?? {}) as Record<string, unknown>;
         const merged = { ...currentState, ...persisted } as TradeStore;
@@ -1518,6 +1579,22 @@ export const useTradeStore = create<TradeStore>()(
           merged.activeLayoutId = def.id;
         } else if (!merged.savedLayouts.some((l) => l.id === merged.activeLayoutId)) {
           merged.activeLayoutId = merged.savedLayouts[0].id;
+        }
+        const urlLayoutId = getLayoutIdFromUrl();
+        if (urlLayoutId) {
+          const target = merged.savedLayouts.find((l) => l.id === urlLayoutId);
+          if (target) {
+            const nextPanes = clonePanes(target.panes.length > 0 ? target.panes : DEFAULT_PANES);
+            const nextActivePaneId = nextPanes.some((p) => p.id === target.activePaneId)
+              ? target.activePaneId
+              : nextPanes[0].id;
+            merged.activeLayoutId = target.id;
+            merged.layout = target.layout;
+            merged.syncCrosshair = target.syncCrosshair;
+            merged.panes = nextPanes;
+            merged.activePaneId = nextActivePaneId;
+            merged.drawings = cloneDrawings(target.drawings);
+          }
         }
         if (typeof persisted.layoutAutosave !== 'boolean') {
           merged.layoutAutosave = true;

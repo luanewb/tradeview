@@ -4,7 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_TV_SUBTITLE_LABELS } from '../../constants/defaults';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { SavedChartLayout } from '../../types/trading';
-import { exportLayoutJsonFile } from '../../utils/layoutShare';
+import { exportLayoutJsonFile, openLayoutInNewTab } from '../../utils/layoutShare';
 import { StarIcon } from '../icons/TvIcons';
 
 function formatRelativeTime(ts: number): string {
@@ -37,6 +37,7 @@ export const LayoutManagerModal: React.FC = () => {
     savedLayouts,
     activeLayoutId,
     selectSavedLayout,
+    touchSavedLayout,
     createSavedLayout,
     renameSavedLayout,
     duplicateSavedLayout,
@@ -51,6 +52,7 @@ export const LayoutManagerModal: React.FC = () => {
       savedLayouts: s.savedLayouts,
       activeLayoutId: s.activeLayoutId,
       selectSavedLayout: s.selectSavedLayout,
+      touchSavedLayout: s.touchSavedLayout,
       createSavedLayout: s.createSavedLayout,
       renameSavedLayout: s.renameSavedLayout,
       duplicateSavedLayout: s.duplicateSavedLayout,
@@ -213,7 +215,16 @@ export const LayoutManagerModal: React.FC = () => {
                   }}
                   onClick={() => {
                     if (isEditing) return;
-                    selectSavedLayout(entry.id);
+                    touchSavedLayout(entry.id);
+                    const opened = openLayoutInNewTab(entry.id);
+                    if (!opened) {
+                      selectSavedLayout(entry.id);
+                      pushNotification(
+                        'Popup blocked',
+                        `Opened "${entry.name}" in current tab (allow popups to open in a new tab)`,
+                        'info'
+                      );
+                    }
                     setOpen(false);
                   }}
                 >

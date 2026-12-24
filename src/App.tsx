@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { type ChartPaneHandle } from './components/ChartPane/ChartPane';
+import { TabTitleSync } from './components/Common/TabTitleSync';
 import { DrawingToolbar } from './components/DrawingToolbar/DrawingToolbar';
 import { FavoritesToolbar } from './components/DrawingToolbar/FavoritesToolbar';
 import { AlertModal } from './components/Modals/AlertModal';
@@ -18,7 +19,7 @@ import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { MultiChartGrid } from './components/Workspace/MultiChartGrid';
 import { fetch24hTickers, tickerWS } from './services/binance';
 import { getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
-import { decodeLayoutFromHash } from './utils/layoutShare';
+import { decodeLayoutFromHash, syncLayoutIdInUrl } from './utils/layoutShare';
 
 export const App: React.FC = () => {
   const {
@@ -26,6 +27,7 @@ export const App: React.FC = () => {
     activeWatchlist,
     panes,
     activePaneId,
+    activeLayoutId,
     upsertTickers,
     setActiveTool,
     selectedDrawingId,
@@ -42,6 +44,7 @@ export const App: React.FC = () => {
       activeWatchlist: s.watchlists.find((w) => w.id === s.activeWatchlistId) ?? s.watchlists[0],
       panes: s.panes,
       activePaneId: s.activePaneId,
+      activeLayoutId: s.activeLayoutId,
       upsertTickers: s.upsertTickers,
       setActiveTool: s.setActiveTool,
       selectedDrawingId: s.selectedDrawingId,
@@ -104,6 +107,29 @@ export const App: React.FC = () => {
       }
     }
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    syncLayoutIdInUrl(useTradeStore.getState().activeLayoutId);
+  }, []);
+
+  // Keep URL ?layout=<id> aligned with active layout in this tab
+  useEffect(() => {
+    syncLayoutIdInUrl(activeLayoutId);
+  }, [activeLayoutId]);
+
+  // Sync savedLayouts across browser tabs without clobbering this tab's active layout
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== 'tradeview-storage-v1' || !e.newValue) return;
+      try {
+        const parsed = JSON.parse(e.newValue) as { state?: { savedLayouts?: unknown } };
+        if (Array.isArray(parsed?.state?.savedLayouts)) {
+          useTradeStore.getState().syncSavedLayoutsFromStorage(parsed.state.savedLayouts);
+        }
+      } catch {
+        // Ignore malformed storage payload
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   // Global TradingView keyboard shortcuts
@@ -218,6 +244,7 @@ export const App: React.FC = () => {
       style={{ backgroundColor: 'var(--tv-gutter)' }}
     >
       {/* Top Toolbar */}
+      <TabTitleSync />
       <TopBar onScreenshot={handleScreenshot} />
 
       {/* Main Content Area */}

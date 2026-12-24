@@ -104,3 +104,29 @@ export function exportCandlesCsv(symbol: string, interval: Interval, candles: Ca
   link.click();
   URL.revokeObjectURL(url);
 }
+
+export function getLayoutIdFromUrl(): string | null {
+  if (typeof window === 'undefined') return null;
+  return new URLSearchParams(window.location.search).get('layout');
+}
+
+export function buildLayoutUrl(layoutId: string): string {
+  const url = new URL(window.location.href);
+  url.searchParams.set('layout', layoutId);
+  url.hash = '';
+  return url.toString();
+}
+
+export function syncLayoutIdInUrl(layoutId: string): void {
+  if (typeof window === 'undefined') return;
+  if (window.location.hash.startsWith('#layout=')) return;
+  const url = new URL(window.location.href);
+  if (url.searchParams.get('layout') === layoutId) return;
+  url.searchParams.set('layout', layoutId);
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+}
+
+export function openLayoutInNewTab(layoutId: string): boolean {
+  const opened = window.open(buildLayoutUrl(layoutId), '_blank');
+  return Boolean(opened);
+}
