@@ -464,3 +464,60 @@ export const GannFanIcon: React.FC<IconProps> = ({ size = 28, className }) => (
     <circle cx="21.2" cy="6.5" r="1.9" fill="none" />
   </svg>
 );
+
+export const LongPositionIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="6" cy="6.5" r="2.1" fill="none" />
+    <path d="M8.1 6.5H23" />
+    <path d="M5 14H23" />
+    <circle cx="6" cy="21.5" r="2.1" fill="none" />
+    <path d="M8.1 21.5H23" />
+    <path d="M12.6 9.3V12.5H15.4" strokeWidth="1.4" />
+  </svg>
+);
+
+export const ShortPositionIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="6" cy="6.5" r="2.1" fill="none" />
+    <path d="M8.1 6.5H23" />
+    <path d="M5 14H23" />
+    <circle cx="6" cy="21.5" r="2.1" fill="none" />
+    <path d="M8.1 21.5H23" />
+    <path d="M15.4 16.5c0-.7-.6-1.1-1.4-1.1s-1.4.4-1.4 1c0 .7.6.9 1.4 1.1s1.4.4 1.4 1.1c0 .6-.6 1-1.4 1s-1.4-.4-1.4-1.1" strokeWidth="1.3" />
+  </svg>
+);
+
+export const PriceRangeIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6 6.5H19.9" />
+    <circle cx="22" cy="6.5" r="2.1" fill="none" />
+    <circle cx="6" cy="21.5" r="2.1" fill="none" />
+    <path d="M8.1 21.5H22" />
+    <path d="M14 19.5V8.5" />
+    <path d="M10.8 11.7L14 8.5L17.2 11.7" />
+  </svg>
+);
+
+export const DateRangeIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.5 6V19.9" />
+    <circle cx="6.5" cy="22" r="2.1" fill="none" />
+    <circle cx="21.5" cy="6" r="2.1" fill="none" />
+    <path d="M21.5 8.1V22" />
+    <path d="M8.5 14H19.5" />
+    <path d="M16.3 10.8L19.5 14L16.3 17.2" />
+  </svg>
+);
+
+export const VolumeProfileIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="6" cy="6" r="1.9" fill="none" />
+    <circle cx="6" cy="22" r="1.9" fill="none" />
+    <path d="M6 7.9V20.1" />
+    <path d="M8.5 8H15" strokeWidth="2.1" />
+    <path d="M8.5 11.2H18.5" strokeWidth="2.1" />
+    <path d="M8.5 14.4H23" strokeWidth="2.3" />
+    <path d="M8.5 17.6H17" strokeWidth="2.1" />
+    <path d="M8.5 20.8H13.5" strokeWidth="2.1" />
+  </svg>
+);

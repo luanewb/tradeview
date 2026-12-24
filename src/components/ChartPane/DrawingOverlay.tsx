@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
 import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
-import { getRequiredPointCount, isFibGannTool } from '../../constants/drawingTools';
+import { getRequiredPointCount, isFibGannTool, isPositionTool } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
   Candle,
@@ -48,10 +48,14 @@ function buildDraftObject(
     activeTool === 'hray' ||
     activeTool === 'vline' ||
     activeTool === 'crossline' ||
-    activeTool === 'text'
+    activeTool === 'text' ||
+    activeTool === 'long_position' ||
+    activeTool === 'short_position'
   ) {
     return null;
   }
+  const isRange = activeTool === 'price_range' || activeTool === 'date_range';
+  const isVp = activeTool === 'volume_profile';
   return {
     id: 'draft',
     symbol,
@@ -62,8 +66,21 @@ function buildDraftObject(
     lineWidth: isFibGannTool(activeTool) ? 1 : 1.5,
     lineStyle: 'solid',
     showBackground: true,
-    bgOpacity: 12,
+    bgOpacity: isRange ? 16 : 12,
     showLabels: true,
+    ...(isVp
+      ? {
+          vpRows: 24,
+          vpValueAreaPct: 70,
+          vpWidthPct: 30,
+          vpPlacement: 'left' as const,
+          vpUpColor: '#2962FF',
+          vpDownColor: '#F2A900',
+          vpPocColor: '#F23645',
+          vpShowPoc: true,
+          vpShowVa: true,
+        }
+      : {}),
     visible: true,
     locked: false,
   };
@@ -286,6 +303,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
       const originalPoints = hit.drawing.points.map((p) => ({ ...p }));
       const drawingId = hit.drawing.id;
+      const drawingTool = hit.drawing.tool;
       const handleIdx = hit.handleIdx;
 
       // Record undo history snapshot once before dragging
@@ -319,6 +337,41 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             },
             false
           );
+        } else if (isPositionTool(drawingTool) && originalPoints.length >= 3) {
+          const nextPts = originalPoints.map((p) => ({ ...p }));
+          const isLong = drawingTool === 'long_position';
+          const minGap = Math.max(Math.abs(originalPoints[0].price) * 1e-5, 1e-8);
+          if (handleIdx === 0) {
+            const nextTime = Math.min(pt.time, originalPoints[1].time - latest.stepSec);
+            const lo = isLong
+              ? originalPoints[2].price + minGap
+              : originalPoints[1].price + minGap;
+            const hi = isLong
+              ? originalPoints[1].price - minGap
+              : originalPoints[2].price - minGap;
+            nextPts[0] = { time: nextTime, price: Math.max(lo, Math.min(hi, pt.price)) };
+            nextPts[2] = { ...nextPts[2], time: nextTime };
+          } else if (handleIdx === 1) {
+            nextPts[1] = {
+              ...nextPts[1],
+              price: isLong
+                ? Math.max(originalPoints[0].price + minGap, pt.price)
+                : Math.min(originalPoints[0].price - minGap, pt.price),
+            };
+          } else if (handleIdx === 2) {
+            nextPts[2] = {
+              ...nextPts[2],
+              price: isLong
+                ? Math.min(originalPoints[0].price - minGap, pt.price)
+                : Math.max(originalPoints[0].price + minGap, pt.price),
+            };
+          } else if (handleIdx === 3) {
+            nextPts[1] = {
+              ...nextPts[1],
+              time: Math.max(pt.time, originalPoints[0].time + latest.stepSec),
+            };
+          }
+          updateDrawing(drawingId, { points: nextPts }, false);
         } else {
           const nextPts = originalPoints.map((p) => ({ ...p }));
           nextPts[handleIdx] = pt;
@@ -427,6 +480,43 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       return;
     }
 
+    if (activeTool === 'long_position' || activeTool === 'short_position') {
+      const pAbove = mainSeries.coordinateToPrice(Math.max(4, xy.y - 45));
+      const pBelow = mainSeries.coordinateToPrice(Math.min(height - 4, xy.y + 45));
+      const pxRisk =
+        pAbove !== null && pBelow !== null ? Math.abs(Number(pAbove) - Number(pBelow)) / 2 : 0;
+      const risk =
+        pxRisk > 0 && Number.isFinite(pxRisk)
+          ? pxRisk
+          : Math.max(Math.abs(pt.price) * 0.01, 1e-6);
+      const reward = risk * 2;
+      const tpPrice =
+        activeTool === 'long_position' ? pt.price + reward : Math.max(1e-8, pt.price - reward);
+      const slPrice =
+        activeTool === 'long_position' ? Math.max(1e-8, pt.price - risk) : pt.price + risk;
+      const endTime = pt.time + 20 * stepSec;
+
+      addDrawing({
+        id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        symbol,
+        tool: activeTool,
+        points: [pt, { time: endTime, price: tpPrice }, { time: pt.time, price: slPrice }],
+        color: '#787B86',
+        opacity: 100,
+        lineWidth: 1,
+        lineStyle: 'solid',
+        profitColor: '#089981',
+        stopColor: '#F23645',
+        showBackground: true,
+        bgOpacity: 20,
+        showLabels: true,
+        showPriceLabel: true,
+        visible: true,
+        locked: false,
+      });
+      return;
+    }
+
     if (activeTool === 'text') {
       const id = `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       addDrawing({
@@ -455,6 +545,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     } else {
       const finalPts = [...draftPointsRef.current, pt];
       const fibGann = isFibGannTool(activeTool);
+      const isRange = activeTool === 'price_range' || activeTool === 'date_range';
+      const isVp = activeTool === 'volume_profile';
       draftPointsRef.current = [];
       hoverPointRef.current = null;
       primitiveRef.current?.setDraft(null);
@@ -465,10 +557,25 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         points: finalPts,
         color: '#2962FF',
         opacity: 100,
-        lineWidth: fibGann ? 1 : 2,
+        lineWidth: fibGann ? 1 : isRange || isVp ? 1.5 : 2,
         lineStyle: 'solid',
         showPriceLabel: true,
         ...(fibGann ? { showBackground: true, bgOpacity: 12, showLabels: true } : {}),
+        ...(isRange ? { showBackground: true, bgOpacity: 16, showLabels: true } : {}),
+        ...(isVp
+          ? {
+              showLabels: true,
+              vpRows: 24,
+              vpValueAreaPct: 70,
+              vpWidthPct: 30,
+              vpPlacement: 'left' as const,
+              vpUpColor: '#2962FF',
+              vpDownColor: '#F2A900',
+              vpPocColor: '#F23645',
+              vpShowPoc: true,
+              vpShowVa: true,
+            }
+          : {}),
         visible: true,
         locked: false,
       });

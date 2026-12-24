@@ -13,6 +13,11 @@ import {
   Unlock,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
+import {
+  computePositionTargetForRR,
+  getPositionRR,
+  isPositionTool,
+} from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { DrawingObject } from '../../types/trading';
 import { TvColorPicker } from '../Common/TvColorPicker';
@@ -21,7 +26,16 @@ interface DrawingStyleToolbarProps {
   drawing: DrawingObject;
 }
 
-type PopoverType = 'template' | 'lineColor' | 'textColor' | 'width' | 'style' | 'more' | null;
+type PopoverType =
+  | 'template'
+  | 'lineColor'
+  | 'textColor'
+  | 'profitColor'
+  | 'stopColor'
+  | 'width'
+  | 'style'
+  | 'more'
+  | null;
 
 export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawing }) => {
   const {
@@ -56,6 +70,35 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
   const [tplName, setTplName] = useState('');
   const [dragging, setDragging] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
+  const rrFocusedRef = useRef(false);
+  const isPos = isPositionTool(drawing.tool);
+  const currentRR = isPos ? getPositionRR(drawing) : null;
+  const [rrInput, setRrInput] = useState<string>(() =>
+    currentRR !== null ? String(Number(currentRR.toFixed(2))) : ''
+  );
+
+  useEffect(() => {
+    if (!isPos || rrFocusedRef.current) return;
+    setRrInput(currentRR !== null ? String(Number(currentRR.toFixed(2))) : '');
+  }, [isPos, currentRR]);
+
+  const applyRR = (raw: string, recordUndo: boolean) => {
+    const val = Number(raw);
+    if (!Number.isFinite(val) || val <= 0 || drawing.points.length < 3) return;
+    const nextTp = computePositionTargetForRR(drawing, val);
+    if (nextTp === null || !Number.isFinite(nextTp)) return;
+    updateDrawing(
+      drawing.id,
+      {
+        points: [
+          drawing.points[0],
+          { ...drawing.points[1], price: nextTp },
+          drawing.points[2],
+        ],
+      },
+      recordUndo
+    );
+  };
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -234,6 +277,131 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
           </div>
         )}
       </div>
+
+      {/* Inline RR input & quick TP/SL colors for Long/Short Position */}
+      {isPos && (
+        <>
+          <div
+            className="mx-0.5 flex h-[28px] items-center gap-1 rounded px-1.5"
+            style={{
+              backgroundColor: 'var(--tv-bg-panel)',
+              border: '1px solid var(--tv-border-strong)',
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+            title="Risk/Reward ratio (auto-adjusts Take Profit)"
+          >
+            <span
+              className="text-[10.5px] font-semibold tracking-wide"
+              style={{ color: 'var(--tv-text-secondary)' }}
+            >
+              RR
+            </span>
+            <input
+              type="number"
+              step="0.1"
+              min="0.1"
+              value={rrInput}
+              onFocus={() => {
+                rrFocusedRef.current = true;
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                setRrInput(next);
+                applyRR(next, false);
+              }}
+              onBlur={(e) => {
+                rrFocusedRef.current = false;
+                const val = Number(e.target.value);
+                if (Number.isFinite(val) && val > 0) {
+                  applyRR(e.target.value, true);
+                  setRrInput(String(Number(val.toFixed(2))));
+                } else if (currentRR !== null) {
+                  setRrInput(String(Number(currentRR.toFixed(2))));
+                }
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') {
+                  applyRR(e.currentTarget.value, true);
+                  e.currentTarget.blur();
+                } else if (e.key === 'Escape') {
+                  rrFocusedRef.current = false;
+                  if (currentRR !== null) {
+                    setRrInput(String(Number(currentRR.toFixed(2))));
+                  }
+                  e.currentTarget.blur();
+                }
+              }}
+              className="h-[22px] w-[54px] bg-transparent text-right text-[12px] font-medium tabular-nums outline-none"
+              style={{ color: 'var(--tv-text-bright)' }}
+              data-testid="dst-rr-input"
+            />
+          </div>
+
+          <div className="relative">
+            <button
+              type="button"
+              className={btnCls(openPop === 'profitColor')}
+              onClick={() => togglePop('profitColor')}
+              title="Profit color"
+              data-testid="dst-profit-color-btn"
+            >
+              <span
+                className="h-4 w-4 rounded-sm border"
+                style={{
+                  backgroundColor: drawing.profitColor ?? '#089981',
+                  borderColor: 'var(--tv-border-strong)',
+                }}
+              />
+            </button>
+            {openPop === 'profitColor' && (
+              <div className="absolute left-0 top-[36px] z-50">
+                <TvColorPicker
+                  color={drawing.profitColor ?? '#089981'}
+                  opacity={drawing.bgOpacity ?? 20}
+                  onChangeColor={(hex) => updateDrawing(drawing.id, { profitColor: hex }, true)}
+                  onChangeOpacity={(op) =>
+                    updateDrawing(drawing.id, { bgOpacity: Math.min(60, op) }, false)
+                  }
+                  testId="profit-color-picker"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="relative">
+            <button
+              type="button"
+              className={btnCls(openPop === 'stopColor')}
+              onClick={() => togglePop('stopColor')}
+              title="Stop color"
+              data-testid="dst-stop-color-btn"
+            >
+              <span
+                className="h-4 w-4 rounded-sm border"
+                style={{
+                  backgroundColor: drawing.stopColor ?? '#F23645',
+                  borderColor: 'var(--tv-border-strong)',
+                }}
+              />
+            </button>
+            {openPop === 'stopColor' && (
+              <div className="absolute left-0 top-[36px] z-50">
+                <TvColorPicker
+                  color={drawing.stopColor ?? '#F23645'}
+                  opacity={drawing.bgOpacity ?? 20}
+                  onChangeColor={(hex) => updateDrawing(drawing.id, { stopColor: hex }, true)}
+                  onChangeOpacity={(op) =>
+                    updateDrawing(drawing.id, { bgOpacity: Math.min(60, op) }, false)
+                  }
+                  testId="stop-color-picker"
+                />
+              </div>
+            )}
+          </div>
+        </>
+      )}
 
       {/* Line Color */}
       <div className="relative">

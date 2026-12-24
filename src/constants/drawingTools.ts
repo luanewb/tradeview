@@ -1,4 +1,4 @@
-import type { DrawingTool, FavoriteDrawingTool, FibLevelConfig } from '../types/trading';
+import type { DrawingObject, DrawingTool, FavoriteDrawingTool, FibLevelConfig } from '../types/trading';
 
 export const FIB_TOOL_IDS: FavoriteDrawingTool[] = [
   'fibonacci',
@@ -23,10 +23,50 @@ export const GANN_TOOL_IDS: FavoriteDrawingTool[] = [
 
 export const FIB_GANN_TOOL_IDS: FavoriteDrawingTool[] = [...FIB_TOOL_IDS, ...GANN_TOOL_IDS];
 
+export const FORECASTING_TOOL_IDS: FavoriteDrawingTool[] = ['long_position', 'short_position'];
+
+export const MEASURER_TOOL_IDS: FavoriteDrawingTool[] = ['price_range', 'date_range'];
+
+export const VOLUME_TOOL_IDS: FavoriteDrawingTool[] = ['volume_profile'];
+
+export const PROJECTION_GROUP_TOOL_IDS: FavoriteDrawingTool[] = [
+  ...FORECASTING_TOOL_IDS,
+  ...MEASURER_TOOL_IDS,
+  ...VOLUME_TOOL_IDS,
+];
+
 const FIB_GANN_SET = new Set<string>(FIB_GANN_TOOL_IDS);
+const PROJECTION_GROUP_SET = new Set<string>(PROJECTION_GROUP_TOOL_IDS);
 
 export function isFibGannTool(tool: DrawingTool): boolean {
   return FIB_GANN_SET.has(tool);
+}
+
+export function isPositionTool(tool: DrawingTool): boolean {
+  return tool === 'long_position' || tool === 'short_position';
+}
+
+export function isProjectionGroupTool(tool: DrawingTool): boolean {
+  return PROJECTION_GROUP_SET.has(tool);
+}
+
+export function getPositionRR(d: DrawingObject): number | null {
+  if (!isPositionTool(d.tool) || d.points.length < 3) return null;
+  const risk = Math.abs(d.points[0].price - d.points[2].price);
+  const reward = Math.abs(d.points[1].price - d.points[0].price);
+  if (risk <= 0 || !Number.isFinite(risk) || !Number.isFinite(reward)) return null;
+  return reward / risk;
+}
+
+export function computePositionTargetForRR(d: DrawingObject, rr: number): number | null {
+  if (!isPositionTool(d.tool) || d.points.length < 3 || !Number.isFinite(rr) || rr <= 0) {
+    return null;
+  }
+  const entry = d.points[0].price;
+  const sl = d.points[2].price;
+  const risk = Math.abs(entry - sl);
+  if (risk <= 0 || !Number.isFinite(risk)) return null;
+  return d.tool === 'long_position' ? entry + risk * rr : entry - risk * rr;
 }
 
 export function getRequiredPointCount(tool: Exclude<DrawingTool, 'cursor'>): 1 | 2 | 3 {
@@ -35,7 +75,9 @@ export function getRequiredPointCount(tool: Exclude<DrawingTool, 'cursor'>): 1 |
     tool === 'hray' ||
     tool === 'vline' ||
     tool === 'crossline' ||
-    tool === 'text'
+    tool === 'text' ||
+    tool === 'long_position' ||
+    tool === 'short_position'
   ) {
     return 1;
   }
@@ -77,6 +119,11 @@ export const DRAWING_TOOL_NAMES: Record<Exclude<DrawingTool, 'cursor'>, string> 
   gann_square_fixed: 'Gann square fixed',
   gann_square: 'Gann square',
   gann_fan: 'Gann fan',
+  long_position: 'Long position',
+  short_position: 'Short position',
+  price_range: 'Price range',
+  date_range: 'Date range',
+  volume_profile: 'Fixed range volume profile',
   measure: 'Measure',
   text: 'Text',
 };
@@ -267,7 +314,9 @@ export function toolSupportsExtend(tool: DrawingTool): boolean {
     tool === 'trendangle' ||
     tool === 'fibonacci' ||
     tool === 'fib_extension' ||
-    tool === 'fib_channel'
+    tool === 'fib_channel' ||
+    tool === 'price_range' ||
+    tool === 'volume_profile'
   );
 }
 

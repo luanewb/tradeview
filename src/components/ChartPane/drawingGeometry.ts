@@ -27,6 +27,177 @@ export interface DrawingHitResult {
   distance: number;
 }
 
+export interface VolumeProfileRow {
+  priceLow: number;
+  priceHigh: number;
+  upVol: number;
+  downVol: number;
+  totalVol: number;
+}
+
+export interface VolumeProfileResult {
+  minPrice: number;
+  maxPrice: number;
+  totalVol: number;
+  maxRowVol: number;
+  pocIdx: number;
+  pocPrice: number;
+  vaLowIdx: number;
+  vaHighIdx: number;
+  vahPrice: number;
+  valPrice: number;
+  rows: VolumeProfileRow[];
+}
+
+export function computeVolumeProfile(
+  candles: Candle[],
+  tStart: number,
+  tEnd: number,
+  rowCount = 24,
+  vaPct = 70
+): VolumeProfileResult | null {
+  if (candles.length === 0) return null;
+  const loT = Math.min(tStart, tEnd);
+  const hiT = Math.max(tStart, tEnd);
+
+  let minPrice = Infinity;
+  let maxPrice = -Infinity;
+  const rangeCandles: Candle[] = [];
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    if (c.time >= loT && c.time <= hiT) {
+      rangeCandles.push(c);
+      if (c.low < minPrice) minPrice = c.low;
+      if (c.high > maxPrice) maxPrice = c.high;
+    }
+  }
+  if (rangeCandles.length === 0 || !Number.isFinite(minPrice) || !Number.isFinite(maxPrice)) {
+    return null;
+  }
+  if (maxPrice <= minPrice) {
+    const eps = Math.max(Math.abs(minPrice) * 0.001, 1e-6);
+    maxPrice = minPrice + eps;
+  }
+
+  const count = Math.max(6, Math.min(120, Math.round(rowCount)));
+  const step = (maxPrice - minPrice) / count;
+  const rows: VolumeProfileRow[] = [];
+  for (let i = 0; i < count; i++) {
+    rows.push({
+      priceLow: minPrice + i * step,
+      priceHigh: minPrice + (i + 1) * step,
+      upVol: 0,
+      downVol: 0,
+      totalVol: 0,
+    });
+  }
+
+  let totalVol = 0;
+  for (let i = 0; i < rangeCandles.length; i++) {
+    const c = rangeCandles[i];
+    const vol = c.volume > 0 ? c.volume : 0;
+    if (vol === 0) continue;
+    totalVol += vol;
+    const isUp = c.close >= c.open;
+    const cRange = c.high - c.low;
+    if (cRange <= 0) {
+      const idx = Math.max(0, Math.min(count - 1, Math.floor((c.close - minPrice) / step)));
+      if (isUp) rows[idx].upVol += vol;
+      else rows[idx].downVol += vol;
+      rows[idx].totalVol += vol;
+      continue;
+    }
+    const startIdx = Math.max(0, Math.min(count - 1, Math.floor((c.low - minPrice) / step)));
+    const endIdx = Math.max(0, Math.min(count - 1, Math.floor((c.high - minPrice) / step)));
+    for (let r = startIdx; r <= endIdx; r++) {
+      const overlap = Math.min(c.high, rows[r].priceHigh) - Math.max(c.low, rows[r].priceLow);
+      if (overlap <= 0) continue;
+      const portion = vol * (overlap / cRange);
+      if (isUp) rows[r].upVol += portion;
+      else rows[r].downVol += portion;
+      rows[r].totalVol += portion;
+    }
+  }
+
+  let pocIdx = 0;
+  let maxRowVol = 0;
+  for (let i = 0; i < count; i++) {
+    if (rows[i].totalVol > maxRowVol) {
+      maxRowVol = rows[i].totalVol;
+      pocIdx = i;
+    }
+  }
+  const pocPrice = (rows[pocIdx].priceLow + rows[pocIdx].priceHigh) / 2;
+
+  let vaLowIdx = pocIdx;
+  let vaHighIdx = pocIdx;
+  let accVol = rows[pocIdx].totalVol;
+  const targetVol = totalVol * Math.max(0.1, Math.min(1, vaPct / 100));
+
+  while (accVol < targetVol && (vaLowIdx > 0 || vaHighIdx < count - 1)) {
+    let upSum = 0;
+    let upStep = 0;
+    if (vaHighIdx < count - 1) {
+      upSum += rows[vaHighIdx + 1].totalVol;
+      upStep = 1;
+      if (vaHighIdx + 2 < count) {
+        upSum += rows[vaHighIdx + 2].totalVol;
+        upStep = 2;
+      }
+    }
+    let downSum = 0;
+    let downStep = 0;
+    if (vaLowIdx > 0) {
+      downSum += rows[vaLowIdx - 1].totalVol;
+      downStep = 1;
+      if (vaLowIdx - 2 >= 0) {
+        downSum += rows[vaLowIdx - 2].totalVol;
+        downStep = 2;
+      }
+    }
+    if (upStep === 0 && downStep === 0) break;
+    if (upStep > 0 && (downStep === 0 || upSum >= downSum)) {
+      accVol += upSum;
+      vaHighIdx += upStep;
+    } else {
+      accVol += downSum;
+      vaLowIdx -= downStep;
+    }
+  }
+
+  return {
+    minPrice,
+    maxPrice,
+    totalVol,
+    maxRowVol,
+    pocIdx,
+    pocPrice,
+    vaLowIdx,
+    vaHighIdx,
+    vahPrice: rows[vaHighIdx].priceHigh,
+    valPrice: rows[vaLowIdx].priceLow,
+    rows,
+  };
+}
+
+export function getVolumeProfileMidY(
+  d: DrawingObject,
+  series: ISeriesApi<SeriesType>,
+  candles: Candle[]
+): number | undefined {
+  if (d.tool !== 'volume_profile' || d.points.length < 2) return undefined;
+  const vp = computeVolumeProfile(
+    candles,
+    d.points[0].time,
+    d.points[1].time,
+    d.vpRows ?? 24,
+    d.vpValueAreaPct ?? 70
+  );
+  if (!vp) return undefined;
+  const y = series.priceToCoordinate((vp.minPrice + vp.maxPrice) / 2);
+  return y !== null && Number.isFinite(y) ? y : undefined;
+}
+
 export const PHI = 1.61803398875;
 
 export function formatDuration(sec: number): string {
@@ -316,7 +487,8 @@ export function getHandlePositions(
   d: DrawingObject,
   coords: XY[],
   width: number,
-  height: number
+  height: number,
+  vpMidY?: number
 ): HandlePos[] {
   if (coords.length === 0) return [];
   if (d.tool === 'hline') {
@@ -338,7 +510,24 @@ export function getHandlePositions(
   if (d.tool === 'text') {
     return [];
   }
-  if (d.tool === 'rectangle') {
+  if (d.tool === 'long_position' || d.tool === 'short_position') {
+    if (coords.length < 3) return [];
+    return [
+      { x: coords[0].x, y: coords[0].y, idx: 0, cursor: 'move' },
+      { x: coords[0].x, y: coords[1].y, idx: 1, cursor: 'ns-resize' },
+      { x: coords[0].x, y: coords[2].y, idx: 2, cursor: 'ns-resize' },
+      { x: coords[1].x, y: coords[0].y, idx: 3, cursor: 'ew-resize' },
+    ];
+  }
+  if (d.tool === 'volume_profile') {
+    if (coords.length < 2) return [];
+    const hy = vpMidY !== undefined ? vpMidY : (coords[0].y + coords[1].y) / 2;
+    return [
+      { x: coords[0].x, y: hy, idx: 0, cursor: 'ew-resize' },
+      { x: coords[1].x, y: hy, idx: 1, cursor: 'ew-resize' },
+    ];
+  }
+  if (d.tool === 'rectangle' || d.tool === 'price_range' || d.tool === 'date_range') {
     return coords.slice(0, 2).map((c, idx) => ({
       x: c.x,
       y: c.y,
@@ -469,7 +658,69 @@ function getDrawingBodyHitDistance(
     return dist <= 7 ? dist : null;
   }
 
-  if (d.tool === 'rectangle' || d.tool === 'measure') {
+  if (d.tool === 'long_position' || d.tool === 'short_position') {
+    if (coords.length < 3) return null;
+    const x1 = Math.min(coords[0].x, coords[1].x);
+    const x2 = Math.max(coords[0].x, coords[1].x);
+    const yMin = Math.min(coords[0].y, coords[1].y, coords[2].y);
+    const yMax = Math.max(coords[0].y, coords[1].y, coords[2].y);
+    return pointInRect(
+      x,
+      y,
+      x1 - 4,
+      yMin - 4,
+      Math.max(4, x2 - x1) + 8,
+      Math.max(4, yMax - yMin) + 8
+    )
+      ? 2
+      : null;
+  }
+
+  if (d.tool === 'price_range') {
+    const xStart = d.extendLeft ? 0 : Math.min(p1.x, p2.x);
+    const xEnd = d.extendRight ? width : Math.max(p1.x, p2.x);
+    const ry = Math.min(p1.y, p2.y);
+    const rw = Math.max(2, xEnd - xStart);
+    const rh = Math.max(2, Math.abs(p2.y - p1.y));
+    return pointInRect(x, y, xStart - 4, ry - 4, rw + 8, rh + 8) ? 2 : null;
+  }
+
+  if (d.tool === 'volume_profile') {
+    const xLeft = Math.min(p1.x, p2.x);
+    const xRight = Math.max(p1.x, p2.x);
+    const vp = computeVolumeProfile(
+      candles,
+      d.points[0].time,
+      d.points[1].time,
+      d.vpRows ?? 24,
+      d.vpValueAreaPct ?? 70
+    );
+    if (vp) {
+      const yTop = series.priceToCoordinate(vp.maxPrice);
+      const yBot = series.priceToCoordinate(vp.minPrice);
+      if (yTop !== null && yBot !== null) {
+        const ry = Math.min(yTop, yBot);
+        const rh = Math.max(4, Math.abs(yBot - yTop));
+        if (pointInRect(x, y, xLeft - 4, ry - 4, Math.max(8, xRight - xLeft) + 8, rh + 8)) {
+          return 2;
+        }
+      }
+      if (d.extendRight && d.vpShowPoc !== false) {
+        const yPoc = series.priceToCoordinate(vp.pocPrice);
+        if (yPoc !== null && x >= xLeft - 4 && Math.abs(y - yPoc) <= 6) {
+          return Math.abs(y - yPoc);
+        }
+      }
+      return null;
+    }
+    const rx = xLeft;
+    const ry = Math.min(p1.y, p2.y);
+    const rw = Math.max(8, xRight - xLeft);
+    const rh = Math.max(8, Math.abs(p2.y - p1.y));
+    return pointInRect(x, y, rx - 4, ry - 4, rw + 8, rh + 8) ? 2 : null;
+  }
+
+  if (d.tool === 'rectangle' || d.tool === 'measure' || d.tool === 'date_range') {
     const rx = Math.min(p1.x, p2.x);
     const ry = Math.min(p1.y, p2.y);
     const rw = Math.max(2, Math.abs(p2.x - p1.x));
@@ -699,7 +950,11 @@ export function hitTestDrawings(
       const coords = selected.points
         .map((pt) => pointToXY(pt, chart, series, candles, stepSec))
         .filter((c): c is XY => c !== null);
-      const handles = getHandlePositions(selected, coords, width, height);
+      const vpMidY =
+        selected.tool === 'volume_profile'
+          ? getVolumeProfileMidY(selected, series, candles)
+          : undefined;
+      const handles = getHandlePositions(selected, coords, width, height, vpMidY);
       let bestHandle: { handle: HandlePos; dist: number } | null = null;
       for (const h of handles) {
         const dist = Math.hypot(x - h.x, y - h.y);

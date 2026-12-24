@@ -5,6 +5,7 @@ import { useTradeStore } from '../../store/useTradeStore';
 import type { FavoriteDrawingTool } from '../../types/trading';
 import {
   CrossLineIcon,
+  DateRangeIcon,
   ExtendedLineIcon,
   FibArcsIcon,
   FibChannelIcon,
@@ -23,14 +24,18 @@ import {
   HorizontalLineIcon,
   HorizontalRayIcon,
   InfoLineIcon,
+  LongPositionIcon,
   MeasureIcon,
   PitchfanIcon,
+  PriceRangeIcon,
   RayIcon,
   RectangleIcon,
+  ShortPositionIcon,
   TextToolIcon,
   TrendAngleIcon,
   TrendLineIcon,
   VerticalLineIcon,
+  VolumeProfileIcon,
 } from '../icons/TvIcons';
 
 const TOOL_META: Record<FavoriteDrawingTool, { label: string; icon: React.ReactNode }> = {
@@ -58,6 +63,11 @@ const TOOL_META: Record<FavoriteDrawingTool, { label: string; icon: React.ReactN
   gann_square_fixed: { label: 'Gann square fixed', icon: <GannSquareFixedIcon size={24} /> },
   gann_square: { label: 'Gann square', icon: <GannSquareIcon size={24} /> },
   gann_fan: { label: 'Gann fan', icon: <GannFanIcon size={24} /> },
+  long_position: { label: 'Long position', icon: <LongPositionIcon size={24} /> },
+  short_position: { label: 'Short position', icon: <ShortPositionIcon size={24} /> },
+  price_range: { label: 'Price range', icon: <PriceRangeIcon size={24} /> },
+  date_range: { label: 'Date range', icon: <DateRangeIcon size={24} /> },
+  volume_profile: { label: 'Fixed range volume profile', icon: <VolumeProfileIcon size={24} /> },
   rectangle: { label: 'Rectangle', icon: <RectangleIcon size={24} /> },
   text: { label: 'Text', icon: <TextToolIcon size={24} /> },
   measure: { label: 'Measure', icon: <MeasureIcon size={24} /> },

@@ -4,9 +4,12 @@ import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
 import {
   DRAWING_TOOL_NAMES,
+  computePositionTargetForRR,
   formatGannRatio,
   getDefaultLevelsForTool,
+  getPositionRR,
   isFibGannTool,
+  isPositionTool,
   toolSupportsExtend,
   toolSupportsLevels,
   toolSupportsReverse,
@@ -135,8 +138,15 @@ export const DrawingSettingsModal: React.FC = () => {
   };
 
   const vis = drawing.visibility ?? DEFAULT_VIS;
+  const isPos = isPositionTool(drawing.tool);
+  const isRangeTool = drawing.tool === 'price_range' || drawing.tool === 'date_range';
+  const isVp = drawing.tool === 'volume_profile';
   const supportsPriceLabel =
-    drawing.tool === 'hline' || drawing.tool === 'hray' || drawing.tool === 'crossline';
+    drawing.tool === 'hline' ||
+    drawing.tool === 'hray' ||
+    drawing.tool === 'crossline' ||
+    isPos ||
+    isVp;
   const supportsExtend = toolSupportsExtend(drawing.tool);
   const fibGann = isFibGannTool(drawing.tool);
   const supportsReverse = toolSupportsReverse(drawing.tool);
@@ -320,17 +330,19 @@ export const DrawingSettingsModal: React.FC = () => {
 
               {supportsExtend && (
                 <div className="flex flex-col gap-2">
-                  <label className="flex cursor-pointer items-center gap-2.5">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(drawing.extendLeft)}
-                      onChange={(e) =>
-                        updateDrawing(drawing.id, { extendLeft: e.target.checked }, false)
-                      }
-                      className="h-4 w-4 accent-[#2962FF]"
-                    />
-                    <span>Extend left line</span>
-                  </label>
+                  {!isVp && (
+                    <label className="flex cursor-pointer items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(drawing.extendLeft)}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { extendLeft: e.target.checked }, false)
+                        }
+                        className="h-4 w-4 accent-[#2962FF]"
+                      />
+                      <span>Extend left line</span>
+                    </label>
+                  )}
                   <label className="flex cursor-pointer items-center gap-2.5">
                     <input
                       type="checkbox"
@@ -340,8 +352,290 @@ export const DrawingSettingsModal: React.FC = () => {
                       }
                       className="h-4 w-4 accent-[#2962FF]"
                     />
-                    <span>Extend right line</span>
+                    <span>{isVp ? 'Extend POC right' : 'Extend right line'}</span>
                   </label>
+                </div>
+              )}
+
+              {isPos && (
+                <div className="flex flex-col gap-3 pt-1">
+                  <div className="flex items-center justify-between">
+                    <span>Profit color</span>
+                    <input
+                      type="color"
+                      value={drawing.profitColor ?? '#089981'}
+                      onChange={(e) =>
+                        updateDrawing(drawing.id, { profitColor: e.target.value }, false)
+                      }
+                      className="h-[26px] w-[42px] cursor-pointer rounded border bg-transparent p-0"
+                      style={{ borderColor: 'var(--tv-border-strong)' }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Stop color</span>
+                    <input
+                      type="color"
+                      value={drawing.stopColor ?? '#F23645'}
+                      onChange={(e) =>
+                        updateDrawing(drawing.id, { stopColor: e.target.value }, false)
+                      }
+                      className="h-[26px] w-[42px] cursor-pointer rounded border bg-transparent p-0"
+                      style={{ borderColor: 'var(--tv-border-strong)' }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={drawing.showBackground !== false}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { showBackground: e.target.checked }, false)
+                        }
+                        className="h-4 w-4 accent-[#2962FF]"
+                      />
+                      <span>Background</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={0}
+                        max={60}
+                        step={1}
+                        disabled={drawing.showBackground === false}
+                        value={drawing.bgOpacity ?? 20}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { bgOpacity: Number(e.target.value) }, false)
+                        }
+                        className="w-[110px] accent-[#2962FF]"
+                      />
+                      <span
+                        className="w-[34px] text-right text-[11.5px] tabular-nums"
+                        style={{ color: 'var(--tv-text-secondary)' }}
+                      >
+                        {drawing.bgOpacity ?? 20}%
+                      </span>
+                    </div>
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={drawing.showLabels !== false}
+                      onChange={(e) =>
+                        updateDrawing(drawing.id, { showLabels: e.target.checked }, false)
+                      }
+                      className="h-4 w-4 accent-[#2962FF]"
+                    />
+                    <span>Show labels</span>
+                  </label>
+                </div>
+              )}
+
+              {isRangeTool && (
+                <div className="flex flex-col gap-3 pt-1">
+                  <div className="flex items-center justify-between gap-3">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={drawing.showBackground !== false}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { showBackground: e.target.checked }, false)
+                        }
+                        className="h-4 w-4 accent-[#2962FF]"
+                      />
+                      <span>Background</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={0}
+                        max={50}
+                        step={1}
+                        disabled={drawing.showBackground === false}
+                        value={drawing.bgOpacity ?? 16}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { bgOpacity: Number(e.target.value) }, false)
+                        }
+                        className="w-[110px] accent-[#2962FF]"
+                      />
+                      <span
+                        className="w-[34px] text-right text-[11.5px] tabular-nums"
+                        style={{ color: 'var(--tv-text-secondary)' }}
+                      >
+                        {drawing.bgOpacity ?? 16}%
+                      </span>
+                    </div>
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={drawing.showLabels !== false}
+                      onChange={(e) =>
+                        updateDrawing(drawing.id, { showLabels: e.target.checked }, false)
+                      }
+                      className="h-4 w-4 accent-[#2962FF]"
+                    />
+                    <span>Show labels</span>
+                  </label>
+                </div>
+              )}
+
+              {isVp && (
+                <div className="flex flex-col gap-2.5 pt-1">
+                  <div className="flex items-center justify-between">
+                    <span>Rows</span>
+                    <input
+                      type="number"
+                      min={6}
+                      max={100}
+                      step={1}
+                      value={drawing.vpRows ?? 24}
+                      onChange={(e) => {
+                        const v = Math.max(6, Math.min(100, Number(e.target.value) || 24));
+                        updateDrawing(drawing.id, { vpRows: v }, false);
+                      }}
+                      className="h-[28px] w-[78px] rounded px-2 text-right text-[12px] tabular-nums outline-none"
+                      style={{
+                        backgroundColor: 'var(--tv-bg-panel)',
+                        color: 'var(--tv-text-bright)',
+                        border: '1px solid var(--tv-border-strong)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Value Area %</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={100}
+                      step={1}
+                      value={drawing.vpValueAreaPct ?? 70}
+                      onChange={(e) => {
+                        const v = Math.max(10, Math.min(100, Number(e.target.value) || 70));
+                        updateDrawing(drawing.id, { vpValueAreaPct: v }, false);
+                      }}
+                      className="h-[28px] w-[78px] rounded px-2 text-right text-[12px] tabular-nums outline-none"
+                      style={{
+                        backgroundColor: 'var(--tv-bg-panel)',
+                        color: 'var(--tv-text-bright)',
+                        border: '1px solid var(--tv-border-strong)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Width %</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={100}
+                      step={5}
+                      value={drawing.vpWidthPct ?? 30}
+                      onChange={(e) => {
+                        const v = Math.max(10, Math.min(100, Number(e.target.value) || 30));
+                        updateDrawing(drawing.id, { vpWidthPct: v }, false);
+                      }}
+                      className="h-[28px] w-[78px] rounded px-2 text-right text-[12px] tabular-nums outline-none"
+                      style={{
+                        backgroundColor: 'var(--tv-bg-panel)',
+                        color: 'var(--tv-text-bright)',
+                        border: '1px solid var(--tv-border-strong)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Placement</span>
+                    <select
+                      value={drawing.vpPlacement ?? 'left'}
+                      onChange={(e) =>
+                        updateDrawing(
+                          drawing.id,
+                          { vpPlacement: e.target.value as 'left' | 'right' },
+                          false
+                        )
+                      }
+                      className="h-[28px] w-[78px] rounded px-2 text-[12px] outline-none"
+                      style={{
+                        backgroundColor: 'var(--tv-bg-panel)',
+                        color: 'var(--tv-text-bright)',
+                        border: '1px solid var(--tv-border-strong)',
+                      }}
+                    >
+                      <option value="left">Left</option>
+                      <option value="right">Right</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    <label className="flex flex-col items-center gap-1 text-[11px]">
+                      <span style={{ color: 'var(--tv-text-secondary)' }}>Up vol</span>
+                      <input
+                        type="color"
+                        value={drawing.vpUpColor ?? '#2962FF'}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { vpUpColor: e.target.value }, false)
+                        }
+                        className="h-[24px] w-full cursor-pointer rounded border bg-transparent p-0"
+                        style={{ borderColor: 'var(--tv-border-strong)' }}
+                      />
+                    </label>
+                    <label className="flex flex-col items-center gap-1 text-[11px]">
+                      <span style={{ color: 'var(--tv-text-secondary)' }}>Down vol</span>
+                      <input
+                        type="color"
+                        value={drawing.vpDownColor ?? '#F2A900'}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { vpDownColor: e.target.value }, false)
+                        }
+                        className="h-[24px] w-full cursor-pointer rounded border bg-transparent p-0"
+                        style={{ borderColor: 'var(--tv-border-strong)' }}
+                      />
+                    </label>
+                    <label className="flex flex-col items-center gap-1 text-[11px]">
+                      <span style={{ color: 'var(--tv-text-secondary)' }}>POC</span>
+                      <input
+                        type="color"
+                        value={drawing.vpPocColor ?? '#F23645'}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { vpPocColor: e.target.value }, false)
+                        }
+                        className="h-[24px] w-full cursor-pointer rounded border bg-transparent p-0"
+                        style={{ borderColor: 'var(--tv-border-strong)' }}
+                      />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-2 pt-1">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={drawing.vpShowPoc !== false}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { vpShowPoc: e.target.checked }, false)
+                        }
+                        className="h-4 w-4 accent-[#2962FF]"
+                      />
+                      <span>Show POC</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={drawing.vpShowVa !== false}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { vpShowVa: e.target.checked }, false)
+                        }
+                        className="h-4 w-4 accent-[#2962FF]"
+                      />
+                      <span>Show VAH/VAL</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={drawing.showLabels !== false}
+                        onChange={(e) =>
+                          updateDrawing(drawing.id, { showLabels: e.target.checked }, false)
+                        }
+                        className="h-4 w-4 accent-[#2962FF]"
+                      />
+                      <span>Show labels</span>
+                    </label>
+                  </div>
                 </div>
               )}
 
@@ -626,50 +920,216 @@ export const DrawingSettingsModal: React.FC = () => {
             </div>
           )}
 
-          {activeTab === 'coordinates' && (
-            <div className="flex flex-col gap-3">
-              {drawing.points.map((pt, idx) => {
-                const prec = getPricePrecision(pt.price);
+          {activeTab === 'coordinates' &&
+            (isPos && drawing.points.length >= 3 ? (
+              (() => {
+                const entry = drawing.points[0];
+                const tp = drawing.points[1];
+                const sl = drawing.points[2];
+                const prec = getPricePrecision(entry.price);
                 const step = Number((1 / Math.pow(10, prec)).toFixed(prec));
-                const barVal = timeToBarIndex(drawing.symbol, pt.time);
+                const rr = getPositionRR(drawing);
+                const tpDelta = tp.price - entry.price;
+                const tpPct = entry.price ? (tpDelta / entry.price) * 100 : 0;
+                const slDelta = sl.price - entry.price;
+                const slPct = entry.price ? (slDelta / entry.price) * 100 : 0;
+                const entryBar = timeToBarIndex(drawing.symbol, entry.time);
+                const endBar = timeToBarIndex(drawing.symbol, tp.time);
+
                 return (
-                  <div key={idx} className="flex items-center justify-between gap-3">
-                    <span className="shrink-0" style={{ color: 'var(--tv-text-secondary)' }}>
-                      #{idx + 1} (price, bar)
-                    </span>
-                    <div className="flex items-center gap-2">
+                  <div className="flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <span
+                        className="font-medium"
+                        style={{ color: 'var(--tv-text-bright)' }}
+                      >
+                        Risk/Reward (RR)
+                      </span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        value={rr !== null ? Number(rr.toFixed(2)) : ''}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          if (!Number.isFinite(val) || val <= 0) return;
+                          const nextTp = computePositionTargetForRR(drawing, val);
+                          if (nextTp === null) return;
+                          updateDrawing(
+                            drawing.id,
+                            { points: [entry, { ...tp, price: nextTp }, sl] },
+                            false
+                          );
+                        }}
+                        className="h-[34px] w-[124px] rounded-md px-2.5 text-right text-[13px] font-semibold tabular-nums outline-none focus:border-[#2962FF]"
+                        style={{
+                          backgroundColor: 'var(--tv-bg-panel)',
+                          color: 'var(--tv-text-bright)',
+                          border: '1px solid var(--tv-border-strong)',
+                        }}
+                        data-testid="pos-rr-input"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3">
+                      <span style={{ color: 'var(--tv-text-secondary)' }}>Entry price</span>
                       <input
                         type="number"
                         step={step}
-                        value={Number(pt.price.toFixed(prec))}
-                        onChange={(e) => updatePointPrice(idx, e.target.value)}
-                        className="h-[34px] w-[108px] rounded-md px-2.5 text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
+                        value={Number(entry.price.toFixed(prec))}
+                        onChange={(e) => updatePointPrice(0, e.target.value)}
+                        className="h-[34px] w-[124px] rounded-md px-2.5 text-right text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
                         style={{
                           backgroundColor: 'var(--tv-bg-panel)',
                           color: 'var(--tv-text-bright)',
                           border: '1px solid var(--tv-border-strong)',
                         }}
-                        data-testid={`coord-price-${idx}`}
+                        data-testid="pos-entry-price"
                       />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex flex-col">
+                        <span style={{ color: '#089981' }}>Profit level (TP)</span>
+                        <span className="text-[10.5px] tabular-nums" style={{ color: '#089981' }}>
+                          {tpDelta >= 0 ? '+' : ''}
+                          {tpDelta.toFixed(prec)} ({tpPct >= 0 ? '+' : ''}
+                          {tpPct.toFixed(2)}%)
+                        </span>
+                      </div>
                       <input
                         type="number"
-                        step={1}
-                        value={barVal}
-                        onChange={(e) => updatePointBar(idx, e.target.value)}
-                        className="h-[34px] w-[96px] rounded-md px-2.5 text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
+                        step={step}
+                        value={Number(tp.price.toFixed(prec))}
+                        onChange={(e) => updatePointPrice(1, e.target.value)}
+                        className="h-[34px] w-[124px] rounded-md px-2.5 text-right text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
                         style={{
                           backgroundColor: 'var(--tv-bg-panel)',
                           color: 'var(--tv-text-bright)',
                           border: '1px solid var(--tv-border-strong)',
                         }}
-                        data-testid={`coord-bar-${idx}`}
+                        data-testid="pos-tp-price"
                       />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex flex-col">
+                        <span style={{ color: '#F23645' }}>Stop level (SL)</span>
+                        <span className="text-[10.5px] tabular-nums" style={{ color: '#F23645' }}>
+                          {slDelta >= 0 ? '+' : ''}
+                          {slDelta.toFixed(prec)} ({slPct >= 0 ? '+' : ''}
+                          {slPct.toFixed(2)}%)
+                        </span>
+                      </div>
+                      <input
+                        type="number"
+                        step={step}
+                        value={Number(sl.price.toFixed(prec))}
+                        onChange={(e) => updatePointPrice(2, e.target.value)}
+                        className="h-[34px] w-[124px] rounded-md px-2.5 text-right text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
+                        style={{
+                          backgroundColor: 'var(--tv-bg-panel)',
+                          color: 'var(--tv-text-bright)',
+                          border: '1px solid var(--tv-border-strong)',
+                        }}
+                        data-testid="pos-sl-price"
+                      />
+                    </div>
+
+                    <div
+                      className="flex items-center justify-between gap-3 pt-2"
+                      style={{ borderTop: '1px solid var(--tv-border)' }}
+                    >
+                      <span style={{ color: 'var(--tv-text-secondary)' }}>Entry / End bar</span>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          step={1}
+                          value={entryBar}
+                          onChange={(e) => {
+                            const bar = Number(e.target.value);
+                            if (!Number.isFinite(bar)) return;
+                            const nextTime = barIndexToTime(drawing.symbol, bar, entry.time);
+                            updateDrawing(
+                              drawing.id,
+                              {
+                                points: [
+                                  { ...entry, time: nextTime },
+                                  tp,
+                                  { ...sl, time: nextTime },
+                                ],
+                              },
+                              false
+                            );
+                          }}
+                          className="h-[32px] w-[76px] rounded-md px-2 text-right text-[12.5px] tabular-nums outline-none focus:border-[#2962FF]"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-panel)',
+                            color: 'var(--tv-text-bright)',
+                            border: '1px solid var(--tv-border-strong)',
+                          }}
+                        />
+                        <input
+                          type="number"
+                          step={1}
+                          value={endBar}
+                          onChange={(e) => updatePointBar(1, e.target.value)}
+                          className="h-[32px] w-[76px] rounded-md px-2 text-right text-[12.5px] tabular-nums outline-none focus:border-[#2962FF]"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-panel)',
+                            color: 'var(--tv-text-bright)',
+                            border: '1px solid var(--tv-border-strong)',
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
                 );
-              })}
-            </div>
-          )}
+              })()
+            ) : (
+              <div className="flex flex-col gap-3">
+                {drawing.points.map((pt, idx) => {
+                  const prec = getPricePrecision(pt.price);
+                  const step = Number((1 / Math.pow(10, prec)).toFixed(prec));
+                  const barVal = timeToBarIndex(drawing.symbol, pt.time);
+                  return (
+                    <div key={idx} className="flex items-center justify-between gap-3">
+                      <span className="shrink-0" style={{ color: 'var(--tv-text-secondary)' }}>
+                        #{idx + 1} (price, bar)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          step={step}
+                          value={Number(pt.price.toFixed(prec))}
+                          onChange={(e) => updatePointPrice(idx, e.target.value)}
+                          className="h-[34px] w-[108px] rounded-md px-2.5 text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-panel)',
+                            color: 'var(--tv-text-bright)',
+                            border: '1px solid var(--tv-border-strong)',
+                          }}
+                          data-testid={`coord-price-${idx}`}
+                        />
+                        <input
+                          type="number"
+                          step={1}
+                          value={barVal}
+                          onChange={(e) => updatePointBar(idx, e.target.value)}
+                          className="h-[34px] w-[96px] rounded-md px-2.5 text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-panel)',
+                            color: 'var(--tv-text-bright)',
+                            border: '1px solid var(--tv-border-strong)',
+                          }}
+                          data-testid={`coord-bar-${idx}`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
 
           {activeTab === 'visibility' && (
             <div className="flex flex-col gap-2.5">

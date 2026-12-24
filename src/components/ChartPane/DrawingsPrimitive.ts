@@ -12,7 +12,7 @@ import type {
   Time,
 } from 'lightweight-charts';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
-import { isFibGannTool } from '../../constants/drawingTools';
+import { getPositionRR, isFibGannTool, isPositionTool } from '../../constants/drawingTools';
 import type {
   Candle,
   DrawingObject,
@@ -20,15 +20,18 @@ import type {
   Interval,
   ThemeMode,
 } from '../../types/trading';
-import { formatPrice } from '../../utils/indicators';
+import { formatPrice, formatVolume } from '../../utils/indicators';
 import { drawFibGannCanvas } from './canvasFibGannRenderer';
 import {
   applyColorOpacity,
+  computeVolumeProfile,
   extendLine,
   formatDuration,
   getContrastTextColor,
   getHandlePositions,
   getLineDash,
+  getVolumeProfileMidY,
+  hexToRgba,
   hitTestDrawings,
   pointToXY,
   timeToXCoord,
@@ -291,6 +294,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   }
 
   updateAllViews(): void {
+    this._syncAxisViews(false);
     for (const view of this._axisViews) {
       view.update();
     }
@@ -344,21 +348,63 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
   private _syncAxisViews(force: boolean): void {
     const st = this._state;
-    const items: DrawingPriceLabelItem[] = st.hideDrawings
-      ? []
-      : st.drawings
-          .filter(
-            (d) =>
-              (d.tool === 'hline' || d.tool === 'hray' || d.tool === 'crossline') &&
-              d.showPriceLabel !== false &&
-              d.points.length > 0
-          )
-          .map((d) => ({
+    const items: DrawingPriceLabelItem[] = [];
+    if (!st.hideDrawings) {
+      const candles = st.getCandles();
+      for (const d of st.drawings) {
+        if (d.showPriceLabel === false) continue;
+        if (
+          (d.tool === 'hline' || d.tool === 'hray' || d.tool === 'crossline') &&
+          d.points.length > 0
+        ) {
+          items.push({
             id: d.id,
             price: d.points[0].price,
             color: d.color,
             opacity: d.opacity ?? 100,
-          }));
+          });
+        } else if (isPositionTool(d.tool) && d.points.length >= 3) {
+          items.push({
+            id: `${d.id}-tp`,
+            price: d.points[1].price,
+            color: d.profitColor ?? '#089981',
+            opacity: 100,
+          });
+          items.push({
+            id: `${d.id}-entry`,
+            price: d.points[0].price,
+            color: d.color || '#787B86',
+            opacity: 100,
+          });
+          items.push({
+            id: `${d.id}-sl`,
+            price: d.points[2].price,
+            color: d.stopColor ?? '#F23645',
+            opacity: 100,
+          });
+        } else if (
+          d.tool === 'volume_profile' &&
+          d.vpShowPoc !== false &&
+          d.points.length >= 2
+        ) {
+          const vp = computeVolumeProfile(
+            candles,
+            d.points[0].time,
+            d.points[1].time,
+            d.vpRows ?? 24,
+            d.vpValueAreaPct ?? 70
+          );
+          if (vp) {
+            items.push({
+              id: `${d.id}-poc`,
+              price: vp.pocPrice,
+              color: d.vpPocColor ?? '#F23645',
+              opacity: 100,
+            });
+          }
+        }
+      }
+    }
 
     const sig = items.map((i) => `${i.id}|${i.price}|${i.color}|${i.opacity}`).join(';');
     if (!force && sig === this._axisSig) return;
@@ -441,7 +487,9 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
     const drawHandles = () => {
       if (!showHandles) return;
-      const handles = getHandlePositions(d, coords, width, height);
+      const vpMidY =
+        d.tool === 'volume_profile' ? getVolumeProfileMidY(d, series, candles) : undefined;
+      const handles = getHandlePositions(d, coords, width, height, vpMidY);
       for (const h of handles) {
         drawHandleCircle(ctx, h.x, h.y, d.color, palette.bgPanel);
       }
@@ -771,6 +819,448 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.restore();
 
       drawHandles();
+      return;
+    }
+
+    if (isPositionTool(d.tool)) {
+      if (coords.length < 3) return;
+      const entryPt = d.points[0];
+      const tpPt = d.points[1];
+      const slPt = d.points[2];
+      const isLong = d.tool === 'long_position';
+      const x1 = Math.min(coords[0].x, coords[1].x);
+      const x2 = Math.max(coords[0].x, coords[1].x);
+      const boxW = Math.max(12, x2 - x1);
+      const yEntry = coords[0].y;
+      const yTp = coords[1].y;
+      const ySl = coords[2].y;
+      const profitColor = d.profitColor ?? '#089981';
+      const stopColor = d.stopColor ?? '#F23645';
+      const bgAlpha = Math.max(0, Math.min(0.8, (d.bgOpacity ?? 20) / 100)) * strokeOpacity;
+
+      ctx.save();
+      if (d.showBackground !== false) {
+        ctx.fillStyle = hexToRgba(profitColor, bgAlpha);
+        ctx.fillRect(x1, Math.min(yEntry, yTp), boxW, Math.max(1, Math.abs(yTp - yEntry)));
+        ctx.fillStyle = hexToRgba(stopColor, bgAlpha);
+        ctx.fillRect(x1, Math.min(yEntry, ySl), boxW, Math.max(1, Math.abs(ySl - yEntry)));
+      }
+
+      // Subtle TP / SL edge lines
+      ctx.globalAlpha = 0.75 * strokeOpacity;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([]);
+      ctx.strokeStyle = profitColor;
+      ctx.beginPath();
+      ctx.moveTo(x1, yTp);
+      ctx.lineTo(x1 + boxW, yTp);
+      ctx.stroke();
+
+      ctx.strokeStyle = stopColor;
+      ctx.beginPath();
+      ctx.moveTo(x1, ySl);
+      ctx.lineTo(x1 + boxW, ySl);
+      ctx.stroke();
+
+      // Entry horizontal line
+      ctx.globalAlpha = strokeOpacity;
+      ctx.strokeStyle = d.color || '#787B86';
+      ctx.lineWidth = Math.max(1, d.lineWidth);
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      ctx.moveTo(x1, yEntry);
+      ctx.lineTo(x1 + boxW, yEntry);
+      ctx.stroke();
+
+      if (d.showLabels !== false) {
+        const tpDelta = tpPt.price - entryPt.price;
+        const tpPct = entryPt.price !== 0 ? (tpDelta / entryPt.price) * 100 : 0;
+        const slDelta = slPt.price - entryPt.price;
+        const slPct = entryPt.price !== 0 ? (slDelta / entryPt.price) * 100 : 0;
+        const rr = getPositionRR(d);
+        const midX = x1 + boxW / 2;
+        const pillH = 20;
+
+        const drawPill = (
+          text: string,
+          centerY: number,
+          bg: string,
+          fg: string,
+          borderColor?: string
+        ) => {
+          ctx.font = `600 10.5px ${CHART_FONT}`;
+          const tw = ctx.measureText(text).width;
+          const pw = tw + 14;
+          const px = Math.max(4, Math.min(width - pw - 4, midX - pw / 2));
+          const py = Math.max(3, Math.min(height - pillH - 3, centerY - pillH / 2));
+          ctx.globalAlpha = 0.94;
+          ctx.setLineDash([]);
+          ctx.fillStyle = bg;
+          drawRoundedRect(ctx, px, py, pw, pillH, 4);
+          ctx.fill();
+          if (borderColor) {
+            ctx.strokeStyle = borderColor;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = fg;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(text, px + pw / 2, py + pillH / 2 + 0.5);
+        };
+
+        const tpText = `Target: ${tpDelta >= 0 ? '+' : ''}${formatPrice(tpDelta)} (${tpPct >= 0 ? '+' : ''}${tpPct.toFixed(2)}%)`;
+        const entryText = `Entry: ${formatPrice(entryPt.price)}  ·  R:R ${rr !== null ? rr.toFixed(2) : '—'}`;
+        const slText = `Stop: ${slDelta >= 0 ? '+' : ''}${formatPrice(slDelta)} (${slPct >= 0 ? '+' : ''}${slPct.toFixed(2)}%)`;
+
+        drawPill(tpText, isLong ? yTp - 14 : yTp + 14, profitColor, getContrastTextColor(profitColor));
+        drawPill(
+          entryText,
+          yEntry,
+          this._state.theme === 'dark' ? '#363A45' : '#1E222D',
+          '#FFFFFF',
+          palette.borderStrong
+        );
+        drawPill(slText, isLong ? ySl + 14 : ySl - 14, stopColor, getContrastTextColor(stopColor));
+      }
+      ctx.restore();
+
+      drawHandles();
+      return;
+    }
+
+    if (d.tool === 'price_range') {
+      const priceDelta = d.points[1].price - d.points[0].price;
+      const pct = d.points[0].price !== 0 ? (priceDelta / d.points[0].price) * 100 : 0;
+      const isUp = priceDelta >= 0;
+      const xStart = d.extendLeft ? 0 : Math.min(p1.x, p2.x);
+      const xEnd = d.extendRight ? width : Math.max(p1.x, p2.x);
+      const w = Math.max(2, xEnd - xStart);
+      const yTop = Math.min(p1.y, p2.y);
+      const yBot = Math.max(p1.y, p2.y);
+      const h = Math.max(2, yBot - yTop);
+      const midX = (Math.min(p1.x, p2.x) + Math.max(p1.x, p2.x)) / 2;
+      const bgAlpha = Math.max(0, Math.min(0.6, (d.bgOpacity ?? 16) / 100)) * strokeOpacity;
+
+      ctx.save();
+      if (d.showBackground !== false) {
+        ctx.fillStyle = hexToRgba(d.color, bgAlpha);
+        ctx.fillRect(xStart, yTop, w, h);
+      }
+
+      ctx.globalAlpha = strokeOpacity;
+      ctx.strokeStyle = d.color;
+      ctx.lineWidth = Math.max(1, d.lineWidth);
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      ctx.moveTo(xStart, p1.y);
+      ctx.lineTo(xEnd, p1.y);
+      ctx.moveTo(xStart, p2.y);
+      ctx.lineTo(xEnd, p2.y);
+      ctx.stroke();
+
+      // Center vertical arrow
+      ctx.setLineDash([]);
+      ctx.lineWidth = Math.max(1.2, d.lineWidth);
+      ctx.beginPath();
+      ctx.moveTo(midX, p1.y);
+      ctx.lineTo(midX, p2.y);
+      ctx.stroke();
+      if (Math.abs(p2.y - p1.y) > 8) {
+        const dir = p2.y < p1.y ? 1 : -1;
+        ctx.beginPath();
+        ctx.moveTo(midX - 5, p2.y + dir * 6);
+        ctx.lineTo(midX, p2.y);
+        ctx.lineTo(midX + 5, p2.y + dir * 6);
+        ctx.stroke();
+      }
+
+      if (d.showLabels !== false) {
+        const text = `${isUp ? '+' : ''}${formatPrice(priceDelta)} (${isUp ? '+' : ''}${pct.toFixed(2)}%)`;
+        ctx.font = `600 11px ${CHART_FONT}`;
+        const pw = ctx.measureText(text).width + 16;
+        const ph = 22;
+        const px = Math.max(4, Math.min(width - pw - 4, midX - pw / 2));
+        const desiredY = isUp ? yTop - ph - 6 : yBot + 6;
+        const py = Math.max(4, Math.min(height - ph - 4, desiredY));
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = d.color;
+        drawRoundedRect(ctx, px, py, pw, ph, 4);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = getContrastTextColor(d.color);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, px + pw / 2, py + ph / 2 + 0.5);
+      }
+      ctx.restore();
+
+      drawHandles();
+      return;
+    }
+
+    if (d.tool === 'date_range') {
+      const x1 = Math.min(p1.x, p2.x);
+      const x2 = Math.max(p1.x, p2.x);
+      const w = Math.max(2, x2 - x1);
+      const y1 = Math.min(p1.y, p2.y);
+      const y2 = Math.max(p1.y, p2.y);
+      const h = Math.max(2, y2 - y1);
+      const midY = (y1 + y2) / 2;
+      const midX = (x1 + x2) / 2;
+      const bgAlpha = Math.max(0, Math.min(0.6, (d.bgOpacity ?? 16) / 100)) * strokeOpacity;
+
+      ctx.save();
+      if (d.showBackground !== false) {
+        ctx.fillStyle = hexToRgba(d.color, bgAlpha);
+        ctx.fillRect(x1, y1, w, h);
+      }
+
+      ctx.globalAlpha = strokeOpacity;
+      ctx.strokeStyle = d.color;
+      ctx.lineWidth = Math.max(1, d.lineWidth);
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, y1);
+      ctx.lineTo(p1.x, y2);
+      ctx.moveTo(p2.x, y1);
+      ctx.lineTo(p2.x, y2);
+      ctx.stroke();
+
+      // Center horizontal arrow
+      ctx.setLineDash([]);
+      ctx.lineWidth = Math.max(1.2, d.lineWidth);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, midY);
+      ctx.lineTo(p2.x, midY);
+      ctx.stroke();
+      if (Math.abs(p2.x - p1.x) > 8) {
+        const dir = p2.x > p1.x ? -1 : 1;
+        ctx.beginPath();
+        ctx.moveTo(p2.x + dir * 6, midY - 5);
+        ctx.lineTo(p2.x, midY);
+        ctx.lineTo(p2.x + dir * 6, midY + 5);
+        ctx.stroke();
+      }
+
+      if (d.showLabels !== false) {
+        const tLo = Math.min(d.points[0].time, d.points[1].time);
+        const tHi = Math.max(d.points[0].time, d.points[1].time);
+        let totalVol = 0;
+        for (let i = 0; i < candles.length; i++) {
+          const c = candles[i];
+          if (c.time >= tLo && c.time <= tHi) {
+            totalVol += c.volume > 0 ? c.volume : 0;
+          }
+        }
+        const barCount = Math.round((tHi - tLo) / stepSec);
+        const dur = formatDuration(tHi - tLo);
+        const line1 = `${barCount} bars, ${dur}`;
+        const line2 = `Vol ${formatVolume(totalVol)}`;
+
+        ctx.font = `600 10.5px ${CHART_FONT}`;
+        const w1 = ctx.measureText(line1).width;
+        ctx.font = `400 10px ${CHART_FONT}`;
+        const w2 = ctx.measureText(line2).width;
+        const pw = Math.max(w1, w2) + 18;
+        const ph = 36;
+        const px = Math.max(4, Math.min(width - pw - 4, midX - pw / 2));
+        const desiredY = y2 + 6 + ph <= height - 4 ? y2 + 6 : y1 - ph - 6;
+        const py = Math.max(4, Math.min(height - ph - 4, desiredY));
+        const fg = getContrastTextColor(d.color);
+
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = d.color;
+        drawRoundedRect(ctx, px, py, pw, ph, 4);
+        ctx.fill();
+
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = fg;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        ctx.font = `600 10.5px ${CHART_FONT}`;
+        ctx.fillText(line1, px + pw / 2, py + 14);
+        ctx.globalAlpha = 0.9;
+        ctx.font = `400 10px ${CHART_FONT}`;
+        ctx.fillText(line2, px + pw / 2, py + 29);
+      }
+      ctx.restore();
+
+      drawHandles();
+      return;
+    }
+
+    if (d.tool === 'volume_profile') {
+      const xLeft = Math.min(p1.x, p2.x);
+      const xRight = Math.max(p1.x, p2.x);
+      const rangeW = Math.max(12, xRight - xLeft);
+      const vp = computeVolumeProfile(
+        candles,
+        d.points[0].time,
+        d.points[1].time,
+        d.vpRows ?? 24,
+        d.vpValueAreaPct ?? 70
+      );
+
+      if (!vp) {
+        const yTop = Math.min(p1.y, p2.y);
+        const h = Math.max(24, Math.abs(p2.y - p1.y));
+        ctx.save();
+        ctx.strokeStyle = d.color || '#787B86';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.strokeRect(xLeft, yTop, rangeW, h);
+        ctx.setLineDash([]);
+        ctx.fillStyle = palette.textSecondary;
+        ctx.font = `500 11px ${CHART_FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('No volume data', xLeft + rangeW / 2, yTop + h / 2);
+        ctx.restore();
+        drawHandles();
+        return;
+      }
+
+      const yTop = series.priceToCoordinate(vp.maxPrice) ?? Math.min(p1.y, p2.y);
+      const yBot = series.priceToCoordinate(vp.minPrice) ?? Math.max(p1.y, p2.y);
+      const boxTop = Math.min(yTop, yBot);
+      const boxH = Math.max(4, Math.abs(yBot - yTop));
+      const maxBarW = Math.max(8, rangeW * (Math.max(10, Math.min(100, d.vpWidthPct ?? 30)) / 100));
+      const placement = d.vpPlacement ?? 'left';
+      const upColor = d.vpUpColor ?? '#2962FF';
+      const downColor = d.vpDownColor ?? '#F2A900';
+      const pocColor = d.vpPocColor ?? '#F23645';
+
+      ctx.save();
+      // Subtle vertical dashed range borders
+      ctx.strokeStyle = palette.textSecondary;
+      ctx.globalAlpha = 0.45 * strokeOpacity;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(xLeft, boxTop);
+      ctx.lineTo(xLeft, boxTop + boxH);
+      ctx.moveTo(xRight, boxTop);
+      ctx.lineTo(xRight, boxTop + boxH);
+      ctx.stroke();
+
+      if (isSelected || isDraft) {
+        ctx.strokeStyle = d.color || '#2962FF';
+        ctx.globalAlpha = 0.55;
+        ctx.strokeRect(xLeft, boxTop, rangeW, boxH);
+      }
+
+      // Draw histogram rows (Up / Down split, VA highlighted)
+      ctx.setLineDash([]);
+      for (let i = 0; i < vp.rows.length; i++) {
+        const row = vp.rows[i];
+        if (row.totalVol <= 0 || vp.maxRowVol <= 0) continue;
+        const ryTop = series.priceToCoordinate(row.priceHigh);
+        const ryBot = series.priceToCoordinate(row.priceLow);
+        if (ryTop === null || ryBot === null) continue;
+        const rowY = Math.min(ryTop, ryBot);
+        const barH = Math.max(1, Math.abs(ryBot - ryTop) - 1);
+        const totalW = (row.totalVol / vp.maxRowVol) * maxBarW;
+        const upW = (row.upVol / row.totalVol) * totalW;
+        const downW = totalW - upW;
+        const inVA = i >= vp.vaLowIdx && i <= vp.vaHighIdx;
+        ctx.globalAlpha = (inVA ? 0.72 : 0.28) * strokeOpacity;
+
+        if (placement === 'left') {
+          if (upW > 0.3) {
+            ctx.fillStyle = upColor;
+            ctx.fillRect(xLeft, rowY, upW, barH);
+          }
+          if (downW > 0.3) {
+            ctx.fillStyle = downColor;
+            ctx.fillRect(xLeft + upW, rowY, downW, barH);
+          }
+        } else {
+          if (upW > 0.3) {
+            ctx.fillStyle = upColor;
+            ctx.fillRect(xRight - upW, rowY, upW, barH);
+          }
+          if (downW > 0.3) {
+            ctx.fillStyle = downColor;
+            ctx.fillRect(xRight - totalW, rowY, downW, barH);
+          }
+        }
+      }
+
+      const tagX = placement === 'right' ? xLeft + 4 : xRight - 4;
+      const tagAlign: CanvasTextAlign = placement === 'right' ? 'left' : 'right';
+
+      // VAH / VAL dashed lines
+      if (d.vpShowVa !== false) {
+        const yVah = series.priceToCoordinate(vp.vahPrice);
+        const yVal = series.priceToCoordinate(vp.valPrice);
+        ctx.strokeStyle = '#787B86';
+        ctx.globalAlpha = 0.65 * strokeOpacity;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 3]);
+        if (yVah !== null) {
+          ctx.beginPath();
+          ctx.moveTo(xLeft, yVah);
+          ctx.lineTo(xRight, yVah);
+          ctx.stroke();
+          if (d.showLabels !== false) {
+            ctx.setLineDash([]);
+            ctx.fillStyle = palette.textSecondary;
+            ctx.globalAlpha = 0.9;
+            ctx.font = `600 9.5px ${CHART_FONT}`;
+            ctx.textAlign = tagAlign;
+            ctx.textBaseline = 'bottom';
+            ctx.fillText('VAH', tagX, yVah - 2);
+            ctx.setLineDash([4, 3]);
+          }
+        }
+        if (yVal !== null) {
+          ctx.strokeStyle = '#787B86';
+          ctx.globalAlpha = 0.65 * strokeOpacity;
+          ctx.beginPath();
+          ctx.moveTo(xLeft, yVal);
+          ctx.lineTo(xRight, yVal);
+          ctx.stroke();
+          if (d.showLabels !== false) {
+            ctx.setLineDash([]);
+            ctx.fillStyle = palette.textSecondary;
+            ctx.globalAlpha = 0.9;
+            ctx.font = `600 9.5px ${CHART_FONT}`;
+            ctx.textAlign = tagAlign;
+            ctx.textBaseline = 'top';
+            ctx.fillText('VAL', tagX, yVal + 2);
+          }
+        }
+      }
+
+      // POC line
+      if (d.vpShowPoc !== false) {
+        const yPoc = series.priceToCoordinate(vp.pocPrice);
+        if (yPoc !== null) {
+          const pocEnd = d.extendRight ? width : xRight;
+          ctx.strokeStyle = pocColor;
+          ctx.globalAlpha = strokeOpacity;
+          ctx.lineWidth = Math.max(1.5, d.lineWidth);
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(xLeft, yPoc);
+          ctx.lineTo(pocEnd, yPoc);
+          ctx.stroke();
+          if (d.showLabels !== false) {
+            ctx.fillStyle = pocColor;
+            ctx.globalAlpha = 1;
+            ctx.font = `700 9.5px ${CHART_FONT}`;
+            ctx.textAlign = tagAlign;
+            ctx.textBaseline = 'bottom';
+            ctx.fillText('POC', tagX, yPoc - 2);
+          }
+        }
+      }
+      ctx.restore();
+
+      drawHandles();
+      return;
     }
   }
 }

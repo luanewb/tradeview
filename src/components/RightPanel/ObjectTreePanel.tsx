@@ -1,7 +1,7 @@
 import React from 'react';
 import { Eye, EyeOff, Trash2 } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
-import { DRAWING_TOOL_NAMES } from '../../constants/drawingTools';
+import { DRAWING_TOOL_NAMES, getPositionRR, isPositionTool } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
 
 export const ObjectTreePanel: React.FC = () => {
@@ -103,9 +103,21 @@ export const ObjectTreePanel: React.FC = () => {
                 <span className="flex items-center gap-2">
                   <span
                     className="h-2.5 w-2.5 shrink-0 rounded-sm"
-                    style={{ backgroundColor: d.color }}
+                    style={{
+                      backgroundColor:
+                        d.tool === 'long_position'
+                          ? (d.profitColor ?? '#089981')
+                          : d.tool === 'short_position'
+                          ? (d.stopColor ?? '#F23645')
+                          : d.color,
+                    }}
                   />
-                  <span className="truncate">{DRAWING_TOOL_NAMES[d.tool] ?? d.tool}</span>
+                  <span className="truncate">
+                    {DRAWING_TOOL_NAMES[d.tool] ?? d.tool}
+                    {isPositionTool(d.tool) && getPositionRR(d) !== null
+                      ? ` (${getPositionRR(d)!.toFixed(1)}R)`
+                      : ''}
+                  </span>
                 </span>
                 <div className="flex items-center gap-1">
                   <button

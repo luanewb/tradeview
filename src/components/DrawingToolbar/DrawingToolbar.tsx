@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import { isFibGannTool } from '../../constants/drawingTools';
+import { isFibGannTool, isProjectionGroupTool } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { DrawingTool, FavoriteDrawingTool } from '../../types/trading';
 import {
   CrossLineIcon,
   CrosshairIcon,
+  DateRangeIcon,
   ExtendedLineIcon,
   EyeIcon,
   FibArcsIcon,
@@ -27,11 +28,14 @@ import {
   HorizontalRayIcon,
   InfoLineIcon,
   LockIcon,
+  LongPositionIcon,
   MagnetIcon,
   MeasureIcon,
   PitchfanIcon,
+  PriceRangeIcon,
   RayIcon,
   RectangleIcon,
+  ShortPositionIcon,
   StarIcon,
   StayInDrawingIcon,
   TextToolIcon,
@@ -39,6 +43,7 @@ import {
   TrendAngleIcon,
   TrendLineIcon,
   VerticalLineIcon,
+  VolumeProfileIcon,
 } from '../icons/TvIcons';
 
 interface FlyoutToolItem {
@@ -82,6 +87,26 @@ const GANN_MENU_ITEMS: FlyoutToolItem[] = [
 ];
 
 const ALL_FIB_GANN_ITEMS: FlyoutToolItem[] = [...FIB_MENU_ITEMS, ...GANN_MENU_ITEMS];
+
+const FORECASTING_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'long_position', label: 'Long position', renderIcon: (s) => <LongPositionIcon size={s} /> },
+  { tool: 'short_position', label: 'Short position', renderIcon: (s) => <ShortPositionIcon size={s} /> },
+];
+
+const MEASURERS_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'price_range', label: 'Price range', renderIcon: (s) => <PriceRangeIcon size={s} /> },
+  { tool: 'date_range', label: 'Date range', renderIcon: (s) => <DateRangeIcon size={s} /> },
+];
+
+const VOLUME_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'volume_profile', label: 'Fixed range volume profile', renderIcon: (s) => <VolumeProfileIcon size={s} /> },
+];
+
+const ALL_PROJECTION_ITEMS: FlyoutToolItem[] = [
+  ...FORECASTING_MENU_ITEMS,
+  ...MEASURERS_MENU_ITEMS,
+  ...VOLUME_MENU_ITEMS,
+];
 
 export const DrawingToolbar: React.FC = () => {
   const {
@@ -131,7 +156,8 @@ export const DrawingToolbar: React.FC = () => {
 
   const [lastLineTool, setLastLineTool] = useState<DrawingTool>('trendline');
   const [lastFibGannTool, setLastFibGannTool] = useState<DrawingTool>('fibonacci');
-  const [openFlyout, setOpenFlyout] = useState<'lines' | 'fibgann' | 'trash' | null>(null);
+  const [lastProjectionTool, setLastProjectionTool] = useState<DrawingTool>('long_position');
+  const [openFlyout, setOpenFlyout] = useState<'lines' | 'fibgann' | 'projection' | 'trash' | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -139,6 +165,8 @@ export const DrawingToolbar: React.FC = () => {
       setLastLineTool(activeTool);
     } else if (isFibGannTool(activeTool)) {
       setLastFibGannTool(activeTool);
+    } else if (isProjectionGroupTool(activeTool)) {
+      setLastProjectionTool(activeTool);
     }
   }, [activeTool]);
 
@@ -159,6 +187,10 @@ export const DrawingToolbar: React.FC = () => {
   const fibGannMeta = ALL_FIB_GANN_ITEMS.find((l) => l.tool === lastFibGannTool);
   const fibGannIcon = fibGannMeta ? fibGannMeta.renderIcon(28) : <FibRetracementIcon size={28} />;
   const isFibGannActive = isFibGannTool(activeTool);
+
+  const projectionMeta = ALL_PROJECTION_ITEMS.find((l) => l.tool === lastProjectionTool);
+  const projectionIcon = projectionMeta ? projectionMeta.renderIcon(28) : <LongPositionIcon size={28} />;
+  const isProjectionActive = isProjectionGroupTool(activeTool);
 
   const btnCls = (active: boolean) =>
     `tv-btn tv-tool-btn relative h-[38px] w-[40px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`;
@@ -393,6 +425,99 @@ export const DrawingToolbar: React.FC = () => {
                   setOpenFlyout(null);
                 },
                 'fibgann-tool'
+              )
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Forecasting, Measurement & Volume Profile Group */}
+      <div className="group relative flex items-center">
+        <button
+          className={btnCls(isProjectionActive)}
+          onClick={() => setActiveTool(lastProjectionTool)}
+          title={projectionMeta?.label ?? 'Long position'}
+          data-testid="tool-projection-group"
+        >
+          {projectionIcon}
+        </button>
+        <button
+          className="absolute -right-[7px] flex h-[30px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100"
+          style={{
+            color: 'var(--tv-text-secondary)',
+            opacity: openFlyout === 'projection' ? 1 : undefined,
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpenFlyout(openFlyout === 'projection' ? null : 'projection');
+          }}
+          title="Forecasting & Measurement menu"
+          data-testid="tool-projection-flyout-btn"
+        >
+          <ChevronRight size={11} />
+        </button>
+
+        {openFlyout === 'projection' && (
+          <div
+            className="tv-modal-enter absolute left-[52px] top-0 z-50 max-h-[calc(100vh-80px)] w-[290px] overflow-y-auto rounded-md py-1.5"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border-strong)',
+              boxShadow: 'var(--tv-shadow)',
+            }}
+            data-testid="projection-flyout-menu"
+          >
+            <div
+              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
+              style={{ color: 'var(--tv-text-muted)' }}
+            >
+              FORECASTING
+            </div>
+            {FORECASTING_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastProjectionTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'projection-tool'
+              )
+            )}
+            <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+            <div
+              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
+              style={{ color: 'var(--tv-text-muted)' }}
+            >
+              MEASURERS
+            </div>
+            {MEASURERS_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastProjectionTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'projection-tool'
+              )
+            )}
+            <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+            <div
+              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
+              style={{ color: 'var(--tv-text-muted)' }}
+            >
+              VOLUME-BASED
+            </div>
+            {VOLUME_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastProjectionTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'projection-tool'
               )
             )}
           </div>

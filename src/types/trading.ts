@@ -81,6 +81,11 @@ export type DrawingTool =
   | 'gann_square_fixed'
   | 'gann_square'
   | 'gann_fan'
+  | 'long_position'
+  | 'short_position'
+  | 'price_range'
+  | 'date_range'
+  | 'volume_profile'
   | 'measure'
   | 'text';
 
@@ -144,6 +149,17 @@ export interface DrawingObject {
   showLabels?: boolean; // default true
   reverse?: boolean; // default false
   customLevels?: FibLevelConfig[];
+  profitColor?: string; // default '#089981'
+  stopColor?: string; // default '#F23645'
+  vpRows?: number; // default 24
+  vpValueAreaPct?: number; // default 70
+  vpWidthPct?: number; // default 30
+  vpPlacement?: 'left' | 'right'; // default 'left'
+  vpUpColor?: string; // default '#2962FF'
+  vpDownColor?: string; // default '#F2A900'
+  vpPocColor?: string; // default '#F23645'
+  vpShowPoc?: boolean; // default true
+  vpShowVa?: boolean; // default true
   visibility?: DrawingVisibility;
   visible: boolean;
   locked: boolean;
