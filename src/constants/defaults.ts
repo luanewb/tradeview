@@ -370,6 +370,61 @@ export const FALLBACK_SYMBOLS: SymbolInfo[] = [
   providerSymbol: `${base}USDT`,
 }));
 
+export const FALLBACK_FUTURES_SYMBOLS: SymbolInfo[] = [
+  ['BTC', 'USDT', 'Bitcoin Perpetual'],
+  ['ETH', 'USDT', 'Ethereum Perpetual'],
+  ['SOL', 'USDT', 'Solana Perpetual'],
+  ['BNB', 'USDT', 'BNB Perpetual'],
+  ['XAU', 'USDT', 'Gold / USDT Perpetual'],
+  ['XAG', 'USDT', 'Silver / USDT Perpetual'],
+  ['XRP', 'USDT', 'XRP Perpetual'],
+  ['DOGE', 'USDT', 'Dogecoin Perpetual'],
+  ['ADA', 'USDT', 'Cardano Perpetual'],
+  ['AVAX', 'USDT', 'Avalanche Perpetual'],
+  ['LINK', 'USDT', 'Chainlink Perpetual'],
+  ['SUI', 'USDT', 'Sui Perpetual'],
+  ['1000PEPE', 'USDT', '1000PEPE Perpetual'],
+  ['TON', 'USDT', 'Toncoin Perpetual'],
+  ['DOT', 'USDT', 'Polkadot Perpetual'],
+  ['TRX', 'USDT', 'TRON Perpetual'],
+  ['LTC', 'USDT', 'Litecoin Perpetual'],
+  ['BCH', 'USDT', 'Bitcoin Cash Perpetual'],
+  ['UNI', 'USDT', 'Uniswap Perpetual'],
+  ['NEAR', 'USDT', 'NEAR Protocol Perpetual'],
+  ['APT', 'USDT', 'Aptos Perpetual'],
+  ['ARB', 'USDT', 'Arbitrum Perpetual'],
+  ['OP', 'USDT', 'Optimism Perpetual'],
+  ['ATOM', 'USDT', 'Cosmos Perpetual'],
+  ['INJ', 'USDT', 'Injective Perpetual'],
+  ['AAVE', 'USDT', 'Aave Perpetual'],
+  ['TIA', 'USDT', 'Celestia Perpetual'],
+  ['SEI', 'USDT', 'Sei Perpetual'],
+  ['WIF', 'USDT', 'dogwifhat Perpetual'],
+  ['ONDO', 'USDT', 'Ondo Perpetual'],
+  ['ENA', 'USDT', 'Ethena Perpetual'],
+  ['WLD', 'USDT', 'Worldcoin Perpetual'],
+].map(([base, quote, description]) => {
+  const providerSymbol = `${base}${quote}`;
+  const extraKw =
+    base === 'XAU'
+      ? ['gold', 'vang', 'vàng', 'xau']
+      : base === 'XAG'
+      ? ['silver', 'bac', 'bạc', 'xag']
+      : [];
+  return {
+    symbol: `${providerSymbol}.P`,
+    baseAsset: base,
+    quoteAsset: quote,
+    description,
+    category: 'futures' as const,
+    exchange: 'BINANCE PERP',
+    source: 'binance_fapi' as const,
+    providerSymbol,
+    contractType: 'PERPETUAL',
+    keywords: ['perp', 'futures', providerSymbol.toLowerCase(), ...extraKw],
+  };
+});
+
 export const COIN_COLORS: Record<string, string> = {
   BTC: '#F7931A',
   ETH: '#627EEA',

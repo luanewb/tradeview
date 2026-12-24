@@ -1,4 +1,4 @@
-import { FALLBACK_SYMBOLS, INTERVAL_SECONDS } from '../constants/defaults';
+import { FALLBACK_FUTURES_SYMBOLS, FALLBACK_SYMBOLS, INTERVAL_SECONDS } from '../constants/defaults';
 import {
   STATIC_MARKET_SYMBOLS,
   findStaticByProviderSymbol,
@@ -429,8 +429,15 @@ const DEMO_BASE_PRICES: Record<string, number> = {
   AAPL: 342,
 };
 
-let cachedSymbols: SymbolInfo[] | null = null;
-let lastExchangeLoadHadBinance = false;
+let cachedSpotSymbols: SymbolInfo[] | null = null;
+let cachedFapiSymbols: SymbolInfo[] | null = null;
+let cachedDapiSymbols: SymbolInfo[] | null = null;
+let loadedSpot = false;
+let loadedFapi = false;
+let loadedDapi = false;
+let spotInflight: Promise<void> | null = null;
+let fapiInflight: Promise<void> | null = null;
+let dapiInflight: Promise<void> | null = null;
 let lastDemoPriceMap = new Map<string, number>();
 let usingFallbackData = false;
 
@@ -778,144 +785,7 @@ const QUOTE_PRIORITY: Record<string, number> = {
   TRY: 11,
 };
 
-export async function fetchExchangeSymbols(): Promise<SymbolInfo[]> {
-  if (cachedSymbols && cachedSymbols.length > 0 && lastExchangeLoadHadBinance) {
-    return cachedSymbols;
-  }
-
-  const descMap = new Map(FALLBACK_SYMBOLS.map((s) => [s.symbol, s.description]));
-  const topOrder = new Map(FALLBACK_SYMBOLS.map((s, idx) => [s.symbol, idx]));
-
-  const [spotRes, fapiRes, dapiRes] = await Promise.allSettled([
-    fetchSpotWithFallback('/api/v3/exchangeInfo?permissions=SPOT', 15000).then(
-      (r) =>
-        r.json() as Promise<{
-          symbols: {
-            symbol: string;
-            status: string;
-            baseAsset: string;
-            quoteAsset: string;
-          }[];
-        }>
-    ),
-    fetchJsonWithTimeout<{
-      symbols: {
-        symbol: string;
-        status: string;
-        baseAsset: string;
-        quoteAsset: string;
-        contractType?: string;
-      }[];
-    }>(`${FAPI_REST_BASE}/fapi/v1/exchangeInfo`, 12000),
-    fetchJsonWithTimeout<{
-      symbols: {
-        symbol: string;
-        contractStatus: string;
-        baseAsset: string;
-        quoteAsset: string;
-        contractType?: string;
-      }[];
-    }>(`${DAPI_REST_BASE}/dapi/v1/exchangeInfo`, 12000),
-  ]);
-
-  let spotSymbols: SymbolInfo[] = [];
-  let loadedAnyBinance = false;
-
-  if (spotRes.status === 'fulfilled' && Array.isArray(spotRes.value?.symbols)) {
-    loadedAnyBinance = true;
-    spotSymbols = spotRes.value.symbols
-      .filter((s) => s.status === 'TRADING')
-      .map(
-        (s): SymbolInfo => ({
-          symbol: s.symbol,
-          baseAsset: s.baseAsset,
-          quoteAsset: s.quoteAsset,
-          description: descMap.get(s.symbol) ?? `${s.baseAsset} / ${s.quoteAsset}`,
-          category: 'spot',
-          exchange: 'BINANCE',
-          source: 'binance_spot',
-          providerSymbol: s.symbol,
-        })
-      )
-      .sort((a, b) => {
-        const aTop = topOrder.get(a.symbol) ?? 99999;
-        const bTop = topOrder.get(b.symbol) ?? 99999;
-        if (aTop !== bTop) return aTop - bTop;
-        const aQ = QUOTE_PRIORITY[a.quoteAsset] ?? 50;
-        const bQ = QUOTE_PRIORITY[b.quoteAsset] ?? 50;
-        if (aQ !== bQ) return aQ - bQ;
-        return a.symbol.localeCompare(b.symbol);
-      });
-  } else {
-    spotSymbols = [...FALLBACK_SYMBOLS];
-  }
-
-  const futuresSymbols: SymbolInfo[] = [];
-  if (fapiRes.status === 'fulfilled' && Array.isArray(fapiRes.value?.symbols)) {
-    loadedAnyBinance = true;
-    const fapiList = fapiRes.value.symbols
-      .filter((s) => s.status === 'TRADING')
-      .map((s): SymbolInfo => {
-        const isPerp =
-          s.contractType === 'PERPETUAL' || s.contractType === 'TRADIFI_PERPETUAL';
-        const canonical = isPerp ? `${s.symbol}.P` : s.symbol;
-        const isTradFi = s.contractType === 'TRADIFI_PERPETUAL';
-        const kw = isTradFi ? getTradFiKeywords(s.baseAsset) : undefined;
-        return {
-          symbol: canonical,
-          baseAsset: s.baseAsset,
-          quoteAsset: s.quoteAsset,
-          description: isTradFi
-            ? `${s.baseAsset} / ${s.quoteAsset} TradFi Perpetual`
-            : isPerp
-            ? `${s.baseAsset} / ${s.quoteAsset} Perpetual`
-            : `${s.baseAsset} / ${s.quoteAsset} Futures (${s.contractType ?? 'DELIVERY'})`,
-          category: 'futures',
-          exchange: isPerp ? 'BINANCE PERP' : 'BINANCE FUTURES',
-          source: 'binance_fapi',
-          providerSymbol: s.symbol,
-          contractType: s.contractType,
-          keywords: kw
-            ? [...kw, s.symbol.toLowerCase()]
-            : ['perp', 'futures', s.symbol.toLowerCase()],
-        };
-      })
-      .sort((a, b) => {
-        const aTop = topOrder.get(a.providerSymbol) ?? 99999;
-        const bTop = topOrder.get(b.providerSymbol) ?? 99999;
-        if (aTop !== bTop) return aTop - bTop;
-        const aQ = QUOTE_PRIORITY[a.quoteAsset] ?? 50;
-        const bQ = QUOTE_PRIORITY[b.quoteAsset] ?? 50;
-        if (aQ !== bQ) return aQ - bQ;
-        return a.symbol.localeCompare(b.symbol);
-      });
-    futuresSymbols.push(...fapiList);
-  }
-
-  if (dapiRes.status === 'fulfilled' && Array.isArray(dapiRes.value?.symbols)) {
-    loadedAnyBinance = true;
-    const dapiList = dapiRes.value.symbols
-      .filter((s) => s.contractStatus === 'TRADING')
-      .map(
-        (s): SymbolInfo => ({
-          symbol: s.symbol,
-          baseAsset: s.baseAsset,
-          quoteAsset: s.quoteAsset,
-          description: `${s.baseAsset} / ${s.quoteAsset} COIN-M ${
-            s.contractType === 'PERPETUAL' ? 'Perpetual' : 'Futures'
-          }`,
-          category: 'futures',
-          exchange: 'BINANCE COIN-M',
-          source: 'binance_dapi',
-          providerSymbol: s.symbol,
-          contractType: s.contractType,
-          keywords: ['coin-m', 'futures', 'perp', s.baseAsset.toLowerCase()],
-        })
-      )
-      .sort((a, b) => a.symbol.localeCompare(b.symbol));
-    futuresSymbols.push(...dapiList);
-  }
-
+function buildMergedExchangeSymbols(): SymbolInfo[] {
   const merged: SymbolInfo[] = [];
   const seen = new Set<string>();
   const addList = (list: SymbolInfo[]) => {
@@ -928,14 +798,195 @@ export async function fetchExchangeSymbols(): Promise<SymbolInfo[]> {
     }
   };
 
-  addList(spotSymbols);
-  addList(futuresSymbols);
+  addList(cachedSpotSymbols ?? FALLBACK_SYMBOLS);
+  addList(cachedFapiSymbols ?? FALLBACK_FUTURES_SYMBOLS);
+  addList(cachedDapiSymbols ?? []);
   addList(STATIC_MARKET_SYMBOLS);
   addList(getPersistedCustomSymbols());
 
-  lastExchangeLoadHadBinance = loadedAnyBinance;
-  cachedSymbols = merged;
   return merged;
+}
+
+export function getCachedExchangeSymbols(): SymbolInfo[] {
+  return buildMergedExchangeSymbols();
+}
+
+export async function fetchExchangeSymbols(
+  onUpdate?: (list: SymbolInfo[]) => void
+): Promise<SymbolInfo[]> {
+  if (loadedSpot && loadedFapi && loadedDapi) {
+    return buildMergedExchangeSymbols();
+  }
+
+  const descMap = new Map(FALLBACK_SYMBOLS.map((s) => [s.symbol, s.description]));
+  const topOrder = new Map(FALLBACK_SYMBOLS.map((s, idx) => [s.symbol, idx]));
+  const emit = () => {
+    if (onUpdate) onUpdate(buildMergedExchangeSymbols());
+  };
+
+  const pending: Promise<void>[] = [];
+
+  if (!loadedFapi) {
+    if (!fapiInflight) {
+      fapiInflight = fetchJsonWithTimeout<{
+        symbols: {
+          symbol: string;
+          status: string;
+          baseAsset: string;
+          quoteAsset: string;
+          contractType?: string;
+        }[];
+      }>(`${FAPI_REST_BASE}/fapi/v1/exchangeInfo`, 12000)
+        .then((data) => {
+          if (!Array.isArray(data?.symbols)) return;
+          cachedFapiSymbols = data.symbols
+            .filter((s) => s.status === 'TRADING')
+            .map((s): SymbolInfo => {
+              const isPerp =
+                s.contractType === 'PERPETUAL' || s.contractType === 'TRADIFI_PERPETUAL';
+              const canonical = isPerp ? `${s.symbol}.P` : s.symbol;
+              const isTradFi = s.contractType === 'TRADIFI_PERPETUAL';
+              const kw = isTradFi ? getTradFiKeywords(s.baseAsset) : undefined;
+              return {
+                symbol: canonical,
+                baseAsset: s.baseAsset,
+                quoteAsset: s.quoteAsset,
+                description: isTradFi
+                  ? `${s.baseAsset} / ${s.quoteAsset} TradFi Perpetual`
+                  : isPerp
+                  ? `${s.baseAsset} / ${s.quoteAsset} Perpetual`
+                  : `${s.baseAsset} / ${s.quoteAsset} Futures (${s.contractType ?? 'DELIVERY'})`,
+                category: 'futures',
+                exchange: isPerp ? 'BINANCE PERP' : 'BINANCE FUTURES',
+                source: 'binance_fapi',
+                providerSymbol: s.symbol,
+                contractType: s.contractType,
+                keywords: kw
+                  ? [...kw, s.symbol.toLowerCase()]
+                  : ['perp', 'futures', s.symbol.toLowerCase()],
+              };
+            })
+            .sort((a, b) => {
+              const aTop = topOrder.get(a.providerSymbol) ?? 99999;
+              const bTop = topOrder.get(b.providerSymbol) ?? 99999;
+              if (aTop !== bTop) return aTop - bTop;
+              const aQ = QUOTE_PRIORITY[a.quoteAsset] ?? 50;
+              const bQ = QUOTE_PRIORITY[b.quoteAsset] ?? 50;
+              if (aQ !== bQ) return aQ - bQ;
+              return a.symbol.localeCompare(b.symbol);
+            });
+          loadedFapi = true;
+        })
+        .catch(() => {
+          // Keep fallback futures symbols and allow retry later
+        })
+        .finally(() => {
+          fapiInflight = null;
+        });
+    }
+    pending.push(fapiInflight.then(emit));
+  }
+
+  if (!loadedDapi) {
+    if (!dapiInflight) {
+      dapiInflight = fetchJsonWithTimeout<{
+        symbols: {
+          symbol: string;
+          contractStatus: string;
+          baseAsset: string;
+          quoteAsset: string;
+          contractType?: string;
+        }[];
+      }>(`${DAPI_REST_BASE}/dapi/v1/exchangeInfo`, 12000)
+        .then((data) => {
+          if (!Array.isArray(data?.symbols)) return;
+          cachedDapiSymbols = data.symbols
+            .filter((s) => s.contractStatus === 'TRADING')
+            .map(
+              (s): SymbolInfo => ({
+                symbol: s.symbol,
+                baseAsset: s.baseAsset,
+                quoteAsset: s.quoteAsset,
+                description: `${s.baseAsset} / ${s.quoteAsset} COIN-M ${
+                  s.contractType === 'PERPETUAL' ? 'Perpetual' : 'Futures'
+                }`,
+                category: 'futures',
+                exchange: 'BINANCE COIN-M',
+                source: 'binance_dapi',
+                providerSymbol: s.symbol,
+                contractType: s.contractType,
+                keywords: ['coin-m', 'futures', 'perp', s.baseAsset.toLowerCase()],
+              })
+            )
+            .sort((a, b) => a.symbol.localeCompare(b.symbol));
+          loadedDapi = true;
+        })
+        .catch(() => {
+          // Allow retry later
+        })
+        .finally(() => {
+          dapiInflight = null;
+        });
+    }
+    pending.push(dapiInflight.then(emit));
+  }
+
+  if (!loadedSpot) {
+    if (!spotInflight) {
+      spotInflight = fetchSpotWithFallback(
+        '/api/v3/exchangeInfo?permissions=SPOT&showPermissionSets=false&symbolStatus=TRADING',
+        20000
+      )
+        .then(
+          (r) =>
+            r.json() as Promise<{
+              symbols: {
+                symbol: string;
+                status: string;
+                baseAsset: string;
+                quoteAsset: string;
+              }[];
+            }>
+        )
+        .then((data) => {
+          if (!Array.isArray(data?.symbols)) return;
+          cachedSpotSymbols = data.symbols
+            .filter((s) => s.status === 'TRADING')
+            .map(
+              (s): SymbolInfo => ({
+                symbol: s.symbol,
+                baseAsset: s.baseAsset,
+                quoteAsset: s.quoteAsset,
+                description: descMap.get(s.symbol) ?? `${s.baseAsset} / ${s.quoteAsset}`,
+                category: 'spot',
+                exchange: 'BINANCE',
+                source: 'binance_spot',
+                providerSymbol: s.symbol,
+              })
+            )
+            .sort((a, b) => {
+              const aTop = topOrder.get(a.symbol) ?? 99999;
+              const bTop = topOrder.get(b.symbol) ?? 99999;
+              if (aTop !== bTop) return aTop - bTop;
+              const aQ = QUOTE_PRIORITY[a.quoteAsset] ?? 50;
+              const bQ = QUOTE_PRIORITY[b.quoteAsset] ?? 50;
+              if (aQ !== bQ) return aQ - bQ;
+              return a.symbol.localeCompare(b.symbol);
+            });
+          loadedSpot = true;
+        })
+        .catch(() => {
+          // Keep fallback spot symbols and allow retry later
+        })
+        .finally(() => {
+          spotInflight = null;
+        });
+    }
+    pending.push(spotInflight.then(emit));
+  }
+
+  await Promise.allSettled(pending);
+  return buildMergedExchangeSymbols();
 }
 
 interface YahooSearchResponse {

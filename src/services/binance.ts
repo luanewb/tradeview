@@ -3,6 +3,7 @@ export {
   fetchExchangeSymbols,
   fetchKlines,
   generateDemoCandles,
+  getCachedExchangeSymbols,
   getSymbolInfo,
   getTwelveDataApiKey,
   hasCustomTwelveDataKey,

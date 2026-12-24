@@ -18,7 +18,7 @@ import { RightSidebar } from './components/RightPanel/RightSidebar';
 import { TopBar } from './components/TopBar/TopBar';
 import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { MultiChartGrid } from './components/Workspace/MultiChartGrid';
-import { fetch24hTickers, tickerWS } from './services/binance';
+import { fetch24hTickers, fetchExchangeSymbols, tickerWS } from './services/binance';
 import { getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
 import { decodeLayoutFromHash, syncLayoutIdInUrl } from './utils/layoutShare';
 
@@ -75,8 +75,9 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  // Bootstrap initial 24h tickers + live multi-market ticker streams
+  // Bootstrap initial 24h tickers + live multi-market ticker streams + preload exchange catalog
   useEffect(() => {
+    void fetchExchangeSymbols();
     tickerWS.setSubscribedSymbols(subscribedSymbols);
     if (subscribedSymbols.length > 0) {
       fetch24hTickers(subscribedSymbols).then((initial) => upsertTickers(initial));

@@ -1,15 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Loader2, Plus, Search, X } from 'lucide-react';
-import { FALLBACK_SYMBOLS } from '../../constants/defaults';
 import {
   MARKET_CATEGORY_LABELS,
-  STATIC_MARKET_SYMBOLS,
   getSymbolBadgeColor,
   getSymbolBadgeText,
   normalizeSearchText,
   registerSymbol,
 } from '../../constants/markets';
-import { fetchExchangeSymbols, searchYahooSymbols } from '../../services/marketData';
+import {
+  fetchExchangeSymbols,
+  getCachedExchangeSymbols,
+  searchYahooSymbols,
+} from '../../services/marketData';
 import { getWatchlistSymbols, useTradeStore } from '../../store/useTradeStore';
 import type { MarketCategory, SymbolInfo } from '../../types/trading';
 
@@ -83,8 +85,6 @@ function scoreSymbolMatch(item: SymbolInfo, qNorm: string): number {
   return score;
 }
 
-const INITIAL_SYMBOLS: SymbolInfo[] = [...FALLBACK_SYMBOLS, ...STATIC_MARKET_SYMBOLS];
-
 export const SymbolSearchModal: React.FC = () => {
   const {
     theme,
@@ -106,7 +106,7 @@ export const SymbolSearchModal: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
-  const [symbols, setSymbols] = useState<SymbolInfo[]>(INITIAL_SYMBOLS);
+  const [symbols, setSymbols] = useState<SymbolInfo[]>(() => getCachedExchangeSymbols());
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [remoteSymbols, setRemoteSymbols] = useState<SymbolInfo[]>([]);
   const [loadingRemote, setLoadingRemote] = useState(false);
@@ -115,15 +115,26 @@ export const SymbolSearchModal: React.FC = () => {
 
   useEffect(() => {
     if (!symbolSearchOpen) return;
+    let cancelled = false;
     setQuery('');
     setActiveTab('all');
     setRemoteSymbols([]);
     setSelectedIdx(0);
+    setSymbols(getCachedExchangeSymbols());
     window.setTimeout(() => inputRef.current?.focus(), 20);
     setLoadingCatalog(true);
-    fetchExchangeSymbols()
-      .then((list) => setSymbols(list))
-      .finally(() => setLoadingCatalog(false));
+    fetchExchangeSymbols((partial) => {
+      if (!cancelled) setSymbols(partial);
+    })
+      .then((list) => {
+        if (!cancelled) setSymbols(list);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCatalog(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [symbolSearchOpen]);
 
   // Debounced live Yahoo Finance search for ANY US Stock / ETF / Forex / Commodity
@@ -385,7 +396,7 @@ export const SymbolSearchModal: React.FC = () => {
               className="py-14 text-center text-[14.5px]"
               style={{ color: 'var(--tv-text-muted)' }}
             >
-              {loadingRemote ? 'Searching markets...' : 'No matching symbols found.'}
+              {loadingRemote || loadingCatalog ? 'Loading symbols...' : 'No matching symbols found.'}
             </div>
           ) : (
             filtered.map((item, idx) => {
