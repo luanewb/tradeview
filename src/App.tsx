@@ -7,6 +7,7 @@ import { AlertModal } from './components/Modals/AlertModal';
 import { DrawingSettingsModal } from './components/Modals/DrawingSettingsModal';
 import { IndicatorsModal } from './components/Modals/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/Modals/IndicatorSettingsModal';
+import { LayoutManagerModal } from './components/Modals/LayoutManagerModal';
 import { SymbolSearchModal } from './components/Modals/SymbolSearchModal';
 import { ToastContainer } from './components/Modals/ToastContainer';
 import { WatchlistManagerModal } from './components/Modals/WatchlistManagerModal';
@@ -17,6 +18,7 @@ import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { MultiChartGrid } from './components/Workspace/MultiChartGrid';
 import { fetch24hTickers, tickerWS } from './services/binance';
 import { getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
+import { decodeLayoutFromHash } from './utils/layoutShare';
 
 export const App: React.FC = () => {
   const {
@@ -32,6 +34,7 @@ export const App: React.FC = () => {
     redoDrawing,
     setSymbolSearchOpen,
     setWatchlistManagerOpen,
+    setLayoutManagerOpen,
     openAlertModal,
   } = useTradeStore(
     useShallow((s) => ({
@@ -47,6 +50,7 @@ export const App: React.FC = () => {
       redoDrawing: s.redoDrawing,
       setSymbolSearchOpen: s.setSymbolSearchOpen,
       setWatchlistManagerOpen: s.setWatchlistManagerOpen,
+      setLayoutManagerOpen: s.setLayoutManagerOpen,
       openAlertModal: s.openAlertModal,
     }))
   );
@@ -84,6 +88,24 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [watchlistKey]);
 
+  // Import shared layout if URL hash contains #layout=...
+  useEffect(() => {
+    if (!window.location.hash.startsWith('#layout=')) return;
+    const decoded = decodeLayoutFromHash(window.location.hash);
+    if (decoded) {
+      const store = useTradeStore.getState();
+      const importedId = store.importSavedLayout(decoded);
+      if (importedId) {
+        store.pushNotification(
+          'Shared layout loaded',
+          `Opened "${decoded.name || 'Imported Layout'}"`,
+          'info'
+        );
+      }
+    }
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }, []);
+
   // Global TradingView keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -95,17 +117,29 @@ export const App: React.FC = () => {
           target.tagName === 'SELECT' ||
           target.isContentEditable);
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        useTradeStore.getState().saveCurrentLayout();
+        return;
+      }
+
       if (e.key === 'Escape') {
         setActiveTool('cursor');
         setSymbolSearchOpen(false);
         setWatchlistManagerOpen(false);
+        setLayoutManagerOpen(false);
         useTradeStore.getState().setSelectedDrawingId(null);
         return;
       }
 
       if (inInput) return;
 
-      if (e.key === '/') {
+      if (e.key === '.') {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          setLayoutManagerOpen(true);
+        }
+      } else if (e.key === '/') {
         e.preventDefault();
         setSymbolSearchOpen(true);
       } else if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'w') {
@@ -161,6 +195,7 @@ export const App: React.FC = () => {
     redoDrawing,
     selectedDrawingId,
     setActiveTool,
+    setLayoutManagerOpen,
     setSymbolSearchOpen,
     setWatchlistManagerOpen,
     undoDrawing,
@@ -213,6 +248,7 @@ export const App: React.FC = () => {
       <AlertModal />
       <DrawingSettingsModal />
       <WatchlistManagerModal />
+      <LayoutManagerModal />
       <ToastContainer />
     </div>
   );

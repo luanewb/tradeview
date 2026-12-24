@@ -276,3 +276,17 @@ export interface CrosshairSyncPayload {
   time: number | null;
   price: number | null;
 }
+
+export interface SavedChartLayout {
+  id: string;
+  name: string;
+  starred: boolean;
+  shared: boolean;
+  layout: LayoutMode;
+  syncCrosshair: boolean;
+  activePaneId: string;
+  panes: ChartPaneConfig[];
+  drawings: DrawingObject[];
+  updatedAt: number;
+  lastUsedAt: number;
+}

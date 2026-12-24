@@ -22,7 +22,7 @@ import {
 } from '../../constants/defaults';
 import { APP_VERSION } from '../../constants/version';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { ChartStyle, LayoutMode } from '../../types/trading';
+import type { ChartStyle } from '../../types/trading';
 import {
   AlertClockIcon,
   AreaChartIcon,
@@ -30,13 +30,10 @@ import {
   CandlesIcon,
   HollowCandlesIcon,
   IndicatorsIcon,
-  Layout1Icon,
-  Layout2HIcon,
-  Layout2VIcon,
-  Layout2x2Icon,
   LineChartIcon,
   TvLogoIcon,
 } from '../icons/TvIcons';
+import { LayoutControls } from './LayoutControls';
 
 function getStyleIcon(style: ChartStyle) {
   switch (style) {
@@ -55,19 +52,6 @@ function getStyleIcon(style: ChartStyle) {
   }
 }
 
-function getLayoutIcon(layout: LayoutMode) {
-  switch (layout) {
-    case '1':
-      return <Layout1Icon size={22} />;
-    case '2v':
-      return <Layout2VIcon size={22} />;
-    case '2h':
-      return <Layout2HIcon size={22} />;
-    case '2x2':
-      return <Layout2x2Icon size={22} />;
-  }
-}
-
 interface TopBarProps {
   onScreenshot: () => void;
 }
@@ -76,10 +60,6 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
   const {
     theme,
     toggleTheme,
-    layout,
-    setLayout,
-    syncCrosshair,
-    setSyncCrosshair,
     activePaneId,
     panes,
     setActiveInterval,
@@ -98,10 +78,6 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
     useShallow((s) => ({
       theme: s.theme,
       toggleTheme: s.toggleTheme,
-      layout: s.layout,
-      setLayout: s.setLayout,
-      syncCrosshair: s.syncCrosshair,
-      setSyncCrosshair: s.setSyncCrosshair,
       activePaneId: s.activePaneId,
       panes: s.panes,
       setActiveInterval: s.setActiveInterval,
@@ -120,7 +96,9 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
   );
 
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
-  const [openMenu, setOpenMenu] = useState<'app' | 'tf' | 'style' | 'layout' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'app' | 'tf' | 'style' | 'layout' | 'layouts' | null>(
+    null
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -412,64 +390,15 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
       {/* Right group */}
       <div className="flex shrink-0 items-center gap-0.5">
-        {/* Multi-chart Layout */}
-        <div className="relative">
-          <button
-            className="tv-btn h-[34px] gap-0.5 px-1.5"
-            onClick={() => setOpenMenu(openMenu === 'layout' ? null : 'layout')}
-            title="Select layout"
-            data-testid="topbar-layout-btn"
-          >
-            {getLayoutIcon(layout)}
-            <ChevronDown size={12} style={{ color: 'var(--tv-text-secondary)' }} />
-          </button>
-          {openMenu === 'layout' && (
-            <div
-              className="tv-modal-enter absolute right-0 top-[40px] z-50 w-[190px] rounded-md p-2"
-              style={{
-                backgroundColor: 'var(--tv-bg-elevated)',
-                border: '1px solid var(--tv-border-strong)',
-                boxShadow: 'var(--tv-shadow)',
-              }}
-            >
-              <div
-                className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider"
-                style={{ color: 'var(--tv-text-muted)' }}
-              >
-                LAYOUT
-              </div>
-              <div className="grid grid-cols-4 gap-1">
-                {(['1', '2v', '2h', '2x2'] as LayoutMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    className={`tv-btn h-[34px] flex-col ${layout === mode ? 'tv-btn-active' : ''}`}
-                    style={{
-                      border: `1px solid ${layout === mode ? 'var(--tv-accent)' : 'var(--tv-border)'}`,
-                    }}
-                    onClick={() => {
-                      setLayout(mode);
-                      setOpenMenu(null);
-                    }}
-                    title={`Layout ${mode}`}
-                    data-testid={`layout-option-${mode}`}
-                  >
-                    {getLayoutIcon(mode)}
-                  </button>
-                ))}
-              </div>
-              <div className="my-2 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
-              <label className="flex cursor-pointer items-center justify-between px-1 py-1 text-[12px]">
-                <span>Sync crosshair</span>
-                <input
-                  type="checkbox"
-                  checked={syncCrosshair}
-                  onChange={(e) => setSyncCrosshair(e.target.checked)}
-                  className="accent-[#2962FF]"
-                />
-              </label>
-            </div>
-          )}
-        </div>
+        <LayoutControls
+          isGridOpen={openMenu === 'layout'}
+          isLayoutsOpen={openMenu === 'layouts'}
+          onToggleGrid={() => setOpenMenu(openMenu === 'layout' ? null : 'layout')}
+          onToggleLayouts={() => setOpenMenu(openMenu === 'layouts' ? null : 'layouts')}
+          onCloseMenus={() => setOpenMenu(null)}
+        />
+
+        {divider}
 
         {/* Theme toggle */}
         <button

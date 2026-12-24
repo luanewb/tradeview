@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { DEFAULT_PANES, DEFAULT_WATCHLIST, createIndicatorConfig } from '../constants/defaults';
+import {
+  DEFAULT_PANES,
+  DEFAULT_WATCHLIST,
+  createFreshPanes,
+  createIndicatorConfig,
+} from '../constants/defaults';
 import type {
   AlertNotification,
   BottomPanelTab,
@@ -21,6 +26,7 @@ import type {
   PaperTradeHistory,
   PriceAlert,
   RightPanelTab,
+  SavedChartLayout,
   ThemeMode,
   TickerData,
   WatchlistItem,
@@ -52,6 +58,87 @@ function createDefaultWatchlist(symbols: string[] = DEFAULT_WATCHLIST): Watchlis
     items: symbols.map((s) => ({ type: 'symbol', symbol: s })),
     starred: true,
     lastUsedAt: Date.now(),
+  };
+}
+
+function clonePanes(panes: ChartPaneConfig[]): ChartPaneConfig[] {
+  return panes.map((p) => ({
+    ...p,
+    indicators: p.indicators.map((ind) => ({
+      ...ind,
+      params: { ...ind.params },
+    })),
+  }));
+}
+
+function cloneDrawings(drawings: DrawingObject[]): DrawingObject[] {
+  return drawings.map((d) => ({
+    ...d,
+    points: d.points.map((pt) => ({ ...pt })),
+    customLevels: d.customLevels ? d.customLevels.map((lvl) => ({ ...lvl })) : undefined,
+    visibility: d.visibility ? { ...d.visibility } : undefined,
+  }));
+}
+
+function createDefaultSavedLayout(seed?: {
+  layout?: LayoutMode;
+  syncCrosshair?: boolean;
+  activePaneId?: string;
+  panes?: ChartPaneConfig[];
+  drawings?: DrawingObject[];
+}): SavedChartLayout {
+  const now = Date.now();
+  const panes = seed?.panes && seed.panes.length > 0 ? clonePanes(seed.panes) : clonePanes(DEFAULT_PANES);
+  const activePaneId =
+    seed?.activePaneId && panes.some((p) => p.id === seed.activePaneId)
+      ? seed.activePaneId
+      : panes[0].id;
+  return {
+    id: 'layout-default',
+    name: 'Unnamed',
+    starred: true,
+    shared: false,
+    layout: seed?.layout ?? '1',
+    syncCrosshair: seed?.syncCrosshair ?? true,
+    activePaneId,
+    panes,
+    drawings: seed?.drawings ? cloneDrawings(seed.drawings) : [],
+    updatedAt: now,
+    lastUsedAt: now,
+  };
+}
+
+function withLayoutSync(state: TradeStore, patch: Partial<TradeStore>): Partial<TradeStore> {
+  const nextLayout = patch.layout ?? state.layout;
+  const nextSyncCrosshair = patch.syncCrosshair ?? state.syncCrosshair;
+  const nextActivePaneId = patch.activePaneId ?? state.activePaneId;
+  const nextPanes = patch.panes ?? state.panes;
+  const nextDrawings = patch.drawings ?? state.drawings;
+
+  if (state.layoutAutosave) {
+    const now = Date.now();
+    return {
+      ...patch,
+      layoutHasUnsavedChanges: false,
+      savedLayouts: state.savedLayouts.map((entry) =>
+        entry.id === state.activeLayoutId
+          ? {
+              ...entry,
+              layout: nextLayout,
+              syncCrosshair: nextSyncCrosshair,
+              activePaneId: nextActivePaneId,
+              panes: clonePanes(nextPanes),
+              drawings: cloneDrawings(nextDrawings),
+              updatedAt: now,
+            }
+          : entry
+      ),
+    };
+  }
+
+  return {
+    ...patch,
+    layoutHasUnsavedChanges: true,
   };
 }
 
@@ -123,8 +210,15 @@ interface TradeStore {
   alertModalOpen: boolean;
   alertModalDefaultPrice: number | null;
   watchlistManagerOpen: boolean;
+  layoutManagerOpen: boolean;
   editingIndicator: { paneId: string; indicatorId: string } | null;
   editingDrawingId: string | null;
+
+  // Saved chart layouts
+  savedLayouts: SavedChartLayout[];
+  activeLayoutId: string;
+  layoutAutosave: boolean;
+  layoutHasUnsavedChanges: boolean;
 
   // Chart panes
   activePaneId: string;
@@ -184,8 +278,21 @@ interface TradeStore {
   openAlertModal: (defaultPrice?: number | null) => void;
   closeAlertModal: () => void;
   setWatchlistManagerOpen: (open: boolean) => void;
+  setLayoutManagerOpen: (open: boolean) => void;
   setEditingIndicator: (payload: { paneId: string; indicatorId: string } | null) => void;
   setEditingDrawingId: (id: string | null) => void;
+
+  // Saved chart layout actions
+  setLayoutAutosave: (enabled: boolean) => void;
+  saveCurrentLayout: (silent?: boolean) => void;
+  selectSavedLayout: (id: string) => void;
+  createSavedLayout: (name: string, options?: { copyCurrent?: boolean }) => string;
+  duplicateSavedLayout: (id: string, newName: string) => string | null;
+  renameSavedLayout: (id: string, name: string) => void;
+  deleteSavedLayout: (id: string) => void;
+  toggleStarSavedLayout: (id: string) => void;
+  toggleShareSavedLayout: (id: string) => boolean;
+  importSavedLayout: (payload: Partial<SavedChartLayout> & { name?: string }) => string | null;
 
   setActivePaneId: (id: string) => void;
   updatePane: (id: string, patch: Partial<ChartPaneConfig>) => void;
@@ -282,8 +389,14 @@ export const useTradeStore = create<TradeStore>()(
       alertModalOpen: false,
       alertModalDefaultPrice: null,
       watchlistManagerOpen: false,
+      layoutManagerOpen: false,
       editingIndicator: null,
       editingDrawingId: null,
+
+      savedLayouts: [createDefaultSavedLayout()],
+      activeLayoutId: 'layout-default',
+      layoutAutosave: true,
+      layoutHasUnsavedChanges: false,
 
       activePaneId: 'pane-1',
       panes: DEFAULT_PANES,
@@ -329,8 +442,8 @@ export const useTradeStore = create<TradeStore>()(
         document.documentElement.setAttribute('data-theme', next);
         set({ theme: next });
       },
-      setLayout: (layout) => set({ layout }),
-      setSyncCrosshair: (syncCrosshair) => set({ syncCrosshair }),
+      setLayout: (layout) => set((s) => withLayoutSync(s, { layout })),
+      setSyncCrosshair: (syncCrosshair) => set((s) => withLayoutSync(s, { syncCrosshair })),
       setRightPanelTab: (tab) =>
         set((s) => ({ rightPanelTab: s.rightPanelTab === tab ? null : tab })),
       setRightSidebarWidth: (width) =>
@@ -348,85 +461,441 @@ export const useTradeStore = create<TradeStore>()(
         set({ alertModalOpen: true, alertModalDefaultPrice: defaultPrice }),
       closeAlertModal: () => set({ alertModalOpen: false, alertModalDefaultPrice: null }),
       setWatchlistManagerOpen: (watchlistManagerOpen) => set({ watchlistManagerOpen }),
+      setLayoutManagerOpen: (layoutManagerOpen) => set({ layoutManagerOpen }),
       setEditingIndicator: (editingIndicator) => set({ editingIndicator }),
       setEditingDrawingId: (editingDrawingId) => set({ editingDrawingId }),
 
-      setActivePaneId: (activePaneId) => set({ activePaneId }),
-      updatePane: (id, patch) =>
+      setLayoutAutosave: (enabled) => {
+        set({ layoutAutosave: enabled });
+        if (enabled && get().layoutHasUnsavedChanges) {
+          get().saveCurrentLayout(true);
+        }
+      },
+      saveCurrentLayout: (silent = false) => {
+        const state = get();
+        const now = Date.now();
+        const activeEntry = state.savedLayouts.find((l) => l.id === state.activeLayoutId);
+        if (!activeEntry) return;
+        set({
+          layoutHasUnsavedChanges: false,
+          savedLayouts: state.savedLayouts.map((entry) =>
+            entry.id === state.activeLayoutId
+              ? {
+                  ...entry,
+                  layout: state.layout,
+                  syncCrosshair: state.syncCrosshair,
+                  activePaneId: state.activePaneId,
+                  panes: clonePanes(state.panes),
+                  drawings: cloneDrawings(state.drawings),
+                  updatedAt: now,
+                }
+              : entry
+          ),
+        });
+        if (!silent) {
+          state.pushNotification('Layout saved', `"${activeEntry.name}" saved`, 'info');
+        }
+      },
+      selectSavedLayout: (id) => {
+        const state = get();
+        const target = state.savedLayouts.find((l) => l.id === id);
+        if (!target) return;
+        const now = Date.now();
+        if (id === state.activeLayoutId) {
+          set({
+            savedLayouts: state.savedLayouts.map((l) =>
+              l.id === id ? { ...l, lastUsedAt: now } : l
+            ),
+          });
+          return;
+        }
+        const nextLayouts = state.savedLayouts.map((entry) => {
+          if (entry.id === state.activeLayoutId && state.layoutAutosave) {
+            return {
+              ...entry,
+              layout: state.layout,
+              syncCrosshair: state.syncCrosshair,
+              activePaneId: state.activePaneId,
+              panes: clonePanes(state.panes),
+              drawings: cloneDrawings(state.drawings),
+              updatedAt: now,
+            };
+          }
+          if (entry.id === id) {
+            return { ...entry, lastUsedAt: now };
+          }
+          return entry;
+        });
+        const nextPanes = clonePanes(target.panes.length > 0 ? target.panes : DEFAULT_PANES);
+        const nextActivePaneId = nextPanes.some((p) => p.id === target.activePaneId)
+          ? target.activePaneId
+          : nextPanes[0].id;
+        set({
+          savedLayouts: nextLayouts,
+          activeLayoutId: target.id,
+          layout: target.layout,
+          syncCrosshair: target.syncCrosshair,
+          activePaneId: nextActivePaneId,
+          panes: nextPanes,
+          drawings: cloneDrawings(target.drawings),
+          selectedDrawingId: null,
+          undoStack: [],
+          redoStack: [],
+          layoutHasUnsavedChanges: false,
+        });
+      },
+      createSavedLayout: (name, options) => {
+        const state = get();
+        const now = Date.now();
+        const cleanName = name.trim() || 'New Layout';
+        const copyCurrent = Boolean(options?.copyCurrent);
+        const activePane = state.panes.find((p) => p.id === state.activePaneId) ?? state.panes[0];
+
+        const savedBeforeCreate = state.layoutAutosave
+          ? state.savedLayouts.map((entry) =>
+              entry.id === state.activeLayoutId
+                ? {
+                    ...entry,
+                    layout: state.layout,
+                    syncCrosshair: state.syncCrosshair,
+                    activePaneId: state.activePaneId,
+                    panes: clonePanes(state.panes),
+                    drawings: cloneDrawings(state.drawings),
+                    updatedAt: now,
+                  }
+                : entry
+            )
+          : state.savedLayouts;
+
+        const nextPanes = copyCurrent
+          ? clonePanes(state.panes)
+          : createFreshPanes(activePane.symbol, activePane.interval);
+        const nextLayout: LayoutMode = copyCurrent ? state.layout : '1';
+        const nextSyncCrosshair = copyCurrent ? state.syncCrosshair : true;
+        const nextActivePaneId =
+          copyCurrent && nextPanes.some((p) => p.id === state.activePaneId)
+            ? state.activePaneId
+            : nextPanes[0].id;
+
+        const newId = `layout-${now}-${Math.random().toString(36).slice(2, 6)}`;
+        const created: SavedChartLayout = {
+          id: newId,
+          name: cleanName,
+          starred: false,
+          shared: false,
+          layout: nextLayout,
+          syncCrosshair: nextSyncCrosshair,
+          activePaneId: nextActivePaneId,
+          panes: nextPanes,
+          drawings: [],
+          updatedAt: now,
+          lastUsedAt: now,
+        };
+
+        set({
+          savedLayouts: [created, ...savedBeforeCreate],
+          activeLayoutId: newId,
+          layout: nextLayout,
+          syncCrosshair: nextSyncCrosshair,
+          activePaneId: nextActivePaneId,
+          panes: clonePanes(nextPanes),
+          drawings: [],
+          selectedDrawingId: null,
+          undoStack: [],
+          redoStack: [],
+          layoutHasUnsavedChanges: false,
+        });
+        return newId;
+      },
+      duplicateSavedLayout: (id, newName) => {
+        const state = get();
+        const src = state.savedLayouts.find((l) => l.id === id);
+        if (!src) return null;
+        const now = Date.now();
+        const isSrcActive = id === state.activeLayoutId;
+        const srcLayout = isSrcActive ? state.layout : src.layout;
+        const srcSync = isSrcActive ? state.syncCrosshair : src.syncCrosshair;
+        const srcPanes = clonePanes(isSrcActive ? state.panes : src.panes);
+        const srcDrawings = cloneDrawings(isSrcActive ? state.drawings : src.drawings);
+        const srcActivePaneId = isSrcActive ? state.activePaneId : src.activePaneId;
+        const nextActivePaneId = srcPanes.some((p) => p.id === srcActivePaneId)
+          ? srcActivePaneId
+          : srcPanes[0].id;
+
+        const savedBeforeCopy = state.layoutAutosave
+          ? state.savedLayouts.map((entry) =>
+              entry.id === state.activeLayoutId
+                ? {
+                    ...entry,
+                    layout: state.layout,
+                    syncCrosshair: state.syncCrosshair,
+                    activePaneId: state.activePaneId,
+                    panes: clonePanes(state.panes),
+                    drawings: cloneDrawings(state.drawings),
+                    updatedAt: now,
+                  }
+                : entry
+            )
+          : state.savedLayouts;
+
+        const newId = `layout-${now}-${Math.random().toString(36).slice(2, 6)}`;
+        const copy: SavedChartLayout = {
+          id: newId,
+          name: newName.trim() || `${src.name} Copy`,
+          starred: false,
+          shared: false,
+          layout: srcLayout,
+          syncCrosshair: srcSync,
+          activePaneId: nextActivePaneId,
+          panes: srcPanes,
+          drawings: srcDrawings,
+          updatedAt: now,
+          lastUsedAt: now,
+        };
+
+        set({
+          savedLayouts: [copy, ...savedBeforeCopy],
+          activeLayoutId: newId,
+          layout: srcLayout,
+          syncCrosshair: srcSync,
+          activePaneId: nextActivePaneId,
+          panes: clonePanes(srcPanes),
+          drawings: cloneDrawings(srcDrawings),
+          selectedDrawingId: null,
+          undoStack: [],
+          redoStack: [],
+          layoutHasUnsavedChanges: false,
+        });
+        return newId;
+      },
+      renameSavedLayout: (id, name) => {
+        const clean = name.trim();
+        if (!clean) return;
+        const now = Date.now();
         set((s) => ({
-          panes: s.panes.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+          savedLayouts: s.savedLayouts.map((l) =>
+            l.id === id ? { ...l, name: clean, updatedAt: now } : l
+          ),
+        }));
+      },
+      deleteSavedLayout: (id) => {
+        const state = get();
+        if (state.savedLayouts.length <= 1) return;
+        const remaining = state.savedLayouts.filter((l) => l.id !== id);
+        if (remaining.length === state.savedLayouts.length) return;
+        if (id !== state.activeLayoutId) {
+          set({ savedLayouts: remaining });
+          return;
+        }
+        const nextTarget = [...remaining].sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0];
+        const nextPanes = clonePanes(nextTarget.panes.length > 0 ? nextTarget.panes : DEFAULT_PANES);
+        const nextActivePaneId = nextPanes.some((p) => p.id === nextTarget.activePaneId)
+          ? nextTarget.activePaneId
+          : nextPanes[0].id;
+        set({
+          savedLayouts: remaining.map((l) =>
+            l.id === nextTarget.id ? { ...l, lastUsedAt: Date.now() } : l
+          ),
+          activeLayoutId: nextTarget.id,
+          layout: nextTarget.layout,
+          syncCrosshair: nextTarget.syncCrosshair,
+          activePaneId: nextActivePaneId,
+          panes: nextPanes,
+          drawings: cloneDrawings(nextTarget.drawings),
+          selectedDrawingId: null,
+          undoStack: [],
+          redoStack: [],
+          layoutHasUnsavedChanges: false,
+        });
+      },
+      toggleStarSavedLayout: (id) =>
+        set((s) => ({
+          savedLayouts: s.savedLayouts.map((l) =>
+            l.id === id ? { ...l, starred: !l.starred } : l
+          ),
         })),
+      toggleShareSavedLayout: (id) => {
+        let nextVal = false;
+        set((s) => ({
+          savedLayouts: s.savedLayouts.map((l) => {
+            if (l.id !== id) return l;
+            nextVal = !l.shared;
+            return { ...l, shared: nextVal, updatedAt: Date.now() };
+          }),
+        }));
+        return nextVal;
+      },
+      importSavedLayout: (payload) => {
+        if (!payload || !Array.isArray(payload.panes) || payload.panes.length === 0) {
+          return null;
+        }
+        const state = get();
+        const now = Date.now();
+        const validModes: LayoutMode[] = ['1', '2v', '2h', '2x2'];
+        const nextLayout: LayoutMode =
+          payload.layout && validModes.includes(payload.layout) ? payload.layout : '1';
+        const nextSyncCrosshair =
+          typeof payload.syncCrosshair === 'boolean' ? payload.syncCrosshair : true;
+        const normalizedPanes: ChartPaneConfig[] = payload.panes.map((p, idx) => ({
+          id: p.id || `pane-${idx + 1}`,
+          symbol: (p.symbol || 'BTCUSDT').toUpperCase(),
+          interval: p.interval || '15m',
+          style: p.style || 'candles',
+          indicators: Array.isArray(p.indicators)
+            ? p.indicators.map((ind) => ({
+                ...ind,
+                params: ind.params ? { ...ind.params } : {},
+              }))
+            : [],
+          logScale: Boolean(p.logScale),
+          percentScale: Boolean(p.percentScale),
+          autoScale: p.autoScale !== undefined ? Boolean(p.autoScale) : true,
+        }));
+        const nextActivePaneId =
+          payload.activePaneId && normalizedPanes.some((p) => p.id === payload.activePaneId)
+            ? payload.activePaneId
+            : normalizedPanes[0].id;
+        const nextDrawings = Array.isArray(payload.drawings) ? cloneDrawings(payload.drawings) : [];
+        const newId = `layout-${now}-${Math.random().toString(36).slice(2, 6)}`;
+        const cleanName = (payload.name || 'Imported Layout').trim() || 'Imported Layout';
+
+        const savedBeforeImport = state.layoutAutosave
+          ? state.savedLayouts.map((entry) =>
+              entry.id === state.activeLayoutId
+                ? {
+                    ...entry,
+                    layout: state.layout,
+                    syncCrosshair: state.syncCrosshair,
+                    activePaneId: state.activePaneId,
+                    panes: clonePanes(state.panes),
+                    drawings: cloneDrawings(state.drawings),
+                    updatedAt: now,
+                  }
+                : entry
+            )
+          : state.savedLayouts;
+
+        const imported: SavedChartLayout = {
+          id: newId,
+          name: cleanName,
+          starred: false,
+          shared: false,
+          layout: nextLayout,
+          syncCrosshair: nextSyncCrosshair,
+          activePaneId: nextActivePaneId,
+          panes: normalizedPanes,
+          drawings: nextDrawings,
+          updatedAt: now,
+          lastUsedAt: now,
+        };
+
+        set({
+          savedLayouts: [imported, ...savedBeforeImport],
+          activeLayoutId: newId,
+          layout: nextLayout,
+          syncCrosshair: nextSyncCrosshair,
+          activePaneId: nextActivePaneId,
+          panes: clonePanes(normalizedPanes),
+          drawings: cloneDrawings(nextDrawings),
+          selectedDrawingId: null,
+          undoStack: [],
+          redoStack: [],
+          layoutHasUnsavedChanges: false,
+        });
+        return newId;
+      },
+
+      setActivePaneId: (activePaneId) => set((s) => withLayoutSync(s, { activePaneId })),
+      updatePane: (id, patch) =>
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+          })
+        ),
       setActiveSymbol: (symbol) => {
         const upper = symbol.toUpperCase();
-        const { activePaneId } = get();
-        set((s) => ({
-          panes: s.panes.map((p) => (p.id === activePaneId ? { ...p, symbol: upper } : p)),
-          selectedDrawingId: null,
-        }));
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) => (p.id === s.activePaneId ? { ...p, symbol: upper } : p)),
+            selectedDrawingId: null,
+          })
+        );
       },
       setActiveInterval: (interval) => {
-        const id = get().activePaneId;
-        set((s) => ({
-          panes: s.panes.map((p) => (p.id === id ? { ...p, interval } : p)),
-        }));
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) => (p.id === s.activePaneId ? { ...p, interval } : p)),
+          })
+        );
       },
       setActiveChartStyle: (style) => {
-        const id = get().activePaneId;
-        set((s) => ({
-          panes: s.panes.map((p) => (p.id === id ? { ...p, style } : p)),
-        }));
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) => (p.id === s.activePaneId ? { ...p, style } : p)),
+          })
+        );
       },
       addIndicator: (type, paneId) => {
         const targetId = paneId ?? get().activePaneId;
         const cfg = createIndicatorConfig(type);
-        set((s) => ({
-          panes: s.panes.map((p) => {
-            if (p.id !== targetId) return p;
-            if (type === 'VOLUME' && p.indicators.some((i) => i.type === 'VOLUME')) {
-              return p;
-            }
-            return { ...p, indicators: [...p.indicators, cfg] };
-          }),
-        }));
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) => {
+              if (p.id !== targetId) return p;
+              if (type === 'VOLUME' && p.indicators.some((i) => i.type === 'VOLUME')) {
+                return p;
+              }
+              return { ...p, indicators: [...p.indicators, cfg] };
+            }),
+          })
+        );
       },
       updateIndicator: (paneId, indicatorId, patch) =>
-        set((s) => ({
-          panes: s.panes.map((p) =>
-            p.id === paneId
-              ? {
-                  ...p,
-                  indicators: p.indicators.map((i) =>
-                    i.id === indicatorId ? { ...i, ...patch } : i
-                  ),
-                }
-              : p
-          ),
-        })),
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) =>
+              p.id === paneId
+                ? {
+                    ...p,
+                    indicators: p.indicators.map((i) =>
+                      i.id === indicatorId ? { ...i, ...patch } : i
+                    ),
+                  }
+                : p
+            ),
+          })
+        ),
       removeIndicator: (paneId, indicatorId) =>
-        set((s) => ({
-          panes: s.panes.map((p) =>
-            p.id === paneId
-              ? { ...p, indicators: p.indicators.filter((i) => i.id !== indicatorId) }
-              : p
-          ),
-        })),
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) =>
+              p.id === paneId
+                ? { ...p, indicators: p.indicators.filter((i) => i.id !== indicatorId) }
+                : p
+            ),
+          })
+        ),
       toggleIndicatorVisibility: (paneId, indicatorId) =>
-        set((s) => ({
-          panes: s.panes.map((p) =>
-            p.id === paneId
-              ? {
-                  ...p,
-                  indicators: p.indicators.map((i) =>
-                    i.id === indicatorId ? { ...i, visible: !i.visible } : i
-                  ),
-                }
-              : p
-          ),
-        })),
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) =>
+              p.id === paneId
+                ? {
+                    ...p,
+                    indicators: p.indicators.map((i) =>
+                      i.id === indicatorId ? { ...i, visible: !i.visible } : i
+                    ),
+                  }
+                : p
+            ),
+          })
+        ),
       clearPaneIndicators: (paneId) =>
-        set((s) => ({
-          panes: s.panes.map((p) => (p.id === paneId ? { ...p, indicators: [] } : p)),
-        })),
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) => (p.id === paneId ? { ...p, indicators: [] } : p)),
+          })
+        ),
 
       setActiveTool: (activeTool) => set({ activeTool }),
       toggleMagnetMode: () => set((s) => ({ magnetMode: !s.magnetMode })),
@@ -481,25 +950,27 @@ export const useTradeStore = create<TradeStore>()(
       deleteDrawingTemplate: (id) =>
         set((s) => ({ drawingTemplates: s.drawingTemplates.filter((t) => t.id !== id) })),
       applyDrawingTemplate: (drawingId, tpl) =>
-        set((s) => ({
-          undoStack: [...s.undoStack.slice(-30), s.drawings],
-          redoStack: [],
-          drawings: s.drawings.map((d) =>
-            d.id === drawingId
-              ? {
-                  ...d,
-                  color: tpl.color,
-                  opacity: tpl.opacity,
-                  lineWidth: tpl.lineWidth,
-                  lineStyle: tpl.lineStyle,
-                  textColor: tpl.textColor ?? d.textColor,
-                  textOpacity: tpl.textOpacity ?? d.textOpacity,
-                  fontSize: tpl.fontSize ?? d.fontSize,
-                  showPriceLabel: tpl.showPriceLabel ?? d.showPriceLabel,
-                }
-              : d
-          ),
-        })),
+        set((s) =>
+          withLayoutSync(s, {
+            undoStack: [...s.undoStack.slice(-30), s.drawings],
+            redoStack: [],
+            drawings: s.drawings.map((d) =>
+              d.id === drawingId
+                ? {
+                    ...d,
+                    color: tpl.color,
+                    opacity: tpl.opacity,
+                    lineWidth: tpl.lineWidth,
+                    lineStyle: tpl.lineStyle,
+                    textColor: tpl.textColor ?? d.textColor,
+                    textOpacity: tpl.textOpacity ?? d.textOpacity,
+                    fontSize: tpl.fontSize ?? d.fontSize,
+                    showPriceLabel: tpl.showPriceLabel ?? d.showPriceLabel,
+                  }
+                : d
+            ),
+          })
+        ),
       cloneDrawing: (id) =>
         set((s) => {
           const src = s.drawings.find((d) => d.id === id);
@@ -511,64 +982,72 @@ export const useTradeStore = create<TradeStore>()(
             points: src.points.map((p) => ({ time: p.time, price: p.price + offset })),
             locked: false,
           };
-          return {
+          return withLayoutSync(s, {
             undoStack: [...s.undoStack.slice(-30), s.drawings],
             redoStack: [],
             drawings: [...s.drawings, cloned],
             selectedDrawingId: cloned.id,
-          };
+          });
         }),
       setDrawingToolbarPos: (pos) => set({ drawingToolbarPos: pos }),
       addDrawing: (drawing) =>
-        set((s) => ({
-          undoStack: [...s.undoStack.slice(-30), s.drawings],
-          redoStack: [],
-          drawings: [...s.drawings, drawing],
-          selectedDrawingId: drawing.id,
-          activeTool: s.stayInDrawingMode ? s.activeTool : 'cursor',
-        })),
+        set((s) =>
+          withLayoutSync(s, {
+            undoStack: [...s.undoStack.slice(-30), s.drawings],
+            redoStack: [],
+            drawings: [...s.drawings, drawing],
+            selectedDrawingId: drawing.id,
+            activeTool: s.stayInDrawingMode ? s.activeTool : 'cursor',
+          })
+        ),
       updateDrawing: (id, patch, recordUndo = false) =>
-        set((s) => ({
-          undoStack: recordUndo ? [...s.undoStack.slice(-30), s.drawings] : s.undoStack,
-          redoStack: recordUndo ? [] : s.redoStack,
-          drawings: s.drawings.map((d) => (d.id === id ? { ...d, ...patch } : d)),
-        })),
+        set((s) =>
+          withLayoutSync(s, {
+            undoStack: recordUndo ? [...s.undoStack.slice(-30), s.drawings] : s.undoStack,
+            redoStack: recordUndo ? [] : s.redoStack,
+            drawings: s.drawings.map((d) => (d.id === id ? { ...d, ...patch } : d)),
+          })
+        ),
       deleteDrawing: (id) =>
-        set((s) => ({
-          undoStack: [...s.undoStack.slice(-30), s.drawings],
-          redoStack: [],
-          drawings: s.drawings.filter((d) => d.id !== id),
-          selectedDrawingId: s.selectedDrawingId === id ? null : s.selectedDrawingId,
-        })),
+        set((s) =>
+          withLayoutSync(s, {
+            undoStack: [...s.undoStack.slice(-30), s.drawings],
+            redoStack: [],
+            drawings: s.drawings.filter((d) => d.id !== id),
+            selectedDrawingId: s.selectedDrawingId === id ? null : s.selectedDrawingId,
+          })
+        ),
       clearDrawingsForSymbol: (symbol) =>
-        set((s) => ({
-          undoStack: [...s.undoStack.slice(-30), s.drawings],
-          redoStack: [],
-          drawings: s.drawings.filter((d) => d.symbol !== symbol),
-          selectedDrawingId: null,
-        })),
+        set((s) =>
+          withLayoutSync(s, {
+            undoStack: [...s.undoStack.slice(-30), s.drawings],
+            redoStack: [],
+            drawings: s.drawings.filter((d) => d.symbol !== symbol),
+            selectedDrawingId: null,
+          })
+        ),
       setSelectedDrawingId: (selectedDrawingId) => set({ selectedDrawingId }),
       undoDrawing: () =>
         set((s) => {
           if (s.undoStack.length === 0) return s;
           const prev = s.undoStack[s.undoStack.length - 1];
-          return {
+          return withLayoutSync(s, {
             drawings: prev,
             undoStack: s.undoStack.slice(0, -1),
             redoStack: [...s.redoStack.slice(-30), s.drawings],
             selectedDrawingId: null,
-          };
+          });
         }),
       redoDrawing: () =>
         set((s) => {
           if (s.redoStack.length === 0) return s;
           const next = s.redoStack[s.redoStack.length - 1];
-          return {
+          return withLayoutSync(s, {
             drawings: next,
             redoStack: s.redoStack.slice(0, -1),
             undoStack: [...s.undoStack.slice(-30), s.drawings],
             selectedDrawingId: null,
-          };
+          });
         }),
 
       // Multi-Watchlist actions
@@ -1026,6 +1505,25 @@ export const useTradeStore = create<TradeStore>()(
           merged.watchlists = [wl];
           merged.activeWatchlistId = wl.id;
         }
+        // Migrate legacy single workspace -> savedLayouts: SavedChartLayout[]
+        if (!Array.isArray(persisted.savedLayouts) || persisted.savedLayouts.length === 0) {
+          const def = createDefaultSavedLayout({
+            layout: merged.layout,
+            syncCrosshair: merged.syncCrosshair,
+            activePaneId: merged.activePaneId,
+            panes: merged.panes,
+            drawings: merged.drawings,
+          });
+          merged.savedLayouts = [def];
+          merged.activeLayoutId = def.id;
+        } else if (!merged.savedLayouts.some((l) => l.id === merged.activeLayoutId)) {
+          merged.activeLayoutId = merged.savedLayouts[0].id;
+        }
+        if (typeof persisted.layoutAutosave !== 'boolean') {
+          merged.layoutAutosave = true;
+        }
+        merged.layoutHasUnsavedChanges = false;
+        merged.layoutManagerOpen = false;
         return merged;
       },
       partialize: (state) => ({
@@ -1038,6 +1536,9 @@ export const useTradeStore = create<TradeStore>()(
         bottomPanelTab: state.bottomPanelTab,
         bottomPanelHeight: state.bottomPanelHeight,
         showBuySellButtons: state.showBuySellButtons,
+        savedLayouts: state.savedLayouts,
+        activeLayoutId: state.activeLayoutId,
+        layoutAutosave: state.layoutAutosave,
         activePaneId: state.activePaneId,
         panes: state.panes,
         magnetMode: state.magnetMode,

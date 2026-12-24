@@ -6,11 +6,20 @@ interface SymbolCandleEntry {
 }
 
 const registry = new Map<string, SymbolCandleEntry>();
+const bySymbolInterval = new Map<string, SymbolCandleEntry>();
 
 export function setSymbolCandles(symbol: string, candles: Candle[], interval: Interval): void {
-  registry.set(symbol.toUpperCase(), { candles, interval });
+  const upper = symbol.toUpperCase();
+  const entry: SymbolCandleEntry = { candles, interval };
+  registry.set(upper, entry);
+  bySymbolInterval.set(`${upper}:${interval}`, entry);
 }
 
-export function getSymbolCandles(symbol: string): SymbolCandleEntry | undefined {
-  return registry.get(symbol.toUpperCase());
+export function getSymbolCandles(symbol: string, interval?: Interval): SymbolCandleEntry | undefined {
+  const upper = symbol.toUpperCase();
+  if (interval) {
+    const exact = bySymbolInterval.get(`${upper}:${interval}`);
+    if (exact) return exact;
+  }
+  return registry.get(upper);
 }

@@ -51,6 +51,23 @@ export const INTERVAL_FULL_LABELS: Record<Interval, string> = {
   '1M': '1 month',
 };
 
+export const INTERVAL_TV_SUBTITLE_LABELS: Record<Interval, string> = {
+  '1m': '1',
+  '3m': '3',
+  '5m': '5',
+  '15m': '15',
+  '30m': '30',
+  '1h': '60',
+  '2h': '120',
+  '4h': '240',
+  '6h': '360',
+  '12h': '720',
+  '1d': '1D',
+  '3d': '3D',
+  '1w': '1W',
+  '1M': '1M',
+};
+
 export const FAVORITE_INTERVALS: Interval[] = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
 
 export const ALL_INTERVAL_GROUPS: { label: string; items: Interval[] }[] = [
@@ -255,6 +272,20 @@ export const DEFAULT_PANES: ChartPaneConfig[] = [
     autoScale: true,
   },
 ];
+
+export function createFreshPanes(primarySymbol?: string, primaryInterval?: Interval): ChartPaneConfig[] {
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  return DEFAULT_PANES.map((p, idx) => ({
+    ...p,
+    symbol: idx === 0 && primarySymbol ? primarySymbol.toUpperCase() : p.symbol,
+    interval: idx === 0 && primaryInterval ? primaryInterval : p.interval,
+    indicators: p.indicators.map((ind) => ({
+      ...ind,
+      id: `${ind.type}-${stamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      params: { ...ind.params },
+    })),
+  }));
+}
 
 export const DRAWING_COLORS = [
   '#2962FF',
