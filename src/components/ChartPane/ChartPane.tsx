@@ -52,7 +52,8 @@ import type {
 } from '../../types/trading';
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
 import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
-import { getAlertConditionMeta } from '../../utils/alerts';
+import { getAlertConditionMeta, isIndicatorOrStrategyAlert } from '../../utils/alerts';
+import { AlertClockIcon } from '../icons/TvIcons';
 import {
   calculate24hVolume,
   calculateADL,
@@ -222,6 +223,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       removeIndicator,
       setEditingIndicator,
       openPineEditor,
+      openAlertModal,
       showBuySellButtons,
       placeOrder,
       setDemoMode,
@@ -239,6 +241,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         removeIndicator: s.removeIndicator,
         setEditingIndicator: s.setEditingIndicator,
         openPineEditor: s.openPineEditor,
+        openAlertModal: s.openAlertModal,
         showBuySellButtons: s.showBuySellButtons,
         placeOrder: s.placeOrder,
         setDemoMode: s.setDemoMode,
@@ -281,6 +284,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const subMarkersPluginsRef = useRef<ISeriesMarkersPluginApi<Time>[]>([]);
     const priceLinesRef = useRef<IPriceLine[]>([]);
     const candlesRef = useRef<Candle[]>([]);
+    const lastAlertEvalRef = useRef<number>(0);
     const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
     const lastCandleRef = useRef<Candle | null>(null);
     const hoverRafRef = useRef<number | null>(null);
@@ -1858,6 +1862,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const last = arr[arr.length - 1];
         if (liveCandle.time < last.time) return;
 
+        const isBarClose = liveCandle.time > last.time;
         if (liveCandle.time === last.time) {
           arr[arr.length - 1] = liveCandle;
         } else {
@@ -1867,6 +1872,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         candleByTimeRef.current.set(liveCandle.time, liveCandle);
         lastCandleRef.current = liveCandle;
         lastBarTimeRef.current = liveCandle.time;
+        setSymbolCandles(pane.symbol, arr, pane.interval);
         setLastCandle(liveCandle);
         paintOhlcDom(liveCandle);
 
@@ -1915,7 +1921,22 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
 
         // Feed live tick to alerts/paper trading
-        useTradeStore.getState().processPriceTick(pane.symbol, liveCandle.close);
+        const st = useTradeStore.getState();
+        st.processPriceTick(pane.symbol, liveCandle.close);
+        const nowEval = Date.now();
+        if (isBarClose || nowEval - lastAlertEvalRef.current >= 1500) {
+          lastAlertEvalRef.current = nowEval;
+          const hasIndAlert = st.alerts.some(
+            (a) =>
+              a.active &&
+              a.symbol === pane.symbol &&
+              isIndicatorOrStrategyAlert(a) &&
+              (a.interval === undefined || a.interval === pane.interval)
+          );
+          if (hasIndAlert) {
+            st.evaluateIndicatorAlertsForCandles(pane.symbol, pane.interval, arr, isBarClose);
+          }
+        }
       });
 
       return () => {
@@ -1974,8 +1995,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
       const livePrice = liveTickerPrice ?? lastCandle?.close;
 
-      // Alerts
+      // Alerts (price / drawing alerts only — never draw junk lines for indicator/strategy alerts)
       for (const a of symbolAlerts) {
+        if (isIndicatorOrStrategyAlert(a) || !Number.isFinite(a.price) || a.price <= 0) continue;
         const meta = getAlertConditionMeta(a.condition);
         priceLinesRef.current.push(
           series.createPriceLine({
@@ -2250,7 +2272,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               </button>
               {isMoreOpen && (
                 <div
-                  className="tv-modal-enter absolute left-0 top-[30px] z-50 w-[168px] rounded-lg py-1 text-[12.5px]"
+                  className="tv-modal-enter absolute left-0 top-[30px] z-50 w-[290px] rounded-lg py-1 text-[12.5px]"
                   style={{
                     backgroundColor: 'var(--tv-bg-elevated)',
                     border: '1px solid var(--tv-border-strong)',
@@ -2258,6 +2280,35 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   }}
                   onMouseDown={(e) => e.stopPropagation()}
                 >
+                  <button
+                    type="button"
+                    className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+                    onClick={() => {
+                      openAlertModal(lastCandleRef.current?.close ?? liveTickerPrice ?? null, {
+                        symbol: pane.symbol,
+                        interval: pane.interval,
+                        sourcePaneId: pane.id,
+                        sourceIndicatorId: ind.id,
+                      });
+                      setOpenMoreIndId(null);
+                    }}
+                    data-testid={`indicator-add-alert-${ind.id}`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <AlertClockIcon size={16} className="shrink-0" />
+                      <span className="truncate">
+                        Add alert on {parts.title}
+                        {parts.inputs ? ` (${parts.inputs})` : ''}...
+                      </span>
+                    </span>
+                    <span
+                      className="shrink-0 text-[11px]"
+                      style={{ color: 'var(--tv-text-muted)' }}
+                    >
+                      Alt + A
+                    </span>
+                  </button>
+                  <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
                   <button
                     type="button"
                     className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"

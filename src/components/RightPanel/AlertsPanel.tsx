@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowUpDown,
+  BarChart3,
   Bell,
   Check,
   CirclePause,
@@ -9,6 +11,7 @@ import {
   Plus,
   Repeat,
   Search,
+  Send,
   Settings,
   Trash2,
   X,
@@ -24,7 +27,9 @@ import type { AlertLogEntry, DrawingTool, PriceAlert } from '../../types/trading
 import {
   formatAlertInterval,
   getAlertConditionMeta,
+  getAlertConditionSummary,
   getAlertDisplayTitle,
+  isIndicatorOrStrategyAlert,
 } from '../../utils/alerts';
 import { formatPrice } from '../../utils/indicators';
 
@@ -202,7 +207,8 @@ export const AlertsPanel: React.FC = () => {
       if (statusFilter === 'inactive' && a.active) return false;
       if (q) {
         const title = getAlertDisplayTitle(a).toLowerCase();
-        const hay = `${title} ${a.symbol.toLowerCase()} ${(a.message || '').toLowerCase()} ${(a.name || '').toLowerCase()}`;
+        const summary = getAlertConditionSummary(a).toLowerCase();
+        const hay = `${title} ${summary} ${a.symbol.toLowerCase()} ${(a.indicatorTitle || '').toLowerCase()} ${(a.message || '').toLowerCase()} ${(a.name || '').toLowerCase()}`;
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -750,7 +756,7 @@ export const AlertsPanel: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Line 2: Symbol badge + Symbol, TF • Status • Tool/Price */}
+                    {/* Line 2: Symbol badge + Symbol, TF • Status • Tool/Price/Source */}
                     <div
                       className="mt-1 flex min-w-0 items-center gap-1.5 text-[11.5px] leading-tight"
                       style={{ color: 'var(--tv-text-secondary)' }}
@@ -770,12 +776,38 @@ export const AlertsPanel: React.FC = () => {
                         {statusLabel}
                       </span>
                       <span style={{ color: 'var(--tv-text-muted)' }}>•</span>
-                      <span className="flex shrink-0 items-center gap-1 tabular-nums">
-                        {a.sourceDrawingTool && <DrawingSourceIcon tool={a.sourceDrawingTool} />}
-                        <span>{formatPrice(a.price)}</span>
-                        {a.frequency === 'every_time' && (
-                          <span title="Triggers every time">
-                            <Repeat size={11} className="opacity-75" />
+                      <span className="flex min-w-0 items-center gap-1 tabular-nums">
+                        {a.sourceKind === 'strategy' ? (
+                          <BarChart3 size={11} className="shrink-0 text-[#2962FF]" />
+                        ) : a.sourceKind === 'indicator' ? (
+                          <Activity size={11} className="shrink-0 text-[#AB47BC]" />
+                        ) : a.sourceDrawingTool ? (
+                          <DrawingSourceIcon tool={a.sourceDrawingTool} />
+                        ) : null}
+                        <span className="truncate">
+                          {isIndicatorOrStrategyAlert(a)
+                            ? a.sourceKind === 'strategy'
+                              ? 'Strategy'
+                              : a.sourceKind === 'indicator'
+                              ? 'Indicator'
+                              : a.comparePlotLabel || 'Plot'
+                            : formatPrice(a.price)}
+                        </span>
+                        {(a.frequency === 'every_time' ||
+                          a.frequency === 'once_per_bar' ||
+                          a.frequency === 'once_per_bar_close') && (
+                          <span title={`Trigger: ${a.frequency.replace(/_/g, ' ')}`}>
+                            <Repeat size={11} className="shrink-0 opacity-75" />
+                          </span>
+                        )}
+                        {a.notifications?.telegram && (
+                          <span title="Telegram enabled">
+                            <Send size={10} className="shrink-0 text-[#26A5E4]" />
+                          </span>
+                        )}
+                        {a.notifications?.browser && (
+                          <span title="Browser notification enabled">
+                            <Bell size={10} className="shrink-0 text-[#089981]" />
                           </span>
                         )}
                       </span>
@@ -820,7 +852,9 @@ export const AlertsPanel: React.FC = () => {
               const badgeText = getSymbolBadgeText(symInfo);
               const title =
                 entry.name?.trim() ||
-                `${entry.symbol}${tf ? `, ${tf}` : ''} ${meta.shortLabel} ${formatPrice(entry.targetPrice)}`;
+                (entry.sourceKind === 'strategy' || entry.sourceKind === 'indicator'
+                  ? `${entry.indicatorTitle || (entry.sourceKind === 'strategy' ? 'Strategy' : 'Indicator')}${entry.conditionSummary ? ` · ${entry.conditionSummary}` : ''}`
+                  : `${entry.symbol}${tf ? `, ${tf}` : ''} ${meta.shortLabel} ${formatPrice(entry.targetPrice)}`);
 
               return (
                 <div

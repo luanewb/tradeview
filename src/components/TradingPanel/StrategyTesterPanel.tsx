@@ -41,6 +41,7 @@ import {
   subscribeCandles,
 } from '../../utils/activeCandlesRegistry';
 import { executePineScript, parsePineHeader } from '../../utils/pineEngine';
+import { AlertClockIcon } from '../icons/TvIcons';
 import {
   buildBuiltinStrategyReport,
   computeTimePatterns,
@@ -232,6 +233,7 @@ export const StrategyTesterPanel: React.FC = () => {
     setEditingIndicator,
     setBottomPanelTab,
     setIndicatorsModalOpen,
+    openAlertModal,
   } = useTradeStore();
 
   const isDark = theme === 'dark';
@@ -1315,6 +1317,26 @@ export const StrategyTesterPanel: React.FC = () => {
         </div>
 
         <span className="h-4 w-px shrink-0" style={{ backgroundColor: 'var(--tv-border)' }} />
+
+        {/* Add alert button */}
+        <button
+          type="button"
+          className="tv-btn h-[26px] w-[26px] shrink-0"
+          onClick={() => {
+            if (selectedStrat) {
+              openAlertModal(candles[candles.length - 1]?.close ?? null, {
+                symbol: activePane.symbol,
+                interval: activePane.interval,
+                sourcePaneId: activePane.id,
+                sourceIndicatorId: selectedStrat.ind.id,
+              });
+            }
+          }}
+          title="Add alert on strategy (Alt + A)"
+          data-testid="strategy-tester-add-alert-btn"
+        >
+          <AlertClockIcon size={15} />
+        </button>
 
         {/* Strategy settings button */}
         <button

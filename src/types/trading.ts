@@ -357,8 +357,35 @@ export type AlertCondition =
   | 'greater_than'
   | 'less_than';
 
-export type AlertTriggerFrequency = 'once' | 'every_time';
+export type AlertTriggerFrequency =
+  | 'once'
+  | 'once_per_bar'
+  | 'once_per_bar_close'
+  | 'every_time';
 export type AlertsPanelTab = 'alerts' | 'log';
+
+export type AlertSourceKind = 'price' | 'indicator' | 'strategy';
+
+export type IndicatorAlertMode =
+  | 'plot_condition'
+  | 'strategy_order_fills'
+  | 'strategy_all'
+  | 'pine_alert_calls'
+  | 'pine_alertcondition'
+  | 'pattern_signal';
+
+export interface AlertNotificationsConfig {
+  toast?: boolean;
+  browser?: boolean;
+  sound?: boolean;
+  telegram?: boolean;
+}
+
+export interface TelegramConfig {
+  botToken: string;
+  chatId: string;
+  enabled: boolean;
+}
 
 export interface PriceAlert {
   id: string;
@@ -367,10 +394,30 @@ export interface PriceAlert {
   name?: string;
   condition: AlertCondition;
   price: number;
-  frequency?: AlertTriggerFrequency; // default 'once'
+  frequency?: AlertTriggerFrequency; // default 'once' for price, 'once_per_bar' for indicator/strategy
   expiration?: number | null; // Unix ms timestamp, null/undefined = open-ended
   sourceDrawingTool?: Exclude<DrawingTool, 'cursor'>;
   sourceDrawingId?: string;
+  // Indicator & Strategy alert extensions:
+  sourceKind?: AlertSourceKind; // undefined treated as 'price'
+  indicatorMode?: IndicatorAlertMode;
+  indicatorId?: string;
+  indicatorTitle?: string;
+  indicatorSnapshot?: IndicatorConfig;
+  // Plot/Series comparison details:
+  plotKey?: string;
+  plotLabel?: string;
+  compareTarget?: 'value' | 'price' | 'plot';
+  comparePlotKey?: string;
+  comparePlotLabel?: string;
+  // Pine alertcondition details:
+  alertConditionIndex?: number;
+  alertConditionTitle?: string;
+  // Runtime deduplication state:
+  lastTriggeredBarTime?: number;
+  lastEventKey?: string;
+  // Per-alert notification channel settings:
+  notifications?: AlertNotificationsConfig;
   message: string;
   active: boolean;
   triggeredAt?: number;
@@ -386,6 +433,9 @@ export interface AlertLogEntry {
   condition: AlertCondition;
   targetPrice: number;
   triggerPrice: number;
+  sourceKind?: AlertSourceKind;
+  indicatorTitle?: string;
+  conditionSummary?: string;
   message: string;
   triggeredAt: number;
   read: boolean;

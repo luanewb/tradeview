@@ -372,7 +372,11 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
         <button
           className="tv-btn h-[34px] gap-1.5 px-2 text-[13px] font-medium"
           onClick={() =>
-            openAlertModal(useTradeStore.getState().tickers[activePane.symbol]?.price ?? null)
+            openAlertModal(useTradeStore.getState().tickers[activePane.symbol]?.price ?? null, {
+              symbol: activePane.symbol,
+              interval: activePane.interval,
+              sourcePaneId: activePane.id,
+            })
           }
           title="Create Alert ( Alt+A )"
           data-testid="topbar-alert-btn"

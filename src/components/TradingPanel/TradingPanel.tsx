@@ -511,12 +511,30 @@ export const TradingPanel: React.FC = () => {
                             {entry.symbol}
                             {tf ? `, ${tf}` : ''}
                           </strong>{' '}
-                          <span style={{ color: 'var(--tv-text-secondary)' }}>
-                            {meta.shortLabel.toLowerCase()}
-                          </span>{' '}
-                          <span className="tabular-nums font-medium">
-                            {formatPrice(entry.targetPrice)}
-                          </span>
+                          {entry.sourceKind === 'strategy' || entry.sourceKind === 'indicator' ? (
+                            <>
+                              <span style={{ color: entry.sourceKind === 'strategy' ? '#2962FF' : '#AB47BC' }}>
+                                {entry.indicatorTitle || (entry.sourceKind === 'strategy' ? 'Strategy' : 'Indicator')}
+                              </span>
+                              {entry.conditionSummary && (
+                                <>
+                                  {' '}
+                                  <span style={{ color: 'var(--tv-text-secondary)' }}>
+                                    · {entry.conditionSummary}
+                                  </span>
+                                </>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <span style={{ color: 'var(--tv-text-secondary)' }}>
+                                {meta.shortLabel.toLowerCase()}
+                              </span>{' '}
+                              <span className="tabular-nums font-medium">
+                                {formatPrice(entry.targetPrice)}
+                              </span>
+                            </>
+                          )}
                           {entry.message && (
                             <span
                               className="ml-2 text-[11px]"

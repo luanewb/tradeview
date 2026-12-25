@@ -23,9 +23,11 @@ import { TopBar } from './components/TopBar/TopBar';
 import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { MultiChartGrid } from './components/Workspace/MultiChartGrid';
 import { INTERVAL_SECONDS } from './constants/defaults';
-import { fetch24hTickers, fetchExchangeSymbols, tickerWS } from './services/binance';
+import { fetch24hTickers, fetchExchangeSymbols, fetchKlines, klineWS, tickerWS } from './services/binance';
 import { getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
-import { getSymbolCandles } from './utils/activeCandlesRegistry';
+import type { Candle, Interval } from './types/trading';
+import { getSymbolCandles, setSymbolCandles } from './utils/activeCandlesRegistry';
+import { isIndicatorOrStrategyAlert } from './utils/alerts';
 import { decodeLayoutFromHash, syncLayoutIdInUrl } from './utils/layoutShare';
 
 export const App: React.FC = () => {
@@ -47,6 +49,7 @@ export const App: React.FC = () => {
     setApiSettingsModalOpen,
     openAlertModal,
     activeAlertSymbolsKey,
+    activeBgIndicatorAlertStreamsKey,
   } = useTradeStore(
     useShallow((s) => ({
       theme: s.theme,
@@ -67,6 +70,15 @@ export const App: React.FC = () => {
       openAlertModal: s.openAlertModal,
       activeAlertSymbolsKey: Array.from(
         new Set(s.alerts.filter((a) => a.active).map((a) => a.symbol))
+      )
+        .sort()
+        .join(','),
+      activeBgIndicatorAlertStreamsKey: Array.from(
+        new Set(
+          s.alerts
+            .filter((a) => a.active && isIndicatorOrStrategyAlert(a) && a.interval)
+            .map((a) => `${a.symbol}:${a.interval}`)
+        )
       )
         .sort()
         .join(','),
@@ -120,6 +132,60 @@ export const App: React.FC = () => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subscribedKey]);
+
+  // Background kline monitor for active Indicator/Strategy/Plot alerts whose (symbol, interval) is not visible in any pane
+  const visiblePaneStreamKey = panes.map((p) => `${p.symbol}:${p.interval}`).sort().join(',');
+  useEffect(() => {
+    if (!activeBgIndicatorAlertStreamsKey) return;
+    const visibleSet = new Set(visiblePaneStreamKey ? visiblePaneStreamKey.split(',') : []);
+    const targets = activeBgIndicatorAlertStreamsKey
+      .split(',')
+      .filter((k) => k && !visibleSet.has(k));
+    if (targets.length === 0) return;
+
+    let cancelled = false;
+    const unsubs: (() => void)[] = [];
+
+    for (const pair of targets) {
+      const [sym, tfRaw] = pair.split(':');
+      const tf = tfRaw as Interval;
+      if (!sym || !tf) continue;
+
+      let candles: Candle[] = [];
+      let lastEval = 0;
+
+      void fetchKlines(sym, tf, 300).then((hist) => {
+        if (cancelled || hist.candles.length === 0) return;
+        candles = hist.candles;
+        setSymbolCandles(sym, candles, tf);
+      });
+
+      const unsub = klineWS.subscribe(sym, tf, (liveCandle) => {
+        if (cancelled || candles.length === 0) return;
+        const last = candles[candles.length - 1];
+        if (liveCandle.time < last.time) return;
+        const isBarClose = liveCandle.time > last.time;
+        if (isBarClose) {
+          candles.push(liveCandle);
+          if (candles.length > 500) candles.shift();
+        } else {
+          candles[candles.length - 1] = liveCandle;
+        }
+        setSymbolCandles(sym, candles, tf);
+        const now = Date.now();
+        if (isBarClose || now - lastEval >= 2000) {
+          lastEval = now;
+          useTradeStore.getState().evaluateIndicatorAlertsForCandles(sym, tf, candles, isBarClose);
+        }
+      });
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      cancelled = true;
+      unsubs.forEach((u) => u());
+    };
+  }, [activeBgIndicatorAlertStreamsKey, visiblePaneStreamKey]);
 
   // Import shared layout if URL hash contains #layout=...
   useEffect(() => {
@@ -260,7 +326,11 @@ export const App: React.FC = () => {
       } else if (e.altKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         const active = panes.find((p) => p.id === activePaneId) ?? panes[0];
-        openAlertModal(useTradeStore.getState().tickers[active.symbol]?.price ?? null);
+        openAlertModal(useTradeStore.getState().tickers[active.symbol]?.price ?? null, {
+          symbol: active.symbol,
+          interval: active.interval,
+          sourcePaneId: active.id,
+        });
       } else if (
         !e.defaultPrevented &&
         !e.ctrlKey &&

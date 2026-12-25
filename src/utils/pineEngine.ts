@@ -117,6 +117,37 @@ export interface PineShapeSeriesOutput {
   points: { time: number; color?: string }[];
 }
 
+export interface PineAlertConditionMeta {
+  index: number;
+  title: string;
+  message: string;
+}
+
+export interface PineAlertConditionOutput extends PineAlertConditionMeta {
+  triggeredTimes: number[];
+}
+
+export interface PineAlertCallOutput {
+  time: number;
+  barIndex: number;
+  message: string;
+  freq: 'once_per_bar' | 'once_per_bar_close' | 'all';
+}
+
+export interface PineStrategyEvent {
+  time: number;
+  barIndex: number;
+  eventKey: string;
+  kind: 'entry_long' | 'entry_short' | 'close_long' | 'close_short';
+  action: 'buy' | 'sell';
+  id: string;
+  comment: string;
+  price: number;
+  qty: number;
+  marketPosition: 'long' | 'short' | 'flat';
+  marketPositionSize: number;
+}
+
 export interface PineExecutionResult {
   ok: boolean;
   error?: string;
@@ -131,6 +162,9 @@ export interface PineExecutionResult {
   markers: PineMarkerOutput[];
   shapes: PineShapeSeriesOutput[];
   tradeMarkers: PineTradeMarker[];
+  strategyEvents: PineStrategyEvent[];
+  alertConditions: PineAlertConditionOutput[];
+  alertCalls: PineAlertCallOutput[];
   fills: PineFillOutput[];
   tables: PineTableOutput[];
   precision?: number;
@@ -959,6 +993,9 @@ export function parsePineHeader(code: string): {
   isStrategy: boolean;
   precision?: number;
   inputs: PineInputDef[];
+  alertConditions: PineAlertConditionMeta[];
+  hasAlertCalls: boolean;
+  plotTitles: string[];
 } {
   let title = 'Pine Script';
   let shortTitle = '';
@@ -966,6 +1003,9 @@ export function parsePineHeader(code: string): {
   let isStrategy = false;
   let precision: number | undefined;
   const inputs: PineInputDef[] = [];
+  const alertConditions: PineAlertConditionMeta[] = [];
+  let hasAlertCalls = false;
+  const plotTitles: string[] = [];
 
   try {
     const lines = buildLogicalLines(code);
@@ -996,42 +1036,118 @@ export function parsePineHeader(code: string): {
       return null;
     };
 
-    for (const s of stmts) {
-      if (s.kind === 'expr' && s.expr.kind === 'call') {
-        const cname = s.expr.name;
-        if (cname === 'indicator' || cname === 'study' || cname === 'strategy') {
-          isStrategy = cname === 'strategy';
-          const tArg = s.expr.namedArgs.title ?? s.expr.posArgs[0];
-          const stArg = s.expr.namedArgs.shorttitle ?? s.expr.posArgs[1];
-          const ovArg = s.expr.namedArgs.overlay;
-          const tv = evalLiteral(tArg);
-          if (typeof tv === 'string' && tv.trim()) title = tv.trim();
-          const stv = evalLiteral(stArg);
-          if (typeof stv === 'string' && stv.trim()) shortTitle = stv.trim();
-          if (ovArg !== undefined) {
-            overlay = Boolean(evalLiteral(ovArg));
-          } else {
-            overlay = false;
-          }
-          const precVal = evalLiteral(s.expr.namedArgs.precision);
-          if (typeof precVal === 'number' && Number.isFinite(precVal)) {
-            precision = Math.max(0, Math.min(8, Math.round(precVal)));
+    const scanExprForAlerts = (e: Expr | undefined) => {
+      if (!e) return;
+      if (e.kind === 'call') {
+        if (e.name === 'alertcondition') {
+          const titleRaw = evalLiteral(e.namedArgs.title ?? e.posArgs[1]);
+          const msgRaw = evalLiteral(e.namedArgs.message ?? e.posArgs[2]);
+          const condTitle =
+            typeof titleRaw === 'string' && titleRaw.trim()
+              ? titleRaw.trim()
+              : `Alert condition ${alertConditions.length + 1}`;
+          const condMsg =
+            typeof msgRaw === 'string' && msgRaw.trim() ? msgRaw.trim() : condTitle;
+          alertConditions.push({
+            index: alertConditions.length,
+            title: condTitle,
+            message: condMsg,
+          });
+        } else if (e.name === 'alert') {
+          hasAlertCalls = true;
+        } else if (e.name === 'plot') {
+          const disp = e.namedArgs.display;
+          const dispStr = disp ? String(evalLiteral(disp) ?? '') : '';
+          if (dispStr !== 'display.none') {
+            const pTitleRaw = evalLiteral(e.namedArgs.title ?? e.posArgs[1]);
+            const pTitle =
+              typeof pTitleRaw === 'string' && pTitleRaw.trim()
+                ? pTitleRaw.trim()
+                : `Plot ${plotTitles.length + 1}`;
+            plotTitles.push(pTitle);
           }
         }
+        e.posArgs.forEach(scanExprForAlerts);
+        Object.values(e.namedArgs).forEach(scanExprForAlerts);
+      } else if (e.kind === 'binary') {
+        scanExprForAlerts(e.left);
+        scanExprForAlerts(e.right);
+      } else if (e.kind === 'ternary') {
+        scanExprForAlerts(e.cond);
+        scanExprForAlerts(e.thenE);
+        scanExprForAlerts(e.elseE);
+      } else if (e.kind === 'unary') {
+        scanExprForAlerts(e.arg);
+      } else if (e.kind === 'index') {
+        scanExprForAlerts(e.target);
+        scanExprForAlerts(e.offset);
       }
-      if (s.kind === 'assign' && s.expr.kind === 'str') {
-        strConsts[s.target] = s.expr.val;
+    };
+
+    const scanStmts = (list: Stmt[], isTop: boolean) => {
+      for (const s of list) {
+        if (isTop && s.kind === 'expr' && s.expr.kind === 'call') {
+          const cname = s.expr.name;
+          if (cname === 'indicator' || cname === 'study' || cname === 'strategy') {
+            isStrategy = cname === 'strategy';
+            const tArg = s.expr.namedArgs.title ?? s.expr.posArgs[0];
+            const stArg = s.expr.namedArgs.shorttitle ?? s.expr.posArgs[1];
+            const ovArg = s.expr.namedArgs.overlay;
+            const tv = evalLiteral(tArg);
+            if (typeof tv === 'string' && tv.trim()) title = tv.trim();
+            const stv = evalLiteral(stArg);
+            if (typeof stv === 'string' && stv.trim()) shortTitle = stv.trim();
+            if (ovArg !== undefined) {
+              overlay = Boolean(evalLiteral(ovArg));
+            } else {
+              overlay = false;
+            }
+            const precVal = evalLiteral(s.expr.namedArgs.precision);
+            if (typeof precVal === 'number' && Number.isFinite(precVal)) {
+              precision = Math.max(0, Math.min(8, Math.round(precVal)));
+            }
+          }
+        }
+        if (isTop && s.kind === 'assign' && s.expr.kind === 'str') {
+          strConsts[s.target] = s.expr.val;
+        }
+        if (isTop && s.kind === 'assign' && s.expr.kind === 'call') {
+          const def = extractInputDef(s.target, s.expr, evalLiteral);
+          if (def) inputs.push(def);
+        }
+        if (s.kind === 'expr' || s.kind === 'assign' || s.kind === 'tupleAssign') {
+          scanExprForAlerts(s.expr);
+        } else if (s.kind === 'if') {
+          s.branches.forEach((b) => {
+            scanExprForAlerts(b.cond ?? undefined);
+            scanStmts(b.body, false);
+          });
+        } else if (s.kind === 'switch') {
+          scanExprForAlerts(s.subject ?? undefined);
+          s.cases.forEach((c) => {
+            scanExprForAlerts(c.match ?? undefined);
+            scanStmts(c.body, false);
+          });
+        }
       }
-      if (s.kind === 'assign' && s.expr.kind === 'call') {
-        const def = extractInputDef(s.target, s.expr, evalLiteral);
-        if (def) inputs.push(def);
-      }
-    }
+    };
+
+    scanStmts(stmts, true);
   } catch {
     // Return best-effort defaults
   }
 
-  return { title, shortTitle: shortTitle || title, overlay, isStrategy, precision, inputs };
+  return {
+    title,
+    shortTitle: shortTitle || title,
+    overlay,
+    isStrategy,
+    precision,
+    inputs,
+    alertConditions,
+    hasAlertCalls,
+    plotTitles,
+  };
 }
 
 function extractInputDef(
@@ -1335,6 +1451,9 @@ export function executePineScript(
   const markers: PineMarkerOutput[] = [];
   const shapes: PineShapeSeriesOutput[] = [];
   const tradeMarkers: PineTradeMarker[] = [];
+  const strategyEvents: PineStrategyEvent[] = [];
+  const alertConditionMap = new Map<string, PineAlertConditionOutput>();
+  const alertCalls: PineAlertCallOutput[] = [];
   const fills: PineFillOutput[] = [];
   const plotHandles = new Map<string, { time: number; value: number }[]>();
   const hlineHandles = new Map<string, number>();
@@ -1373,6 +1492,9 @@ export function executePineScript(
     markers,
     shapes,
     tradeMarkers,
+    strategyEvents: [],
+    alertConditions: [],
+    alertCalls: [],
     fills,
     tables: [],
     precision,
@@ -1562,6 +1684,9 @@ export function executePineScript(
       if (name in LOCATION_MAP) return name;
       if (name === 'strategy.long') return 'long';
       if (name === 'strategy.short') return 'short';
+      if (name === 'alert.freq_once_per_bar') return 'once_per_bar';
+      if (name === 'alert.freq_once_per_bar_close') return 'once_per_bar_close';
+      if (name === 'alert.freq_all') return 'all';
       if (
         name.startsWith('format.') ||
         name.startsWith('display.') ||
@@ -2541,6 +2666,7 @@ export function executePineScript(
             if (stratPos) {
               const prevDir = stratPos.dir;
               const prevQty = stratPos.qty;
+              const prevId = stratPos.id;
               closeStratPos(i, closes[i], commentStr);
               tradeMarkers.push({
                 time: times[i],
@@ -2549,15 +2675,42 @@ export function executePineScript(
                 text: 'Close position order',
                 qty: prevQty,
               });
+              strategyEvents.push({
+                time: times[i],
+                barIndex: i,
+                eventKey: `${times[i]}:${strategyEvents.length}:${prevDir === 1 ? 'close_long' : 'close_short'}:${prevId}`,
+                kind: prevDir === 1 ? 'close_long' : 'close_short',
+                action: prevDir === 1 ? 'sell' : 'buy',
+                id: prevId,
+                comment: 'Close position order',
+                price: closes[i],
+                qty: prevQty,
+                marketPosition: 'flat',
+                marketPositionSize: 0,
+              });
             }
             openStratPos(i, dir, id, closes[i]);
             if (stratPos) {
+              const curPos = stratPos;
               tradeMarkers.push({
                 time: times[i],
                 price: closes[i],
                 kind: dir === 1 ? 'entry_long' : 'entry_short',
                 text: commentStr,
-                qty: stratPos.qty,
+                qty: curPos.qty,
+              });
+              strategyEvents.push({
+                time: times[i],
+                barIndex: i,
+                eventKey: `${times[i]}:${strategyEvents.length}:${dir === 1 ? 'entry_long' : 'entry_short'}:${id}`,
+                kind: dir === 1 ? 'entry_long' : 'entry_short',
+                action: dir === 1 ? 'buy' : 'sell',
+                id,
+                comment: commentStr,
+                price: closes[i],
+                qty: curPos.qty,
+                marketPosition: dir === 1 ? 'long' : 'short',
+                marketPositionSize: dir * curPos.qty,
               });
             }
             if (stratPos && !stratSeenMarkers.has(mKey)) {
@@ -2617,6 +2770,7 @@ export function executePineScript(
           if (stratPos && (isCloseAll || !idFilter || stratPos.id === idFilter)) {
             const closeDir = stratPos.dir;
             const closedQty = stratPos.qty;
+            const closedId = stratPos.id;
             closeStratPos(i, closes[i], commentStr);
             tradeMarkers.push({
               time: times[i],
@@ -2624,6 +2778,19 @@ export function executePineScript(
               kind: closeDir === 1 ? 'close_long' : 'close_short',
               text: commentStr,
               qty: closedQty,
+            });
+            strategyEvents.push({
+              time: times[i],
+              barIndex: i,
+              eventKey: `${times[i]}:${strategyEvents.length}:${closeDir === 1 ? 'close_long' : 'close_short'}:${closedId}:${commentStr}`,
+              kind: closeDir === 1 ? 'close_long' : 'close_short',
+              action: closeDir === 1 ? 'sell' : 'buy',
+              id: closedId,
+              comment: commentStr,
+              price: closes[i],
+              qty: closedQty,
+              marketPosition: 'flat',
+              marketPositionSize: 0,
             });
             markers.push({
               time: times[i],
@@ -2760,9 +2927,77 @@ export function executePineScript(
         return null;
       }
 
-      // Gracefully ignore unsupported visual/alert functions
+      // alertcondition(condition, title, message)
+      if (name === 'alertcondition') {
+        const condRaw = arg(0, 'condition');
+        const titleRaw = arg(1, 'title');
+        const msgRaw = arg(2, 'message');
+        const pickStr = (v: Val, fallback: string) => {
+          const s = isArraySeries(v) ? v[barIdx ?? v.length - 1] : v;
+          return typeof s === 'string' && s.trim() ? s.trim() : fallback;
+        };
+        const siteKey = `${call.line}:${pickStr(titleRaw, '')}`;
+        let entry = alertConditionMap.get(siteKey);
+        if (!entry) {
+          const fallbackTitle = `Alert condition ${alertConditionMap.size + 1}`;
+          const condTitle = pickStr(titleRaw, fallbackTitle);
+          entry = {
+            index: alertConditionMap.size,
+            title: condTitle,
+            message: pickStr(msgRaw, condTitle),
+            triggeredTimes: [],
+          };
+          alertConditionMap.set(siteKey, entry);
+        }
+        if (barIdx !== null) {
+          if (toBool(condRaw) && times[barIdx] !== undefined) {
+            entry.triggeredTimes.push(times[barIdx]);
+          }
+        } else {
+          for (let i = 0; i < N; i++) {
+            const v = isArraySeries(condRaw) ? condRaw[i] : condRaw;
+            if (toBool(v)) entry.triggeredTimes.push(times[i]);
+          }
+        }
+        return null;
+      }
+
+      // alert(message, freq)
+      if (name === 'alert') {
+        const msgRaw = arg(0, 'message');
+        const freqRaw = arg(1, 'freq');
+        const pickScalar = (v: Val): Val => (isArraySeries(v) ? v[barIdx ?? v.length - 1] : v);
+        const freqVal = String(pickScalar(freqRaw) ?? 'once_per_bar');
+        const freq: 'once_per_bar' | 'once_per_bar_close' | 'all' =
+          freqVal === 'once_per_bar_close'
+            ? 'once_per_bar_close'
+            : freqVal === 'all'
+            ? 'all'
+            : 'once_per_bar';
+        if (barIdx !== null && times[barIdx] !== undefined) {
+          const m = pickScalar(msgRaw);
+          alertCalls.push({
+            time: times[barIdx],
+            barIndex: barIdx,
+            message: m === null || m === undefined ? '' : String(m),
+            freq,
+          });
+        } else if (N > 0) {
+          const i = N - 1;
+          const m = isArraySeries(msgRaw) ? msgRaw[i] : msgRaw;
+          alertCalls.push({
+            time: times[i],
+            barIndex: i,
+            message: m === null || m === undefined ? '' : String(m),
+            freq,
+          });
+        }
+        return null;
+      }
+
+      // Gracefully ignore unsupported visual functions
       if (
-        ['bgcolor', 'barcolor', 'alertcondition', 'alert', 'hline', 'max_bars_back', 'label.new', 'line.new'].includes(name) ||
+        ['bgcolor', 'barcolor', 'hline', 'max_bars_back', 'label.new', 'line.new'].includes(name) ||
         name.startsWith('table.') ||
         name.startsWith('box.') ||
         name.startsWith('label.') ||
@@ -3198,6 +3433,7 @@ export function executePineScript(
                   if (exitPrice !== null) {
                     const closeDir = stratPos.dir;
                     const closedQty = stratPos.qty;
+                    const closedId = stratPos.id;
                     closeStratPos(i, exitPrice, pe.comment);
                     tradeMarkers.push({
                       time: times[i],
@@ -3205,6 +3441,19 @@ export function executePineScript(
                       kind: closeDir === 1 ? 'close_long' : 'close_short',
                       text: pe.comment,
                       qty: closedQty,
+                    });
+                    strategyEvents.push({
+                      time: times[i],
+                      barIndex: i,
+                      eventKey: `${times[i]}:${strategyEvents.length}:${closeDir === 1 ? 'close_long' : 'close_short'}:${closedId}:${pe.comment}`,
+                      kind: closeDir === 1 ? 'close_long' : 'close_short',
+                      action: closeDir === 1 ? 'sell' : 'buy',
+                      id: closedId,
+                      comment: pe.comment,
+                      price: exitPrice,
+                      qty: closedQty,
+                      marketPosition: 'flat',
+                      marketPositionSize: 0,
                     });
                     markers.push({
                       time: times[i],
@@ -3308,6 +3557,9 @@ export function executePineScript(
       markers,
       shapes,
       tradeMarkers,
+      strategyEvents,
+      alertConditions: Array.from(alertConditionMap.values()),
+      alertCalls,
       fills,
       tables,
       precision,

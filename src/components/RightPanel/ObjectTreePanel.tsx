@@ -3,6 +3,7 @@ import { Eye, EyeOff, Trash2 } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { DRAWING_TOOL_NAMES, getPositionRR, isPositionTool } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
+import { AlertClockIcon } from '../icons/TvIcons';
 
 export const ObjectTreePanel: React.FC = () => {
   const {
@@ -11,6 +12,7 @@ export const ObjectTreePanel: React.FC = () => {
     drawings,
     toggleIndicatorVisibility,
     removeIndicator,
+    openAlertModal,
     updateDrawing,
     deleteDrawing,
     setSelectedDrawingId,
@@ -60,6 +62,20 @@ export const ObjectTreePanel: React.FC = () => {
                       : `${meta?.shortName ?? ind.type} ${Object.values(ind.params).join(' ')}`.trim()}
                   </span>
                   <div className="flex items-center gap-1">
+                    <button
+                      className="tv-btn h-5 w-5"
+                      title="Add alert"
+                      onClick={() =>
+                        openAlertModal(useTradeStore.getState().tickers[activePane.symbol]?.price ?? null, {
+                          symbol: activePane.symbol,
+                          interval: activePane.interval,
+                          sourcePaneId: activePane.id,
+                          sourceIndicatorId: ind.id,
+                        })
+                      }
+                    >
+                      <AlertClockIcon size={14} />
+                    </button>
                     <button
                       className="tv-btn h-5 w-5"
                       onClick={() => toggleIndicatorVisibility(activePane.id, ind.id)}

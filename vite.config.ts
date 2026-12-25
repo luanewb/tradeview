@@ -69,6 +69,12 @@ const yahooProxy = {
     rewrite: (path: string) => path.replace(/^\/api\/binance-spot2/, ''),
     headers: { Accept: 'application/json' },
   },
+  '/api/telegram': {
+    target: 'https://api.telegram.org',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/telegram/, ''),
+    headers: { Accept: 'application/json' },
+  },
 }
 
 export default defineConfig({

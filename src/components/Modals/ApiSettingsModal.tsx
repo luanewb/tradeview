@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Send, X, XCircle } from 'lucide-react';
 import {
   ensureMt5CatalogLoaded,
   getTwelveDataApiKey,
@@ -10,12 +10,21 @@ import {
   testMt5BridgeConnection,
   testTwelveDataConnection,
 } from '../../services/marketData';
+import { detectTelegramChatId, testTelegramConnection } from '../../services/notifications';
 import { useTradeStore } from '../../store/useTradeStore';
 
 export const ApiSettingsModal: React.FC = () => {
   const apiSettingsModalOpen = useTradeStore((s) => s.apiSettingsModalOpen);
   const setApiSettingsModalOpen = useTradeStore((s) => s.setApiSettingsModalOpen);
   const pushNotification = useTradeStore((s) => s.pushNotification);
+  const telegramConfig = useTradeStore((s) => s.telegramConfig);
+  const setTelegramConfig = useTradeStore((s) => s.setTelegramConfig);
+
+  const [tgToken, setTgToken] = useState('');
+  const [tgChatId, setTgChatId] = useState('');
+  const [showTgToken, setShowTgToken] = useState(false);
+  const [tgBusy, setTgBusy] = useState(false);
+  const [tgStatus, setTgStatus] = useState<{ ok: boolean; message: string } | null>(null);
 
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -64,8 +73,12 @@ export const ApiSettingsModal: React.FC = () => {
     setUsingCustom(hasCustomTwelveDataKey());
     setMt5Enabled(isMt5BridgeEnabled());
     setMt5Status(null);
+    setTgToken(telegramConfig.botToken);
+    setTgChatId(telegramConfig.chatId);
+    setShowTgToken(false);
+    setTgStatus(null);
     void checkMt5();
-  }, [apiSettingsModalOpen]);
+  }, [apiSettingsModalOpen, telegramConfig.botToken, telegramConfig.chatId]);
 
   if (!apiSettingsModalOpen) return null;
 
@@ -100,6 +113,11 @@ export const ApiSettingsModal: React.FC = () => {
       void ensureMt5CatalogLoaded(true);
     }
     setTwelveDataApiKey(apiKey);
+    setTelegramConfig({
+      botToken: tgToken.trim(),
+      chatId: tgChatId.trim(),
+      enabled: Boolean(tgToken.trim() && tgChatId.trim()),
+    });
     const trimmed = apiKey.trim();
     pushNotification(
       'Data Feed Settings updated',
@@ -303,6 +321,137 @@ export const ApiSettingsModal: React.FC = () => {
               <span>{testResult.message}</span>
             </div>
           )}
+
+          {/* Telegram Bot Alert Settings */}
+          <div
+            className="space-y-2.5 rounded-lg p-3"
+            style={{
+              backgroundColor: 'var(--tv-bg-panel)',
+              border: '1px solid var(--tv-border-strong)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-[13px] font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
+                <Send size={14} style={{ color: '#26A5E4' }} />
+                Telegram Bot Alerts
+              </span>
+              <button
+                type="button"
+                disabled={tgBusy || !tgToken.trim() || !tgChatId.trim()}
+                onClick={() => {
+                  setTgBusy(true);
+                  setTgStatus(null);
+                  void testTelegramConnection(tgToken, tgChatId)
+                    .then((res) => {
+                      if (res.ok) {
+                        setTelegramConfig({
+                          botToken: tgToken.trim(),
+                          chatId: tgChatId.trim(),
+                          enabled: true,
+                        });
+                        setTgStatus({
+                          ok: true,
+                          message: `Connected${res.botUsername ? ` • @${res.botUsername}` : ''}`,
+                        });
+                      } else {
+                        setTgStatus({ ok: false, message: res.error || 'Test failed.' });
+                      }
+                    })
+                    .finally(() => setTgBusy(false));
+                }}
+                className="flex h-[26px] shrink-0 items-center gap-1 rounded px-2.5 text-[11.5px] font-medium hover:bg-[var(--tv-bg-hover)] disabled:opacity-50"
+                style={{
+                  border: '1px solid var(--tv-border-strong)',
+                  color: 'var(--tv-text-bright)',
+                }}
+              >
+                {tgBusy && <Loader2 size={12} className="animate-spin" />}
+                Test
+              </button>
+            </div>
+            <div className="relative">
+              <input
+                type={showTgToken ? 'text' : 'password'}
+                value={tgToken}
+                onChange={(e) => {
+                  setTgToken(e.target.value);
+                  setTgStatus(null);
+                }}
+                placeholder="Bot Token (from @BotFather)"
+                className="h-[32px] w-full rounded pl-2.5 pr-8 text-[12px] outline-none"
+                style={{
+                  backgroundColor: 'var(--tv-bg-elevated)',
+                  color: 'var(--tv-text-bright)',
+                  border: '1px solid var(--tv-border-strong)',
+                }}
+              />
+              <button
+                type="button"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 hover:bg-[var(--tv-bg-hover)]"
+                style={{ color: 'var(--tv-text-secondary)' }}
+                onClick={() => setShowTgToken((v) => !v)}
+              >
+                {showTgToken ? <EyeOff size={13} /> : <Eye size={13} />}
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={tgChatId}
+                onChange={(e) => {
+                  setTgChatId(e.target.value);
+                  setTgStatus(null);
+                }}
+                placeholder="Chat ID (e.g. 123456789)"
+                className="h-[32px] min-w-0 flex-1 rounded px-2.5 text-[12px] outline-none"
+                style={{
+                  backgroundColor: 'var(--tv-bg-elevated)',
+                  color: 'var(--tv-text-bright)',
+                  border: '1px solid var(--tv-border-strong)',
+                }}
+              />
+              <button
+                type="button"
+                disabled={tgBusy || !tgToken.trim()}
+                onClick={() => {
+                  setTgBusy(true);
+                  setTgStatus(null);
+                  void detectTelegramChatId(tgToken)
+                    .then((res) => {
+                      if (res.ok && res.chatId) {
+                        setTgChatId(res.chatId);
+                        setTgStatus({
+                          ok: true,
+                          message: `Found ${res.chatTitle || res.chatId}`,
+                        });
+                      } else {
+                        setTgStatus({ ok: false, message: res.error || 'No chat found.' });
+                      }
+                    })
+                    .finally(() => setTgBusy(false));
+                }}
+                className="h-[32px] shrink-0 rounded px-2.5 text-[11px] font-medium hover:bg-[var(--tv-bg-hover)] disabled:opacity-50"
+                style={{
+                  border: '1px solid var(--tv-border-strong)',
+                  color: 'var(--tv-text-bright)',
+                }}
+              >
+                Auto-detect
+              </button>
+            </div>
+            {tgStatus && (
+              <div
+                className="flex items-center gap-1.5 rounded px-2 py-1 text-[11.5px]"
+                style={{
+                  backgroundColor: tgStatus.ok ? 'var(--tv-up-bg)' : 'var(--tv-down-bg)',
+                  color: tgStatus.ok ? 'var(--tv-up)' : 'var(--tv-down)',
+                }}
+              >
+                {tgStatus.ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+                <span className="truncate">{tgStatus.message}</span>
+              </div>
+            )}
+          </div>
         </div>
 
         <div
