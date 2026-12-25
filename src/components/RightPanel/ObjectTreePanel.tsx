@@ -55,7 +55,9 @@ export const ObjectTreePanel: React.FC = () => {
                   className="flex items-center justify-between rounded px-2 py-1.5 hover:bg-[var(--tv-bg-hover)]"
                 >
                   <span className="truncate font-medium">
-                    {meta?.shortName ?? ind.type} {Object.values(ind.params).join(' ')}
+                    {ind.type === 'PINE'
+                      ? ind.pineName || 'Pine Script'
+                      : `${meta?.shortName ?? ind.type} ${Object.values(ind.params).join(' ')}`.trim()}
                   </span>
                   <div className="flex items-center gap-1">
                     <button

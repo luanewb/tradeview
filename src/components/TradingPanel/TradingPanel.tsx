@@ -1,9 +1,10 @@
 import React, { useRef } from 'react';
-import { ChevronDown, ChevronUp, RotateCcw, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Code2, RotateCcw, X } from 'lucide-react';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BottomPanelTab } from '../../types/trading';
 import { formatAlertInterval, getAlertConditionMeta } from '../../utils/alerts';
 import { formatCurrency, formatPrice } from '../../utils/indicators';
+import { PineEditorPanel } from './PineEditorPanel';
 
 export const TradingPanel: React.FC = () => {
   const {
@@ -55,11 +56,12 @@ export const TradingPanel: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
-  const tabs: { id: BottomPanelTab; label: string }[] = [
+  const tabs: { id: BottomPanelTab; label: string; icon?: React.ReactNode; alwaysShow?: boolean }[] = [
     { id: 'positions', label: `Positions (${positions.length})` },
     { id: 'orders', label: `Orders (${openOrders.length})` },
     { id: 'history', label: `History (${orderHistory.length})` },
     { id: 'alerts', label: `Alerts Log (${alertLogs.length})` },
+    { id: 'pine', label: 'Pine Editor', icon: <Code2 size={13} />, alwaysShow: true },
   ];
 
   return (
@@ -97,11 +99,13 @@ export const TradingPanel: React.FC = () => {
             Paper Trading
           </button>
 
-          <div className="hidden items-center gap-3 md:flex">
+          <div className="flex items-center gap-3">
             {tabs.map((t) => (
               <button
                 key={t.id}
-                className="h-[34px] border-b-2 px-1 text-[12px] font-medium transition-colors"
+                className={`h-[34px] items-center gap-1 border-b-2 px-1 text-[12px] font-medium transition-colors ${
+                  t.alwaysShow ? 'inline-flex' : 'hidden md:inline-flex'
+                }`}
                 style={{
                   borderColor:
                     bottomPanelOpen && bottomPanelTab === t.id
@@ -113,7 +117,9 @@ export const TradingPanel: React.FC = () => {
                       : 'var(--tv-text-secondary)',
                 }}
                 onClick={() => setBottomPanelTab(t.id)}
+                data-testid={`bottom-tab-${t.id}`}
               >
+                {t.icon}
                 {t.label}
               </button>
             ))}
@@ -172,7 +178,12 @@ export const TradingPanel: React.FC = () => {
       </div>
 
       {/* Body */}
-      {bottomPanelOpen && (
+      {bottomPanelOpen && bottomPanelTab === 'pine' && (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <PineEditorPanel />
+        </div>
+      )}
+      {bottomPanelOpen && bottomPanelTab !== 'pine' && (
         <div className="min-h-0 flex-1 overflow-auto">
           {bottomPanelTab === 'positions' && (
             <table className="w-full border-collapse text-left text-[12px] tabular-nums">

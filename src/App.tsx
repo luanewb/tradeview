@@ -192,6 +192,7 @@ export const App: React.FC = () => {
           target.isContentEditable);
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (target?.dataset?.pineEditor === 'true') return;
         e.preventDefault();
         useTradeStore.getState().saveCurrentLayout();
         return;

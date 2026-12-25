@@ -5,7 +5,9 @@ import {
   DEFAULT_WATCHLIST,
   createFreshPanes,
   createIndicatorConfig,
+  createPineIndicatorConfig,
 } from '../constants/defaults';
+import { PINE_TEMPLATES } from '../constants/pineTemplates';
 import { extractDrawingStyleDefaults } from '../constants/drawingTools';
 import { resolveUserSymbolInput } from '../constants/markets';
 import { getLayoutIdFromUrl } from '../utils/layoutShare';
@@ -32,6 +34,7 @@ import type {
   PaperOrder,
   PaperPosition,
   PaperTradeHistory,
+  PineScriptItem,
   PriceAlert,
   RightPanelTab,
   SavedChartLayout,
@@ -174,9 +177,26 @@ function clonePanes(panes: ChartPaneConfig[]): ChartPaneConfig[] {
     indicators: p.indicators.map((ind) => ({
       ...ind,
       params: { ...ind.params },
+      pineInputs: ind.pineInputs ? { ...ind.pineInputs } : undefined,
     })),
   }));
 }
+
+function createInitialPineScripts(): PineScriptItem[] {
+  const now = Date.now();
+  const tpl = PINE_TEMPLATES.find((t) => t.id === 'ema-cross-signals') ?? PINE_TEMPLATES[0];
+  return [
+    {
+      id: 'pine-sample-ema-cross',
+      name: 'My EMA Cross Signals',
+      code: tpl.code,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+}
+
+const DEFAULT_FAVORITE_INDICATORS = ['EMA', 'BB', 'SUPERTREND', 'RSI', 'MACD', 'VOL_24H'];
 
 function cloneDrawings(drawings: DrawingObject[]): DrawingObject[] {
   return drawings.map((d) => ({
@@ -367,6 +387,13 @@ interface TradeStore {
   highlightedAlertLogIds: string[];
   notifications: AlertNotification[];
 
+  // Indicators & Pine Script
+  favoriteIndicators: string[];
+  pineScripts: PineScriptItem[];
+  activePineScriptId: string | null;
+  pineDraftName: string;
+  pineDraftCode: string;
+
   // Paper Trading
   balance: number;
   realizedPnl: number;
@@ -432,6 +459,22 @@ interface TradeStore {
   removeIndicator: (paneId: string, indicatorId: string) => void;
   toggleIndicatorVisibility: (paneId: string, indicatorId: string) => void;
   clearPaneIndicators: (paneId: string) => void;
+
+  toggleFavoriteIndicator: (key: string) => void;
+  openPineEditor: (options?: { scriptId?: string | null; name?: string; code?: string }) => void;
+  setPineDraft: (patch: { name?: string; code?: string; scriptId?: string | null }) => void;
+  savePineScript: (name: string, code: string, existingId?: string | null) => PineScriptItem;
+  deletePineScript: (id: string) => void;
+  addPineIndicatorToChart: (
+    payload: {
+      scriptId?: string;
+      name: string;
+      code: string;
+      overlay: boolean;
+      inputs?: Record<string, number | boolean | string>;
+    },
+    paneId?: string
+  ) => string;
 
   setActiveTool: (tool: DrawingTool) => void;
   toggleMagnetMode: () => void;
@@ -588,6 +631,13 @@ export const useTradeStore = create<TradeStore>()(
       highlightedAlertLogIds: [],
       notifications: [],
 
+      favoriteIndicators: DEFAULT_FAVORITE_INDICATORS,
+      pineScripts: createInitialPineScripts(),
+      activePineScriptId: 'pine-sample-ema-cross',
+      pineDraftName: 'My EMA Cross Signals',
+      pineDraftCode:
+        (PINE_TEMPLATES.find((t) => t.id === 'ema-cross-signals') ?? PINE_TEMPLATES[0]).code,
+
       balance: INITIAL_BALANCE,
       realizedPnl: 0,
       positions: [],
@@ -654,7 +704,15 @@ export const useTradeStore = create<TradeStore>()(
       setRightSidebarWidth: (width) =>
         set({ rightSidebarWidth: Math.max(260, Math.min(480, Math.round(width))) }),
       setBottomPanelOpen: (bottomPanelOpen) => set({ bottomPanelOpen }),
-      setBottomPanelTab: (bottomPanelTab) => set({ bottomPanelTab, bottomPanelOpen: true }),
+      setBottomPanelTab: (bottomPanelTab) =>
+        set((s) => ({
+          bottomPanelTab,
+          bottomPanelOpen: true,
+          bottomPanelHeight:
+            bottomPanelTab === 'pine' && s.bottomPanelHeight < 280
+              ? 320
+              : s.bottomPanelHeight,
+        })),
       setBottomPanelHeight: (bottomPanelHeight) =>
         set({ bottomPanelHeight: Math.max(140, Math.min(480, bottomPanelHeight)) }),
       setShowBuySellButtons: (showBuySellButtons) => set({ showBuySellButtons }),
@@ -1170,6 +1228,169 @@ export const useTradeStore = create<TradeStore>()(
             panes: s.panes.map((p) => (p.id === paneId ? { ...p, indicators: [] } : p)),
           })
         ),
+
+      toggleFavoriteIndicator: (key) =>
+        set((s) => {
+          const exists = s.favoriteIndicators.includes(key);
+          return {
+            favoriteIndicators: exists
+              ? s.favoriteIndicators.filter((k) => k !== key)
+              : [...s.favoriteIndicators, key],
+          };
+        }),
+      openPineEditor: (options) =>
+        set((s) => {
+          let nextId = s.activePineScriptId;
+          let nextName = s.pineDraftName;
+          let nextCode = s.pineDraftCode;
+
+          if (options?.scriptId) {
+            const found = s.pineScripts.find((p) => p.id === options.scriptId);
+            if (found) {
+              nextId = found.id;
+              nextName = found.name;
+              nextCode = found.code;
+            }
+          } else if (options?.code !== undefined) {
+            nextId = options.scriptId === null ? null : null;
+            nextName = options.name ?? 'Untitled Script';
+            nextCode = options.code;
+          }
+
+          return {
+            bottomPanelOpen: true,
+            bottomPanelTab: 'pine',
+            bottomPanelHeight: Math.max(s.bottomPanelHeight, 320),
+            activePineScriptId: nextId,
+            pineDraftName: nextName,
+            pineDraftCode: nextCode,
+          };
+        }),
+      setPineDraft: (patch) =>
+        set((s) => ({
+          pineDraftName: patch.name !== undefined ? patch.name : s.pineDraftName,
+          pineDraftCode: patch.code !== undefined ? patch.code : s.pineDraftCode,
+          activePineScriptId:
+            patch.scriptId !== undefined ? patch.scriptId : s.activePineScriptId,
+        })),
+      savePineScript: (name, code, existingId) => {
+        const cleanName = name.trim() || 'Untitled Script';
+        const now = Date.now();
+        const state = get();
+        const targetId = existingId ?? state.activePineScriptId;
+        const existing = targetId ? state.pineScripts.find((p) => p.id === targetId) : undefined;
+
+        if (existing) {
+          const updated: PineScriptItem = {
+            ...existing,
+            name: cleanName,
+            code,
+            updatedAt: now,
+          };
+          set((s) =>
+            withLayoutSync(s, {
+              pineScripts: s.pineScripts.map((p) => (p.id === existing.id ? updated : p)),
+              activePineScriptId: existing.id,
+              pineDraftName: cleanName,
+              pineDraftCode: code,
+              panes: s.panes.map((pane) => ({
+                ...pane,
+                indicators: pane.indicators.map((ind) =>
+                  ind.type === 'PINE' && ind.pineScriptId === existing.id
+                    ? { ...ind, pineName: cleanName, pineCode: code }
+                    : ind
+                ),
+              })),
+            })
+          );
+          return updated;
+        }
+
+        const created: PineScriptItem = {
+          id: `pine-${now}-${Math.random().toString(36).slice(2, 6)}`,
+          name: cleanName,
+          code,
+          createdAt: now,
+          updatedAt: now,
+        };
+        set((s) => ({
+          pineScripts: [created, ...s.pineScripts],
+          activePineScriptId: created.id,
+          pineDraftName: cleanName,
+          pineDraftCode: code,
+        }));
+        return created;
+      },
+      deletePineScript: (id) =>
+        set((s) => {
+          const next = s.pineScripts.filter((p) => p.id !== id);
+          const nextActive = s.activePineScriptId === id ? (next[0]?.id ?? null) : s.activePineScriptId;
+          const nextDraft =
+            s.activePineScriptId === id && next[0]
+              ? { pineDraftName: next[0].name, pineDraftCode: next[0].code }
+              : {};
+          return {
+            pineScripts: next,
+            activePineScriptId: nextActive,
+            favoriteIndicators: s.favoriteIndicators.filter((k) => k !== `pine:${id}`),
+            ...nextDraft,
+          };
+        }),
+      addPineIndicatorToChart: (payload, paneId) => {
+        const targetId = paneId ?? get().activePaneId;
+        const state = get();
+        const pane = state.panes.find((p) => p.id === targetId);
+        const existingInd =
+          payload.scriptId && pane
+            ? pane.indicators.find(
+                (ind) => ind.type === 'PINE' && ind.pineScriptId === payload.scriptId
+              )
+            : undefined;
+
+        if (existingInd) {
+          set((s) =>
+            withLayoutSync(s, {
+              panes: s.panes.map((p) =>
+                p.id === targetId
+                  ? {
+                      ...p,
+                      indicators: p.indicators.map((ind) =>
+                        ind.id === existingInd.id
+                          ? {
+                              ...ind,
+                              pineName: payload.name,
+                              pineCode: payload.code,
+                              pineOverlay: payload.overlay,
+                              pineInputs: payload.inputs
+                                ? { ...(ind.pineInputs ?? {}), ...payload.inputs }
+                                : ind.pineInputs,
+                            }
+                          : ind
+                      ),
+                    }
+                  : p
+              ),
+            })
+          );
+          return existingInd.id;
+        }
+
+        const cfg = createPineIndicatorConfig({
+          id: payload.scriptId,
+          name: payload.name,
+          code: payload.code,
+          overlay: payload.overlay,
+          inputs: payload.inputs,
+        });
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) =>
+              p.id === targetId ? { ...p, indicators: [...p.indicators, cfg] } : p
+            ),
+          })
+        );
+        return cfg.id;
+      },
 
       setActiveTool: (activeTool) => set({ activeTool }),
       toggleMagnetMode: () => set((s) => ({ magnetMode: !s.magnetMode })),
@@ -2117,6 +2338,25 @@ export const useTradeStore = create<TradeStore>()(
         merged.editingAlertId = null;
         merged.alertModalDefaults = null;
         merged.highlightedAlertLogIds = [];
+        merged.favoriteIndicators = Array.isArray(persisted.favoriteIndicators)
+          ? (persisted.favoriteIndicators as string[])
+          : DEFAULT_FAVORITE_INDICATORS;
+        merged.pineScripts = Array.isArray(persisted.pineScripts)
+          ? (persisted.pineScripts as PineScriptItem[])
+          : createInitialPineScripts();
+        if (typeof merged.pineDraftCode !== 'string' || !merged.pineDraftCode) {
+          const active = merged.pineScripts.find((p) => p.id === merged.activePineScriptId) ?? merged.pineScripts[0];
+          if (active) {
+            merged.activePineScriptId = active.id;
+            merged.pineDraftName = active.name;
+            merged.pineDraftCode = active.code;
+          } else {
+            const tpl = PINE_TEMPLATES[0];
+            merged.activePineScriptId = null;
+            merged.pineDraftName = 'My Indicator';
+            merged.pineDraftCode = tpl.code;
+          }
+        }
         return merged;
       },
       partialize: (state) => ({
@@ -2155,6 +2395,9 @@ export const useTradeStore = create<TradeStore>()(
         watchlistSortDir: state.watchlistSortDir,
         alerts: state.alerts,
         alertLogs: state.alertLogs,
+        favoriteIndicators: state.favoriteIndicators,
+        pineScripts: state.pineScripts,
+        activePineScriptId: state.activePineScriptId,
         balance: state.balance,
         realizedPnl: state.realizedPnl,
         positions: state.positions,

@@ -38,13 +38,72 @@ export interface Candle {
 }
 
 export type IndicatorType =
+  // Moving Averages & Overlays
   | 'SMA'
   | 'EMA'
+  | 'WMA'
+  | 'HMA'
+  | 'ALMA'
+  | 'DEMA'
+  | 'TEMA'
+  | 'VWMA'
   | 'BB'
+  | 'KC'
+  | 'DC'
+  | 'ENV'
+  | 'ICHIMOKU'
+  | 'PSAR'
+  | 'SUPERTREND'
   | 'VWAP'
+  | 'PIVOTS'
+  | 'ATH_ATL'
+  | 'LINREG'
   | 'VOLUME'
+  // Oscillators (Sub-panes)
   | 'RSI'
-  | 'MACD';
+  | 'MACD'
+  | 'STOCH'
+  | 'STOCH_RSI'
+  | 'ATR'
+  | 'ADX'
+  | 'CCI'
+  | 'MFI'
+  | 'OBV'
+  | 'ADL'
+  | 'CMF'
+  | 'WILLR'
+  | 'ROC'
+  | 'MOM'
+  | 'AO'
+  | 'TSI'
+  | 'BB_PCT_B'
+  | 'BBW'
+  // Strategies (markers + optional overlay/sub-pane)
+  | 'STRAT_MA_CROSS'
+  | 'STRAT_RSI'
+  | 'STRAT_SUPERTREND'
+  | 'STRAT_BB'
+  // Profiles
+  | 'VOL_24H'
+  | 'VRVP'
+  // Patterns
+  | 'PAT_ENGULFING'
+  | 'PAT_DOJI'
+  | 'PAT_HAMMER'
+  | 'PAT_STAR'
+  | 'PAT_ALL'
+  // Custom / Community Pine Script
+  | 'PINE';
+
+export interface PineScriptItem {
+  id: string;
+  name: string;
+  code: string;
+  updatedAt: number;
+  createdAt: number;
+}
+
+export type IndicatorTabCategory = 'indicators' | 'strategies' | 'profiles' | 'patterns';
 
 export interface IndicatorConfig {
   id: string;
@@ -54,6 +113,11 @@ export interface IndicatorConfig {
   color: string;
   secondaryColor?: string;
   tertiaryColor?: string;
+  pineScriptId?: string;
+  pineCode?: string;
+  pineName?: string;
+  pineOverlay?: boolean;
+  pineInputs?: Record<string, number | boolean | string>;
 }
 
 export type DrawingTool =
@@ -335,7 +399,7 @@ export interface SymbolInfo {
 }
 
 export type RightPanelTab = 'watchlist' | 'alerts' | 'order' | 'objects' | null;
-export type BottomPanelTab = 'positions' | 'orders' | 'history' | 'alerts';
+export type BottomPanelTab = 'positions' | 'orders' | 'history' | 'alerts' | 'pine';
 
 export type WatchlistItem =
   | { type: 'symbol'; symbol: string }

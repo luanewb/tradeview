@@ -1,0 +1,2120 @@
+import type { Candle } from '../types/trading';
+import {
+  atrValues,
+  emaValues,
+  rmaValues,
+  rsiValues,
+  smaValues,
+  stdevValues,
+  trValues,
+  wmaValues,
+} from './indicators';
+
+export interface PineInputDef {
+  id: string;
+  title: string;
+  type: 'int' | 'float' | 'bool' | 'source' | 'color' | 'string';
+  defaultValue: number | boolean | string;
+  minval?: number;
+  maxval?: number;
+  step?: number;
+  options?: string[];
+}
+
+export interface PinePlotOutput {
+  title: string;
+  style: 'line' | 'histogram' | 'columns' | 'area' | 'stepline' | 'circles' | 'cross';
+  color: string;
+  lineWidth: number;
+  data: { time: number; value: number; color?: string }[];
+}
+
+export interface PineHlineOutput {
+  price: number;
+  title: string;
+  color: string;
+  lineStyle: 'solid' | 'dashed' | 'dotted';
+  lineWidth: number;
+}
+
+export interface PineMarkerOutput {
+  time: number;
+  position: 'aboveBar' | 'belowBar' | 'inBar';
+  shape: 'arrowUp' | 'arrowDown' | 'circle' | 'square';
+  color: string;
+  text?: string;
+}
+
+export interface PineExecutionResult {
+  ok: boolean;
+  error?: string;
+  errorLine?: number;
+  title: string;
+  shortTitle: string;
+  isStrategy: boolean;
+  overlay: boolean;
+  inputs: PineInputDef[];
+  plots: PinePlotOutput[];
+  hlines: PineHlineOutput[];
+  markers: PineMarkerOutput[];
+  strategySummary?: { trades: number; wins: number; netPct: number };
+}
+
+class PineError extends Error {
+  line?: number;
+  constructor(message: string, line?: number) {
+    super(message);
+    this.line = line;
+  }
+}
+
+// ============================================================
+// Constants & Color helpers
+// ============================================================
+
+const NAMED_COLORS: Record<string, string> = {
+  red: '#F23645',
+  green: '#089981',
+  blue: '#2962FF',
+  orange: '#FF9800',
+  yellow: '#FDD835',
+  purple: '#9C27B0',
+  aqua: '#00BCD4',
+  teal: '#00897B',
+  lime: '#4CAF50',
+  white: '#FFFFFF',
+  gray: '#787B86',
+  silver: '#B2B5BE',
+  black: '#131722',
+  fuchsia: '#E040FB',
+  maroon: '#880E4F',
+  olive: '#808000',
+  navy: '#311B92',
+};
+
+function applyColorTransparency(color: string, transp: number): string {
+  const alpha = Math.max(0, Math.min(1, 1 - transp / 100));
+  const c = String(color || '#2962FF').trim();
+  if (c.startsWith('#')) {
+    const hex = c.slice(1);
+    if (hex.length === 3) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
+    }
+    if (hex.length >= 6) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
+    }
+  }
+  const rgbaMatch = c.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  if (rgbaMatch) {
+    return `rgba(${rgbaMatch[1]}, ${rgbaMatch[2]}, ${rgbaMatch[3]}, ${alpha.toFixed(2)})`;
+  }
+  return c;
+}
+
+const PLOT_STYLE_MAP: Record<string, PinePlotOutput['style']> = {
+  'plot.style_line': 'line',
+  'plot.style_linebr': 'line',
+  'plot.style_histogram': 'histogram',
+  'plot.style_columns': 'columns',
+  'plot.style_area': 'area',
+  'plot.style_stepline': 'stepline',
+  'plot.style_circles': 'circles',
+  'plot.style_cross': 'cross',
+};
+
+const HLINE_STYLE_MAP: Record<string, PineHlineOutput['lineStyle']> = {
+  'hline.style_solid': 'solid',
+  'hline.style_dashed': 'dashed',
+  'hline.style_dotted': 'dotted',
+};
+
+const SHAPE_MAP: Record<string, PineMarkerOutput['shape']> = {
+  'shape.triangleup': 'arrowUp',
+  'shape.arrowup': 'arrowUp',
+  'shape.labelup': 'arrowUp',
+  'shape.triangledown': 'arrowDown',
+  'shape.arrowdown': 'arrowDown',
+  'shape.labeldown': 'arrowDown',
+  'shape.circle': 'circle',
+  'shape.cross': 'circle',
+  'shape.xcross': 'circle',
+  'shape.square': 'square',
+  'shape.diamond': 'square',
+  'shape.flag': 'square',
+};
+
+const LOCATION_MAP: Record<string, PineMarkerOutput['position']> = {
+  'location.belowbar': 'belowBar',
+  'location.bottom': 'belowBar',
+  'location.abovebar': 'aboveBar',
+  'location.top': 'aboveBar',
+  'location.absolute': 'inBar',
+};
+
+// ============================================================
+// Tokenizer
+// ============================================================
+
+type TokType =
+  | 'num'
+  | 'str'
+  | 'color'
+  | 'ident'
+  | 'op'
+  | 'lparen'
+  | 'rparen'
+  | 'lbrack'
+  | 'rbrack'
+  | 'comma'
+  | 'question'
+  | 'colon'
+  | 'eof';
+
+interface Tok {
+  type: TokType;
+  val: string;
+  line: number;
+}
+
+function tokenizeLine(src: string, line: number): Tok[] {
+  const toks: Tok[] = [];
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      i++;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '/') {
+      break;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      let j = i + 1;
+      let s = '';
+      while (j < n && src[j] !== quote) {
+        if (src[j] === '\\' && j + 1 < n) {
+          j++;
+          s += src[j] === 'n' ? '\n' : src[j];
+        } else {
+          s += src[j];
+        }
+        j++;
+      }
+      if (j >= n) throw new PineError('Unterminated string literal', line);
+      toks.push({ type: 'str', val: s, line });
+      i = j + 1;
+      continue;
+    }
+    if (ch === '#') {
+      let j = i + 1;
+      while (j < n && /[0-9a-fA-F]/.test(src[j])) j++;
+      if (j === i + 1) throw new PineError('Invalid hex color literal', line);
+      toks.push({ type: 'color', val: src.slice(i, j), line });
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+      let j = i;
+      while (j < n && /[0-9.]/.test(src[j])) j++;
+      if (j < n && (src[j] === 'e' || src[j] === 'E')) {
+        j++;
+        if (j < n && (src[j] === '+' || src[j] === '-')) j++;
+        while (j < n && /[0-9]/.test(src[j])) j++;
+      }
+      toks.push({ type: 'num', val: src.slice(i, j), line });
+      i = j;
+      continue;
+    }
+    if (/[a-zA-Z_]/.test(ch)) {
+      let j = i;
+      while (j < n && /[a-zA-Z0-9_.]/.test(src[j])) j++;
+      toks.push({ type: 'ident', val: src.slice(i, j), line });
+      i = j;
+      continue;
+    }
+    const two = src.slice(i, i + 2);
+    if ([':=', '=>', '==', '!=', '<=', '>='].includes(two)) {
+      toks.push({ type: 'op', val: two, line });
+      i += 2;
+      continue;
+    }
+    if ('+-*/%<>='.includes(ch)) {
+      toks.push({ type: 'op', val: ch, line });
+      i++;
+      continue;
+    }
+    if (ch === '(') {
+      toks.push({ type: 'lparen', val: '(', line });
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      toks.push({ type: 'rparen', val: ')', line });
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      toks.push({ type: 'lbrack', val: '[', line });
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      toks.push({ type: 'rbrack', val: ']', line });
+      i++;
+      continue;
+    }
+    if (ch === ',') {
+      toks.push({ type: 'comma', val: ',', line });
+      i++;
+      continue;
+    }
+    if (ch === '?') {
+      toks.push({ type: 'question', val: '?', line });
+      i++;
+      continue;
+    }
+    if (ch === ':') {
+      toks.push({ type: 'colon', val: ':', line });
+      i++;
+      continue;
+    }
+    throw new PineError(`Unexpected character '${ch}'`, line);
+  }
+  return toks;
+}
+
+// ============================================================
+// AST & Expression Parser
+// ============================================================
+
+type Expr =
+  | { kind: 'num'; val: number; line: number }
+  | { kind: 'str'; val: string; line: number }
+  | { kind: 'bool'; val: boolean; line: number }
+  | { kind: 'color'; val: string; line: number }
+  | { kind: 'na'; line: number }
+  | { kind: 'ident'; name: string; line: number }
+  | { kind: 'unary'; op: string; arg: Expr; line: number }
+  | { kind: 'binary'; op: string; left: Expr; right: Expr; line: number }
+  | { kind: 'ternary'; cond: Expr; thenE: Expr; elseE: Expr; line: number }
+  | { kind: 'index'; target: Expr; offset: Expr; line: number }
+  | { kind: 'array'; items: Expr[]; line: number }
+  | {
+      kind: 'call';
+      name: string;
+      posArgs: Expr[];
+      namedArgs: Record<string, Expr>;
+      line: number;
+    };
+
+class ExprParser {
+  private toks: Tok[];
+  private pos = 0;
+
+  constructor(toks: Tok[]) {
+    this.toks = toks;
+  }
+
+  private peek(): Tok {
+    return this.toks[this.pos] ?? { type: 'eof', val: '', line: this.toks[this.toks.length - 1]?.line ?? 1 };
+  }
+
+  private next(): Tok {
+    return this.toks[this.pos++] ?? { type: 'eof', val: '', line: this.toks[this.toks.length - 1]?.line ?? 1 };
+  }
+
+  parseFull(): Expr {
+    const e = this.parseTernary();
+    if (this.peek().type !== 'eof') {
+      throw new PineError(`Unexpected token '${this.peek().val}'`, this.peek().line);
+    }
+    return e;
+  }
+
+  private parseTernary(): Expr {
+    const cond = this.parseOr();
+    if (this.peek().type === 'question') {
+      const q = this.next();
+      const thenE = this.parseTernary();
+      if (this.peek().type !== 'colon') {
+        throw new PineError("Expected ':' in ternary expression", q.line);
+      }
+      this.next();
+      const elseE = this.parseTernary();
+      return { kind: 'ternary', cond, thenE, elseE, line: q.line };
+    }
+    return cond;
+  }
+
+  private parseOr(): Expr {
+    let left = this.parseAnd();
+    while (this.peek().type === 'ident' && this.peek().val === 'or') {
+      const op = this.next();
+      const right = this.parseAnd();
+      left = { kind: 'binary', op: 'or', left, right, line: op.line };
+    }
+    return left;
+  }
+
+  private parseAnd(): Expr {
+    let left = this.parseEquality();
+    while (this.peek().type === 'ident' && this.peek().val === 'and') {
+      const op = this.next();
+      const right = this.parseEquality();
+      left = { kind: 'binary', op: 'and', left, right, line: op.line };
+    }
+    return left;
+  }
+
+  private parseEquality(): Expr {
+    let left = this.parseCompare();
+    while (this.peek().type === 'op' && (this.peek().val === '==' || this.peek().val === '!=')) {
+      const op = this.next();
+      const right = this.parseCompare();
+      left = { kind: 'binary', op: op.val, left, right, line: op.line };
+    }
+    return left;
+  }
+
+  private parseCompare(): Expr {
+    let left = this.parseAdd();
+    while (
+      this.peek().type === 'op' &&
+      (this.peek().val === '<' ||
+        this.peek().val === '<=' ||
+        this.peek().val === '>' ||
+        this.peek().val === '>=')
+    ) {
+      const op = this.next();
+      const right = this.parseAdd();
+      left = { kind: 'binary', op: op.val, left, right, line: op.line };
+    }
+    return left;
+  }
+
+  private parseAdd(): Expr {
+    let left = this.parseMul();
+    while (this.peek().type === 'op' && (this.peek().val === '+' || this.peek().val === '-')) {
+      const op = this.next();
+      const right = this.parseMul();
+      left = { kind: 'binary', op: op.val, left, right, line: op.line };
+    }
+    return left;
+  }
+
+  private parseMul(): Expr {
+    let left = this.parseUnary();
+    while (
+      this.peek().type === 'op' &&
+      (this.peek().val === '*' || this.peek().val === '/' || this.peek().val === '%')
+    ) {
+      const op = this.next();
+      const right = this.parseUnary();
+      left = { kind: 'binary', op: op.val, left, right, line: op.line };
+    }
+    return left;
+  }
+
+  private parseUnary(): Expr {
+    const t = this.peek();
+    if (
+      (t.type === 'op' && (t.val === '-' || t.val === '+')) ||
+      (t.type === 'ident' && t.val === 'not')
+    ) {
+      this.next();
+      const arg = this.parseUnary();
+      return { kind: 'unary', op: t.val, arg, line: t.line };
+    }
+    return this.parsePostfix();
+  }
+
+  private parsePostfix(): Expr {
+    let expr = this.parsePrimary();
+    while (this.peek().type === 'lbrack') {
+      const lb = this.next();
+      const offset = this.parseTernary();
+      if (this.peek().type !== 'rbrack') {
+        throw new PineError("Expected ']'", lb.line);
+      }
+      this.next();
+      expr = { kind: 'index', target: expr, offset, line: lb.line };
+    }
+    return expr;
+  }
+
+  private parsePrimary(): Expr {
+    const t = this.peek();
+    if (t.type === 'num') {
+      this.next();
+      return { kind: 'num', val: Number(t.val), line: t.line };
+    }
+    if (t.type === 'str') {
+      this.next();
+      return { kind: 'str', val: t.val, line: t.line };
+    }
+    if (t.type === 'color') {
+      this.next();
+      return { kind: 'color', val: t.val, line: t.line };
+    }
+    if (t.type === 'lparen') {
+      this.next();
+      const e = this.parseTernary();
+      if (this.peek().type !== 'rparen') {
+        throw new PineError("Expected ')'", t.line);
+      }
+      this.next();
+      return e;
+    }
+    if (t.type === 'lbrack') {
+      this.next();
+      const items: Expr[] = [];
+      if (this.peek().type !== 'rbrack') {
+        while (true) {
+          items.push(this.parseTernary());
+          if (this.peek().type === 'comma') {
+            this.next();
+            continue;
+          }
+          break;
+        }
+      }
+      if (this.peek().type !== 'rbrack') {
+        throw new PineError("Expected ']'", t.line);
+      }
+      this.next();
+      return { kind: 'array', items, line: t.line };
+    }
+    if (t.type === 'ident') {
+      this.next();
+      if (t.val === 'true') return { kind: 'bool', val: true, line: t.line };
+      if (t.val === 'false') return { kind: 'bool', val: false, line: t.line };
+      if (t.val === 'na' && this.peek().type !== 'lparen') {
+        return { kind: 'na', line: t.line };
+      }
+      if (this.peek().type === 'lparen') {
+        this.next(); // consume '('
+        const posArgs: Expr[] = [];
+        const namedArgs: Record<string, Expr> = {};
+        if (this.peek().type !== 'rparen') {
+          while (true) {
+            const p0 = this.toks[this.pos];
+            const p1 = this.toks[this.pos + 1];
+            if (p0 && p0.type === 'ident' && p1 && p1.type === 'op' && p1.val === '=') {
+              this.next(); // name
+              this.next(); // '='
+              namedArgs[p0.val] = this.parseTernary();
+            } else {
+              posArgs.push(this.parseTernary());
+            }
+            if (this.peek().type === 'comma') {
+              this.next();
+              if (this.peek().type === 'rparen') break;
+              continue;
+            }
+            break;
+          }
+        }
+        if (this.peek().type !== 'rparen') {
+          throw new PineError(`Expected ')' in call to '${t.val}'`, t.line);
+        }
+        this.next();
+        return { kind: 'call', name: t.val, posArgs, namedArgs, line: t.line };
+      }
+      return { kind: 'ident', name: t.val, line: t.line };
+    }
+    throw new PineError(`Unexpected token '${t.val || 'end of line'}'`, t.line);
+  }
+}
+
+// ============================================================
+// Statement Parser (handles multi-line calls & indentation blocks)
+// ============================================================
+
+type Stmt =
+  | { kind: 'assign'; isVar: boolean; isReassign: boolean; target: string; expr: Expr; line: number }
+  | { kind: 'tupleAssign'; targets: string[]; expr: Expr; line: number }
+  | { kind: 'funcDef'; name: string; params: string[]; body: Expr; line: number }
+  | { kind: 'expr'; expr: Expr; line: number }
+  | {
+      kind: 'if';
+      branches: { cond: Expr | null; body: Stmt[]; line: number }[];
+      line: number;
+    };
+
+interface LogicalLine {
+  indent: number;
+  line: number;
+  toks: Tok[];
+}
+
+function buildLogicalLines(code: string): LogicalLine[] {
+  const rawLines = code.split(/\r?\n/);
+  const result: LogicalLine[] = [];
+  let bufToks: Tok[] = [];
+  let bufIndent = 0;
+  let bufLine = 1;
+  let parenDepth = 0;
+  let brackDepth = 0;
+
+  const flush = () => {
+    if (bufToks.length > 0) {
+      result.push({ indent: bufIndent, line: bufLine, toks: bufToks });
+      bufToks = [];
+    }
+  };
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const raw = rawLines[i];
+    const lineNum = i + 1;
+    const stripped = raw.replace(/\t/g, '    ');
+    const trimmed = stripped.trim();
+    if (!trimmed || trimmed.startsWith('//')) continue;
+
+    const indent = stripped.length - stripped.trimStart().length;
+    const lineToks = tokenizeLine(stripped, lineNum);
+    if (lineToks.length === 0) continue;
+
+    if (bufToks.length === 0) {
+      bufIndent = indent;
+      bufLine = lineNum;
+      bufToks = [...lineToks];
+    } else if (parenDepth > 0 || brackDepth > 0) {
+      bufToks.push(...lineToks);
+    } else {
+      flush();
+      bufIndent = indent;
+      bufLine = lineNum;
+      bufToks = [...lineToks];
+    }
+
+    for (const t of lineToks) {
+      if (t.type === 'lparen') parenDepth++;
+      else if (t.type === 'rparen') parenDepth = Math.max(0, parenDepth - 1);
+      else if (t.type === 'lbrack') brackDepth++;
+      else if (t.type === 'rbrack') brackDepth = Math.max(0, brackDepth - 1);
+    }
+
+    if (parenDepth === 0 && brackDepth === 0) {
+      flush();
+    }
+  }
+
+  if (parenDepth > 0 || brackDepth > 0) {
+    throw new PineError('Unclosed parenthesis or bracket', bufLine);
+  }
+  flush();
+  return result;
+}
+
+const TYPE_KEYWORDS = new Set(['int', 'float', 'bool', 'string', 'color', 'series']);
+
+function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: number): { stmts: Stmt[]; nextIdx: number } {
+  const stmts: Stmt[] = [];
+  let idx = startIdx;
+
+  while (idx < lines.length) {
+    const ln = lines[idx];
+    if (ln.indent < minIndent) break;
+
+    const toks = ln.toks;
+    const first = toks[0];
+
+    // if / else if / else
+    if (first.type === 'ident' && first.val === 'if') {
+      const branches: { cond: Expr | null; body: Stmt[]; line: number }[] = [];
+      const condExpr = new ExprParser(toks.slice(1)).parseFull();
+      idx++;
+      const childIndent = idx < lines.length && lines[idx].indent > ln.indent ? lines[idx].indent : ln.indent + 1;
+      const bodyRes = parseStatements(lines, idx, childIndent);
+      idx = bodyRes.nextIdx;
+      branches.push({ cond: condExpr, body: bodyRes.stmts, line: ln.line });
+
+      while (idx < lines.length && lines[idx].indent === ln.indent && lines[idx].toks[0]?.type === 'ident' && lines[idx].toks[0]?.val === 'else') {
+        const elLine = lines[idx];
+        const elToks = elLine.toks;
+        idx++;
+        let cond: Expr | null = null;
+        if (elToks[1]?.type === 'ident' && elToks[1]?.val === 'if') {
+          cond = new ExprParser(elToks.slice(2)).parseFull();
+        }
+        const elChildIndent = idx < lines.length && lines[idx].indent > elLine.indent ? lines[idx].indent : elLine.indent + 1;
+        const elBody = parseStatements(lines, idx, elChildIndent);
+        idx = elBody.nextIdx;
+        branches.push({ cond, body: elBody.stmts, line: elLine.line });
+      }
+      stmts.push({ kind: 'if', branches, line: ln.line });
+      continue;
+    }
+
+    // Tuple destructuring: [a, b, c] = expr
+    if (first.type === 'lbrack') {
+      let closeIdx = -1;
+      for (let k = 1; k < toks.length; k++) {
+        if (toks[k].type === 'rbrack') {
+          closeIdx = k;
+          break;
+        }
+      }
+      if (closeIdx > 1 && toks[closeIdx + 1]?.type === 'op' && toks[closeIdx + 1]?.val === '=') {
+        const targets: string[] = [];
+        for (let k = 1; k < closeIdx; k++) {
+          if (toks[k].type === 'ident') targets.push(toks[k].val);
+        }
+        const expr = new ExprParser(toks.slice(closeIdx + 2)).parseFull();
+        stmts.push({ kind: 'tupleAssign', targets, expr, line: ln.line });
+        idx++;
+        continue;
+      }
+    }
+
+    // Single-line user function: foo(a, b) => expr
+    const arrowIdx = toks.findIndex((t) => t.type === 'op' && t.val === '=>');
+    if (arrowIdx > 0 && first.type === 'ident' && toks[1]?.type === 'lparen') {
+      const name = first.val;
+      const params: string[] = [];
+      for (let k = 2; k < arrowIdx; k++) {
+        if (toks[k].type === 'rparen') break;
+        if (toks[k].type === 'ident' && !TYPE_KEYWORDS.has(toks[k].val)) {
+          params.push(toks[k].val);
+        }
+      }
+      const body = new ExprParser(toks.slice(arrowIdx + 1)).parseFull();
+      stmts.push({ kind: 'funcDef', name, params, body, line: ln.line });
+      idx++;
+      continue;
+    }
+
+    // Variable declaration / reassignment: [var] [type] name =|:= expr
+    let offset = 0;
+    let isVar = false;
+    if (toks[offset]?.type === 'ident' && (toks[offset].val === 'var' || toks[offset].val === 'varip')) {
+      isVar = true;
+      offset++;
+    }
+    if (toks[offset]?.type === 'ident' && TYPE_KEYWORDS.has(toks[offset].val) && toks[offset + 1]?.type === 'ident') {
+      offset++;
+    }
+    if (
+      toks[offset]?.type === 'ident' &&
+      toks[offset + 1]?.type === 'op' &&
+      (toks[offset + 1].val === '=' || toks[offset + 1].val === ':=')
+    ) {
+      const target = toks[offset].val;
+      const isReassign = toks[offset + 1].val === ':=';
+      const expr = new ExprParser(toks.slice(offset + 2)).parseFull();
+      stmts.push({ kind: 'assign', isVar, isReassign, target, expr, line: ln.line });
+      idx++;
+      continue;
+    }
+
+    // Expression statement (e.g., indicator(), plot(), hline(), plotshape(), strategy.entry())
+    const expr = new ExprParser(toks).parseFull();
+    stmts.push({ kind: 'expr', expr, line: ln.line });
+    idx++;
+  }
+
+  return { stmts, nextIdx: idx };
+}
+
+// ============================================================
+// Value helpers
+// ============================================================
+
+type Val = number | string | boolean | null | Val[];
+
+function isArraySeries(v: unknown): v is Val[] {
+  return Array.isArray(v);
+}
+
+function toNum(v: Val): number {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  if (v === null || v === undefined) return NaN;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function toBool(v: Val): boolean {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return Number.isFinite(v) && v !== 0;
+  if (typeof v === 'string') return v.length > 0;
+  return false;
+}
+
+function isNaVal(v: Val): boolean {
+  if (v === null || v === undefined) return true;
+  if (typeof v === 'number') return !Number.isFinite(v);
+  return false;
+}
+
+function asNumArray(v: Val, len: number): number[] {
+  if (Array.isArray(v)) {
+    return v.map((x) => toNum(x));
+  }
+  return new Array<number>(len).fill(toNum(v));
+}
+
+function asAnyArray(v: Val, len: number): Val[] {
+  if (Array.isArray(v)) return v;
+  return new Array<Val>(len).fill(v);
+}
+
+function asStrArray(v: Val, len: number, fallback: string): string[] {
+  if (Array.isArray(v)) {
+    return v.map((x) => (typeof x === 'string' && x ? x : fallback));
+  }
+  const s = typeof v === 'string' && v ? v : fallback;
+  return new Array<string>(len).fill(s);
+}
+
+function asBoolArray(v: Val, len: number): boolean[] {
+  if (Array.isArray(v)) return v.map((x) => toBool(x));
+  return new Array<boolean>(len).fill(toBool(v));
+}
+
+// ============================================================
+// Header Parser (used by Settings modal & Legend without candles)
+// ============================================================
+
+export function parsePineHeader(code: string): {
+  title: string;
+  shortTitle: string;
+  overlay: boolean;
+  isStrategy: boolean;
+  inputs: PineInputDef[];
+} {
+  let title = 'Pine Script';
+  let shortTitle = '';
+  let overlay = true;
+  let isStrategy = false;
+  const inputs: PineInputDef[] = [];
+
+  try {
+    const lines = buildLogicalLines(code);
+    const { stmts } = parseStatements(lines, 0, 0);
+
+    const evalLiteral = (e: Expr | undefined): Val => {
+      if (!e) return null;
+      if (e.kind === 'num') return e.val;
+      if (e.kind === 'str') return e.val;
+      if (e.kind === 'bool') return e.val;
+      if (e.kind === 'color') return e.val;
+      if (e.kind === 'na') return null;
+      if (e.kind === 'unary' && e.op === '-') {
+        const inner = evalLiteral(e.arg);
+        return typeof inner === 'number' ? -inner : null;
+      }
+      if (e.kind === 'ident') {
+        if (e.name.startsWith('color.')) {
+          return NAMED_COLORS[e.name.slice(6)] ?? '#2962FF';
+        }
+        return e.name;
+      }
+      if (e.kind === 'array') {
+        return e.items.map((it) => evalLiteral(it));
+      }
+      return null;
+    };
+
+    for (const s of stmts) {
+      if (s.kind === 'expr' && s.expr.kind === 'call') {
+        const cname = s.expr.name;
+        if (cname === 'indicator' || cname === 'study' || cname === 'strategy') {
+          isStrategy = cname === 'strategy';
+          const tArg = s.expr.namedArgs.title ?? s.expr.posArgs[0];
+          const stArg = s.expr.namedArgs.shorttitle ?? s.expr.posArgs[1];
+          const ovArg = s.expr.namedArgs.overlay;
+          const tv = evalLiteral(tArg);
+          if (typeof tv === 'string' && tv.trim()) title = tv.trim();
+          const stv = evalLiteral(stArg);
+          if (typeof stv === 'string' && stv.trim()) shortTitle = stv.trim();
+          if (ovArg !== undefined) {
+            overlay = Boolean(evalLiteral(ovArg));
+          } else {
+            overlay = false;
+          }
+        }
+      }
+      if (s.kind === 'assign' && s.expr.kind === 'call') {
+        const def = extractInputDef(s.target, s.expr, evalLiteral);
+        if (def) inputs.push(def);
+      }
+    }
+  } catch {
+    // Return best-effort defaults
+  }
+
+  return { title, shortTitle: shortTitle || title, overlay, isStrategy, inputs };
+}
+
+function extractInputDef(
+  id: string,
+  call: Extract<Expr, { kind: 'call' }>,
+  evalLiteral: (e: Expr | undefined) => Val
+): PineInputDef | null {
+  const n = call.name;
+  if (!n.startsWith('input.') && n !== 'input') return null;
+
+  const defExpr = call.namedArgs.defval ?? call.posArgs[0];
+  const titleExpr = call.namedArgs.title ?? call.posArgs[1];
+  const defVal = evalLiteral(defExpr);
+  const titleStr = typeof evalLiteral(titleExpr) === 'string' ? String(evalLiteral(titleExpr)) : id;
+
+  if (n === 'input.int') {
+    return {
+      id,
+      title: titleStr,
+      type: 'int',
+      defaultValue: typeof defVal === 'number' ? Math.round(defVal) : 14,
+      minval: typeof evalLiteral(call.namedArgs.minval) === 'number' ? Number(evalLiteral(call.namedArgs.minval)) : undefined,
+      maxval: typeof evalLiteral(call.namedArgs.maxval) === 'number' ? Number(evalLiteral(call.namedArgs.maxval)) : undefined,
+      step: typeof evalLiteral(call.namedArgs.step) === 'number' ? Number(evalLiteral(call.namedArgs.step)) : 1,
+    };
+  }
+  if (n === 'input.float') {
+    return {
+      id,
+      title: titleStr,
+      type: 'float',
+      defaultValue: typeof defVal === 'number' ? defVal : 1.0,
+      minval: typeof evalLiteral(call.namedArgs.minval) === 'number' ? Number(evalLiteral(call.namedArgs.minval)) : undefined,
+      maxval: typeof evalLiteral(call.namedArgs.maxval) === 'number' ? Number(evalLiteral(call.namedArgs.maxval)) : undefined,
+      step: typeof evalLiteral(call.namedArgs.step) === 'number' ? Number(evalLiteral(call.namedArgs.step)) : 0.1,
+    };
+  }
+  if (n === 'input.bool') {
+    return {
+      id,
+      title: titleStr,
+      type: 'bool',
+      defaultValue: typeof defVal === 'boolean' ? defVal : true,
+    };
+  }
+  if (n === 'input.source') {
+    const srcName = typeof defVal === 'string' ? defVal : 'close';
+    return {
+      id,
+      title: titleStr,
+      type: 'source',
+      defaultValue: ['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4'].includes(srcName) ? srcName : 'close',
+      options: ['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4'],
+    };
+  }
+  if (n === 'input.color') {
+    return {
+      id,
+      title: titleStr,
+      type: 'color',
+      defaultValue: typeof defVal === 'string' ? defVal : '#2962FF',
+    };
+  }
+  if (n === 'input.string') {
+    const opts = evalLiteral(call.namedArgs.options);
+    return {
+      id,
+      title: titleStr,
+      type: 'string',
+      defaultValue: typeof defVal === 'string' ? defVal : '',
+      options: Array.isArray(opts) ? opts.map((x) => String(x)) : undefined,
+    };
+  }
+  // Legacy input()
+  if (typeof defVal === 'boolean') {
+    return { id, title: titleStr, type: 'bool', defaultValue: defVal };
+  }
+  if (typeof defVal === 'number') {
+    return {
+      id,
+      title: titleStr,
+      type: Number.isInteger(defVal) ? 'int' : 'float',
+      defaultValue: defVal,
+    };
+  }
+  if (typeof defVal === 'string') {
+    if (['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4'].includes(defVal)) {
+      return {
+        id,
+        title: titleStr,
+        type: 'source',
+        defaultValue: defVal,
+        options: ['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4'],
+      };
+    }
+    if (defVal.startsWith('#')) {
+      return { id, title: titleStr, type: 'color', defaultValue: defVal };
+    }
+    return { id, title: titleStr, type: 'string', defaultValue: defVal };
+  }
+  return null;
+}
+
+// ============================================================
+// Technical Analysis helper implementations
+// ============================================================
+
+function highestValues(src: number[], len: number): number[] {
+  const n = src.length;
+  const p = Math.max(1, Math.floor(len));
+  const out = new Array<number>(n).fill(NaN);
+  for (let i = p - 1; i < n; i++) {
+    let hi = -Infinity;
+    let found = false;
+    for (let j = i - p + 1; j <= i; j++) {
+      if (Number.isFinite(src[j])) {
+        if (src[j] > hi) hi = src[j];
+        found = true;
+      }
+    }
+    if (found) out[i] = hi;
+  }
+  return out;
+}
+
+function lowestValues(src: number[], len: number): number[] {
+  const n = src.length;
+  const p = Math.max(1, Math.floor(len));
+  const out = new Array<number>(n).fill(NaN);
+  for (let i = p - 1; i < n; i++) {
+    let lo = Infinity;
+    let found = false;
+    for (let j = i - p + 1; j <= i; j++) {
+      if (Number.isFinite(src[j])) {
+        if (src[j] < lo) lo = src[j];
+        found = true;
+      }
+    }
+    if (found) out[i] = lo;
+  }
+  return out;
+}
+
+function linregValues(src: number[], len: number, offset = 0): number[] {
+  const n = src.length;
+  const p = Math.max(2, Math.floor(len));
+  const out = new Array<number>(n).fill(NaN);
+  for (let i = p - 1; i < n; i++) {
+    let sx = 0, sy = 0, sxy = 0, sx2 = 0;
+    let ok = true;
+    for (let j = 0; j < p; j++) {
+      const y = src[i - p + 1 + j];
+      if (!Number.isFinite(y)) { ok = false; break; }
+      sx += j; sy += y; sxy += j * y; sx2 += j * j;
+    }
+    if (!ok) continue;
+    const denom = p * sx2 - sx * sx;
+    if (denom === 0) continue;
+    const slope = (p * sxy - sx * sy) / denom;
+    const intercept = (sy - slope * sx) / p;
+    out[i] = intercept + slope * (p - 1 - offset);
+  }
+  return out;
+}
+
+function almaValues(src: number[], len: number, offset = 0.85, sigma = 6): number[] {
+  const n = src.length;
+  const p = Math.max(1, Math.floor(len));
+  const s = Math.max(0.01, sigma);
+  const m = offset * (p - 1);
+  const w = p / s;
+  const weights: number[] = [];
+  let norm = 0;
+  for (let j = 0; j < p; j++) {
+    const val = Math.exp(-((j - m) * (j - m)) / (2 * w * w));
+    weights.push(val);
+    norm += val;
+  }
+  const out = new Array<number>(n).fill(NaN);
+  for (let i = p - 1; i < n; i++) {
+    let sum = 0;
+    let ok = true;
+    for (let j = 0; j < p; j++) {
+      const v = src[i - p + 1 + j];
+      if (!Number.isFinite(v)) { ok = false; break; }
+      sum += v * weights[j];
+    }
+    if (ok && norm > 0) out[i] = sum / norm;
+  }
+  return out;
+}
+
+function vwmaValues(src: number[], vol: number[], len: number): number[] {
+  const n = src.length;
+  const p = Math.max(1, Math.floor(len));
+  const out = new Array<number>(n).fill(NaN);
+  for (let i = p - 1; i < n; i++) {
+    let pv = 0;
+    let vv = 0;
+    for (let j = i - p + 1; j <= i; j++) {
+      if (Number.isFinite(src[j]) && Number.isFinite(vol[j])) {
+        pv += src[j] * vol[j];
+        vv += vol[j];
+      }
+    }
+    if (vv > 0) out[i] = pv / vv;
+  }
+  return out;
+}
+
+function hmaValues(src: number[], len: number): number[] {
+  const p = Math.max(2, Math.floor(len));
+  const half = Math.max(1, Math.floor(p / 2));
+  const sqrtP = Math.max(1, Math.round(Math.sqrt(p)));
+  const wh = wmaValues(src, half);
+  const wf = wmaValues(src, p);
+  const diff = wh.map((v, i) => (Number.isFinite(v) && Number.isFinite(wf[i]) ? 2 * v - wf[i] : NaN));
+  return wmaValues(diff, sqrtP);
+}
+
+function cciValues(src: number[], len: number): number[] {
+  const n = src.length;
+  const p = Math.max(1, Math.floor(len));
+  const m = smaValues(src, p);
+  const out = new Array<number>(n).fill(NaN);
+  for (let i = p - 1; i < n; i++) {
+    if (!Number.isFinite(m[i])) continue;
+    let mad = 0;
+    for (let j = i - p + 1; j <= i; j++) mad += Math.abs(src[j] - m[i]);
+    mad /= p;
+    out[i] = mad > 0 ? (src[i] - m[i]) / (0.015 * mad) : 0;
+  }
+  return out;
+}
+
+function supertrendArrays(candles: Candle[], factor: number, atrPeriod: number): [number[], number[]] {
+  const n = candles.length;
+  const atr = atrValues(candles, atrPeriod);
+  const st = new Array<number>(n).fill(NaN);
+  const dir = new Array<number>(n).fill(1);
+  let prevUpper = NaN;
+  let prevLower = NaN;
+  let prevDir = 1;
+  let prevClose = NaN;
+  for (let i = 0; i < n; i++) {
+    const a = atr[i];
+    if (!Number.isFinite(a)) continue;
+    const c = candles[i];
+    const hl2 = (c.high + c.low) / 2;
+    const bu = hl2 + factor * a;
+    const bl = hl2 - factor * a;
+    const fu = Number.isFinite(prevUpper) && Number.isFinite(prevClose) && prevClose <= prevUpper ? Math.min(bu, prevUpper) : bu;
+    const fl = Number.isFinite(prevLower) && Number.isFinite(prevClose) && prevClose >= prevLower ? Math.max(bl, prevLower) : bl;
+    // Pine convention: direction < 0 is uptrend, direction > 0 is downtrend
+    let d: number;
+    if (!Number.isFinite(prevUpper)) {
+      d = c.close >= hl2 ? -1 : 1;
+    } else if (prevDir === 1 && c.close > fu) {
+      d = -1;
+    } else if (prevDir === -1 && c.close < fl) {
+      d = 1;
+    } else {
+      d = prevDir;
+    }
+    st[i] = d === -1 ? fl : fu;
+    dir[i] = d;
+    prevUpper = fu;
+    prevLower = fl;
+    prevDir = d;
+    prevClose = c.close;
+  }
+  return [st, dir];
+}
+
+// ============================================================
+// Execution Engine
+// ============================================================
+
+export function executePineScript(
+  code: string,
+  candles: Candle[],
+  inputOverrides?: Record<string, number | boolean | string>
+): PineExecutionResult {
+  const inputs: PineInputDef[] = [];
+  const plots: PinePlotOutput[] = [];
+  const hlines: PineHlineOutput[] = [];
+  const markers: PineMarkerOutput[] = [];
+  let title = 'Pine Script';
+  let shortTitle = '';
+  let isStrategy = false;
+  let overlay = false;
+
+  const emptyErr = (error: string, errorLine?: number): PineExecutionResult => ({
+    ok: false,
+    error,
+    errorLine,
+    title,
+    shortTitle: shortTitle || title,
+    isStrategy,
+    overlay,
+    inputs,
+    plots,
+    hlines,
+    markers,
+  });
+
+  try {
+    const lines = buildLogicalLines(code);
+    if (lines.length === 0) {
+      return emptyErr('Script is empty');
+    }
+    const { stmts } = parseStatements(lines, 0, 0);
+    const N = candles.length;
+
+    const opens = candles.map((c) => c.open);
+    const highs = candles.map((c) => c.high);
+    const lows = candles.map((c) => c.low);
+    const closes = candles.map((c) => c.close);
+    const volumes = candles.map((c) => c.volume);
+    const times = candles.map((c) => c.time);
+    const barIndices = candles.map((_, i) => i);
+    const hl2 = candles.map((c) => (c.high + c.low) / 2);
+    const hlc3 = candles.map((c) => (c.high + c.low + c.close) / 3);
+    const ohlc4 = candles.map((c) => (c.open + c.high + c.low + c.close) / 4);
+    const hlcc4 = candles.map((c) => (c.high + c.low + 2 * c.close) / 4);
+
+    const env: Record<string, Val> = {
+      open: opens,
+      high: highs,
+      low: lows,
+      close: closes,
+      volume: volumes,
+      time: times,
+      bar_index: barIndices,
+      hl2,
+      hlc3,
+      ohlc4,
+      hlcc4,
+    };
+
+    const userFuncs: Record<string, { params: string[]; body: Expr }> = {};
+    const stratTrades: { entry: number; exit: number; dir: 1 | -1 }[] = [];
+    let stratPos: { dir: 1 | -1; entry: number; id: string } | null = null;
+    const stratSeenMarkers = new Set<string>();
+
+    const sourceByName = (name: string): number[] => {
+      switch (name) {
+        case 'open': return opens;
+        case 'high': return highs;
+        case 'low': return lows;
+        case 'close': return closes;
+        case 'volume': return volumes;
+        case 'hl2': return hl2;
+        case 'hlc3': return hlc3;
+        case 'ohlc4': return ohlc4;
+        default: return closes;
+      }
+    };
+
+    // Resolve constant identifiers (color.*, plot.style_*, etc.)
+    const resolveIdent = (name: string, barIdx: number | null): Val => {
+      if (name in env) {
+        const v = env[name];
+        if (barIdx !== null && isArraySeries(v)) return v[barIdx] ?? null;
+        return v;
+      }
+      if (name.startsWith('color.')) {
+        return NAMED_COLORS[name.slice(6)] ?? '#2962FF';
+      }
+      if (name in PLOT_STYLE_MAP) return name;
+      if (name in HLINE_STYLE_MAP) return name;
+      if (name in SHAPE_MAP) return name;
+      if (name in LOCATION_MAP) return name;
+      if (name === 'strategy.long') return 'long';
+      if (name === 'strategy.short') return 'short';
+      if (name === 'size.auto' || name === 'size.small' || name === 'size.tiny' || name === 'size.normal' || name === 'size.large') {
+        return name;
+      }
+      if (name === 'na') return null;
+      return undefined as unknown as Val;
+    };
+
+    const getAt = (v: Val, i: number): Val => {
+      if (isArraySeries(v)) return i >= 0 && i < v.length ? v[i] : null;
+      return v;
+    };
+
+    const evalBinaryScalar = (op: string, l: Val, r: Val): Val => {
+      if (op === 'and') return toBool(l) && toBool(r);
+      if (op === 'or') return toBool(l) || toBool(r);
+      if (op === '+' && (typeof l === 'string' || typeof r === 'string')) {
+        return String(l ?? '') + String(r ?? '');
+      }
+      const ln = toNum(l);
+      const rn = toNum(r);
+      if (op === '==') {
+        if (typeof l === 'string' || typeof r === 'string') return l === r;
+        if (typeof l === 'boolean' || typeof r === 'boolean') return l === r;
+        if (isNaVal(l) && isNaVal(r)) return true;
+        return ln === rn;
+      }
+      if (op === '!=') {
+        if (typeof l === 'string' || typeof r === 'string') return l !== r;
+        if (typeof l === 'boolean' || typeof r === 'boolean') return l !== r;
+        if (isNaVal(l) && isNaVal(r)) return false;
+        return ln !== rn;
+      }
+      if (!Number.isFinite(ln) || !Number.isFinite(rn)) return op === '<' || op === '<=' || op === '>' || op === '>=' ? false : NaN;
+      switch (op) {
+        case '+': return ln + rn;
+        case '-': return ln - rn;
+        case '*': return ln * rn;
+        case '/': return rn === 0 ? NaN : ln / rn;
+        case '%': return rn === 0 ? NaN : ln % rn;
+        case '<': return ln < rn;
+        case '<=': return ln <= rn;
+        case '>': return ln > rn;
+        case '>=': return ln >= rn;
+        default: return NaN;
+      }
+    };
+
+    const evalCall = (
+      call: Extract<Expr, { kind: 'call' }>,
+      barIdx: number | null,
+      assignTarget?: string
+    ): Val => {
+      const name = call.name;
+      const ev = (e: Expr | undefined): Val => (e ? evalExpr(e, barIdx) : (undefined as unknown as Val));
+      const arg = (pos: number, key?: string): Val => {
+        if (key && key in call.namedArgs) return ev(call.namedArgs[key]);
+        if (pos >= 0 && pos < call.posArgs.length) return ev(call.posArgs[pos]);
+        return undefined as unknown as Val;
+      };
+
+      // Declarations
+      if (name === 'indicator' || name === 'study' || name === 'strategy') {
+        if (barIdx !== null && barIdx > 0) return null;
+        isStrategy = name === 'strategy';
+        const tv = arg(0, 'title');
+        if (typeof tv === 'string' && tv.trim()) title = tv.trim();
+        const stv = arg(1, 'shorttitle');
+        if (typeof stv === 'string' && stv.trim()) shortTitle = stv.trim();
+        const ov = call.namedArgs.overlay !== undefined ? ev(call.namedArgs.overlay) : false;
+        overlay = toBool(ov);
+        return null;
+      }
+
+      // Inputs
+      if (name.startsWith('input.') || name === 'input') {
+        const key = assignTarget || `input_${inputs.length + 1}`;
+        const evalLit = (e: Expr | undefined): Val => {
+          if (!e) return null;
+          if (e.kind === 'num' || e.kind === 'str' || e.kind === 'bool' || e.kind === 'color') return e.val;
+          if (e.kind === 'unary' && e.op === '-') {
+            const x = evalLit(e.arg);
+            return typeof x === 'number' ? -x : null;
+          }
+          if (e.kind === 'ident') {
+            if (e.name.startsWith('color.')) return NAMED_COLORS[e.name.slice(6)] ?? '#2962FF';
+            return e.name;
+          }
+          if (e.kind === 'array') return e.items.map(evalLit);
+          return null;
+        };
+        let def = inputs.find((d) => d.id === key);
+        if (!def) {
+          def = extractInputDef(key, call, evalLit) ?? undefined;
+          if (def) inputs.push(def);
+        }
+        const override = inputOverrides?.[key];
+        if (def?.type === 'source') {
+          const srcName = typeof override === 'string' ? override : String(def.defaultValue);
+          const arr = sourceByName(srcName);
+          return barIdx !== null ? arr[barIdx] : arr;
+        }
+        if (override !== undefined) return override;
+        if (def) return def.defaultValue;
+        return arg(0, 'defval');
+      }
+
+      // color.new
+      if (name === 'color.new') {
+        const cVal = arg(0, 'color');
+        const tVal = arg(1, 'transp');
+        if (barIdx === null && (isArraySeries(cVal) || isArraySeries(tVal))) {
+          const ca = asStrArray(cVal, N, '#2962FF');
+          const ta = asNumArray(tVal, N);
+          return ca.map((c, i) => applyColorTransparency(c, Number.isFinite(ta[i]) ? ta[i] : 0));
+        }
+        return applyColorTransparency(String(cVal ?? '#2962FF'), toNum(tVal ?? 0) || 0);
+      }
+
+      // nz / na
+      if (name === 'nz') {
+        const x = arg(0);
+        const rep = arg(1) ?? 0;
+        if (barIdx === null && (isArraySeries(x) || isArraySeries(rep))) {
+          const xa = asAnyArray(x, N);
+          const ra = asAnyArray(rep, N);
+          return xa.map((v, i) => (isNaVal(v) ? ra[i] : v));
+        }
+        return isNaVal(x) ? rep : x;
+      }
+      if (name === 'na') {
+        const x = arg(0);
+        if (barIdx === null && isArraySeries(x)) return x.map((v) => isNaVal(v));
+        return isNaVal(x);
+      }
+
+      // Helper for full-series ta.* calls (returns length-N array or scalar at barIdx)
+      const wrapSeries = (arr: number[]): Val => (barIdx !== null ? arr[barIdx] : arr);
+      const wrapBoolSeries = (arr: boolean[]): Val => (barIdx !== null ? arr[barIdx] : arr);
+      const numArrArg = (pos: number, key?: string, fallback?: number[]): number[] => {
+        const e = key && key in call.namedArgs ? call.namedArgs[key] : call.posArgs[pos];
+        if (!e) return fallback ?? closes;
+        const full = evalExpr(e, null);
+        return asNumArray(full, N);
+      };
+      const intArg = (pos: number, key?: string, fallback = 14): number => {
+        const e = key && key in call.namedArgs ? call.namedArgs[key] : call.posArgs[pos];
+        if (!e) return fallback;
+        const v = evalExpr(e, null);
+        const n = isArraySeries(v) ? toNum(v[v.length - 1]) : toNum(v);
+        return Number.isFinite(n) ? Math.max(1, Math.round(n)) : fallback;
+      };
+      const floatArg = (pos: number, key?: string, fallback = 2): number => {
+        const e = key && key in call.namedArgs ? call.namedArgs[key] : call.posArgs[pos];
+        if (!e) return fallback;
+        const v = evalExpr(e, null);
+        const n = isArraySeries(v) ? toNum(v[v.length - 1]) : toNum(v);
+        return Number.isFinite(n) ? n : fallback;
+      };
+
+      // Normalize v4 short names -> v5 ta.* / math.*
+      const TA_ALIASES = new Set([
+        'sma', 'ema', 'rma', 'wma', 'hma', 'vwma', 'alma', 'rsi', 'macd', 'bb', 'kc',
+        'supertrend', 'atr', 'tr', 'stoch', 'cci', 'mfi', 'roc', 'mom', 'obv', 'vwap',
+        'cum', 'dmi', 'highest', 'lowest', 'stdev', 'change', 'crossover', 'crossunder',
+        'cross', 'pivothigh', 'pivotlow', 'valuewhen', 'barssince', 'rising', 'falling', 'linreg',
+      ]);
+      const fn = name.startsWith('ta.') ? name.slice(3) : TA_ALIASES.has(name) ? name : null;
+
+      if (fn) {
+        if (fn === 'sma') return wrapSeries(smaValues(numArrArg(0, 'source'), intArg(1, 'length', 14)));
+        if (fn === 'ema') return wrapSeries(emaValues(numArrArg(0, 'source'), intArg(1, 'length', 14)));
+        if (fn === 'rma') return wrapSeries(rmaValues(numArrArg(0, 'source'), intArg(1, 'length', 14)));
+        if (fn === 'wma') return wrapSeries(wmaValues(numArrArg(0, 'source'), intArg(1, 'length', 14)));
+        if (fn === 'hma') return wrapSeries(hmaValues(numArrArg(0, 'source'), intArg(1, 'length', 14)));
+        if (fn === 'vwma') return wrapSeries(vwmaValues(numArrArg(0, 'source'), volumes, intArg(1, 'length', 20)));
+        if (fn === 'alma') return wrapSeries(almaValues(numArrArg(0, 'source'), intArg(1, 'length', 9), floatArg(2, 'offset', 0.85), floatArg(3, 'sigma', 6)));
+        if (fn === 'linreg') return wrapSeries(linregValues(numArrArg(0, 'source'), intArg(1, 'length', 14), floatArg(2, 'offset', 0)));
+        if (fn === 'rsi') return wrapSeries(rsiValues(numArrArg(0, 'source'), intArg(1, 'length', 14)));
+        if (fn === 'stdev') return wrapSeries(stdevValues(numArrArg(0, 'source'), intArg(1, 'length', 20)));
+        if (fn === 'highest') {
+          const hasSrc = call.posArgs.length >= 2 || Boolean(call.namedArgs.source);
+          const s = hasSrc ? numArrArg(0, 'source', highs) : highs;
+          const len = hasSrc ? intArg(1, 'length', 14) : intArg(0, 'length', 14);
+          return wrapSeries(highestValues(s, len));
+        }
+        if (fn === 'lowest') {
+          const hasSrc = call.posArgs.length >= 2 || Boolean(call.namedArgs.source);
+          const s = hasSrc ? numArrArg(0, 'source', lows) : lows;
+          const len = hasSrc ? intArg(1, 'length', 14) : intArg(0, 'length', 14);
+          return wrapSeries(lowestValues(s, len));
+        }
+        if (fn === 'tr') return wrapSeries(trValues(candles));
+        if (fn === 'atr') return wrapSeries(atrValues(candles, intArg(0, 'length', 14)));
+        if (fn === 'cci') return wrapSeries(cciValues(numArrArg(0, 'source', hlc3), intArg(1, 'length', 20)));
+        if (fn === 'roc') {
+          const s = numArrArg(0, 'source');
+          const len = intArg(1, 'length', 9);
+          return wrapSeries(s.map((v, i) => (i >= len && Number.isFinite(s[i - len]) && s[i - len] !== 0 ? ((v - s[i - len]) / s[i - len]) * 100 : NaN)));
+        }
+        if (fn === 'mom') {
+          const s = numArrArg(0, 'source');
+          const len = intArg(1, 'length', 10);
+          return wrapSeries(s.map((v, i) => (i >= len ? v - s[i - len] : NaN)));
+        }
+        if (fn === 'change') {
+          const s = numArrArg(0, 'source');
+          const len = intArg(1, 'length', 1);
+          return wrapSeries(s.map((v, i) => (i >= len ? v - s[i - len] : NaN)));
+        }
+        if (fn === 'cum') {
+          const s = numArrArg(0, 'source');
+          let sum = 0;
+          return wrapSeries(s.map((v) => { if (Number.isFinite(v)) sum += v; return sum; }));
+        }
+        if (fn === 'obv') {
+          let obv = 0;
+          const out = closes.map((c, i) => {
+            if (i > 0) {
+              if (c > closes[i - 1]) obv += volumes[i];
+              else if (c < closes[i - 1]) obv -= volumes[i];
+            }
+            return obv;
+          });
+          return wrapSeries(out);
+        }
+        if (fn === 'vwap') {
+          let curDay = -1, tpv = 0, cv = 0;
+          const out = candles.map((c) => {
+            const d = Math.floor(c.time / 86400);
+            if (d !== curDay) { curDay = d; tpv = 0; cv = 0; }
+            tpv += ((c.high + c.low + c.close) / 3) * c.volume;
+            cv += c.volume;
+            return cv > 0 ? tpv / cv : NaN;
+          });
+          return wrapSeries(out);
+        }
+        if (fn === 'mfi') {
+          const s = numArrArg(0, 'series', hlc3);
+          const len = intArg(1, 'length', 14);
+          const pos = new Array<number>(N).fill(0);
+          const neg = new Array<number>(N).fill(0);
+          for (let i = 1; i < N; i++) {
+            const mf = s[i] * volumes[i];
+            if (s[i] > s[i - 1]) pos[i] = mf;
+            else if (s[i] < s[i - 1]) neg[i] = mf;
+          }
+          const out = new Array<number>(N).fill(NaN);
+          for (let i = len; i < N; i++) {
+            let sp = 0, sn = 0;
+            for (let j = i - len + 1; j <= i; j++) { sp += pos[j]; sn += neg[j]; }
+            out[i] = sn === 0 ? 100 : 100 - 100 / (1 + sp / sn);
+          }
+          return wrapSeries(out);
+        }
+        if (fn === 'stoch') {
+          const s = numArrArg(0, 'source', closes);
+          const h = numArrArg(1, 'high', highs);
+          const l = numArrArg(2, 'low', lows);
+          const len = intArg(3, 'length', 14);
+          const out = new Array<number>(N).fill(NaN);
+          for (let i = len - 1; i < N; i++) {
+            let hi = -Infinity, lo = Infinity;
+            for (let j = i - len + 1; j <= i; j++) {
+              if (h[j] > hi) hi = h[j];
+              if (l[j] < lo) lo = l[j];
+            }
+            out[i] = hi > lo ? ((s[i] - lo) / (hi - lo)) * 100 : 50;
+          }
+          return wrapSeries(out);
+        }
+        if (fn === 'crossover') {
+          const a = numArrArg(0);
+          const b = numArrArg(1);
+          return wrapBoolSeries(a.map((v, i) => i > 0 && Number.isFinite(a[i - 1]) && Number.isFinite(b[i - 1]) && a[i - 1] <= b[i - 1] && v > b[i]));
+        }
+        if (fn === 'crossunder') {
+          const a = numArrArg(0);
+          const b = numArrArg(1);
+          return wrapBoolSeries(a.map((v, i) => i > 0 && Number.isFinite(a[i - 1]) && Number.isFinite(b[i - 1]) && a[i - 1] >= b[i - 1] && v < b[i]));
+        }
+        if (fn === 'cross') {
+          const a = numArrArg(0);
+          const b = numArrArg(1);
+          return wrapBoolSeries(
+            a.map(
+              (v, i) =>
+                i > 0 &&
+                Number.isFinite(a[i - 1]) &&
+                Number.isFinite(b[i - 1]) &&
+                ((a[i - 1] <= b[i - 1] && v > b[i]) || (a[i - 1] >= b[i - 1] && v < b[i]))
+            )
+          );
+        }
+        if (fn === 'rising') {
+          const s = numArrArg(0);
+          const len = intArg(1, 'length', 1);
+          return wrapBoolSeries(s.map((_, i) => {
+            if (i < len) return false;
+            for (let j = i - len + 1; j <= i; j++) if (!(s[j] > s[j - 1])) return false;
+            return true;
+          }));
+        }
+        if (fn === 'falling') {
+          const s = numArrArg(0);
+          const len = intArg(1, 'length', 1);
+          return wrapBoolSeries(s.map((_, i) => {
+            if (i < len) return false;
+            for (let j = i - len + 1; j <= i; j++) if (!(s[j] < s[j - 1])) return false;
+            return true;
+          }));
+        }
+        if (fn === 'barssince') {
+          const cond = asBoolArray(evalExpr(call.posArgs[0], null), N);
+          const out = new Array<number>(N).fill(NaN);
+          let last = -1;
+          for (let i = 0; i < N; i++) {
+            if (cond[i]) last = i;
+            if (last >= 0) out[i] = i - last;
+          }
+          return wrapSeries(out);
+        }
+        if (fn === 'valuewhen') {
+          const cond = asBoolArray(evalExpr(call.posArgs[0], null), N);
+          const s = numArrArg(1);
+          const occ = Math.max(0, Math.floor(floatArg(2, undefined, 0)));
+          const hist: number[] = [];
+          const out = new Array<number>(N).fill(NaN);
+          for (let i = 0; i < N; i++) {
+            if (cond[i]) hist.push(s[i]);
+            if (hist.length > occ) out[i] = hist[hist.length - 1 - occ];
+          }
+          return wrapSeries(out);
+        }
+        if (fn === 'pivothigh' || fn === 'pivotlow') {
+          const isHigh = fn === 'pivothigh';
+          const hasSrc = call.posArgs.length >= 3;
+          const s = hasSrc ? numArrArg(0) : isHigh ? highs : lows;
+          const left = hasSrc ? intArg(1, undefined, 5) : intArg(0, undefined, 5);
+          const right = hasSrc ? intArg(2, undefined, 5) : intArg(1, undefined, 5);
+          const out = new Array<number>(N).fill(NaN);
+          for (let i = left + right; i < N; i++) {
+            const cIdx = i - right;
+            const cv = s[cIdx];
+            if (!Number.isFinite(cv)) continue;
+            let ok = true;
+            for (let j = cIdx - left; j <= cIdx + right; j++) {
+              if (j === cIdx) continue;
+              if (isHigh ? s[j] > cv : s[j] < cv) { ok = false; break; }
+            }
+            if (ok) out[i] = cv;
+          }
+          return wrapSeries(out);
+        }
+        // Tuple-returning ta.* functions
+        if (fn === 'macd') {
+          const s = numArrArg(0, 'source');
+          const fast = intArg(1, 'fastlen', 12);
+          const slow = intArg(2, 'slowlen', 26);
+          const sigLen = intArg(3, 'siglen', 9);
+          const fe = emaValues(s, fast);
+          const se = emaValues(s, slow);
+          const m = fe.map((v, i) => (Number.isFinite(v) && Number.isFinite(se[i]) ? v - se[i] : NaN));
+          const sig = emaValues(m, sigLen);
+          const hist = m.map((v, i) => (Number.isFinite(v) && Number.isFinite(sig[i]) ? v - sig[i] : NaN));
+          return [m, sig, hist];
+        }
+        if (fn === 'bb') {
+          const s = numArrArg(0, 'series');
+          const len = intArg(1, 'length', 20);
+          const mult = floatArg(2, 'mult', 2);
+          const basis = smaValues(s, len);
+          const dev = stdevValues(s, len);
+          const upper = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(dev[i]) ? m + mult * dev[i] : NaN));
+          const lower = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(dev[i]) ? m - mult * dev[i] : NaN));
+          return [basis, upper, lower];
+        }
+        if (fn === 'kc') {
+          const s = numArrArg(0, 'series');
+          const len = intArg(1, 'length', 20);
+          const mult = floatArg(2, 'mult', 1.5);
+          const basis = emaValues(s, len);
+          const r = atrValues(candles, len);
+          const upper = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(r[i]) ? m + mult * r[i] : NaN));
+          const lower = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(r[i]) ? m - mult * r[i] : NaN));
+          return [basis, upper, lower];
+        }
+        if (fn === 'supertrend') {
+          const factor = floatArg(0, 'factor', 3);
+          const atrPeriod = intArg(1, 'atrPeriod', 10);
+          return supertrendArrays(candles, factor, atrPeriod);
+        }
+        if (fn === 'dmi') {
+          const len = intArg(0, 'diLength', 14);
+          const adxSmooth = intArg(1, 'adxSmoothing', 14);
+          const plusDM = new Array<number>(N).fill(NaN);
+          const minusDM = new Array<number>(N).fill(NaN);
+          for (let i = 1; i < N; i++) {
+            const up = highs[i] - highs[i - 1];
+            const dn = lows[i - 1] - lows[i];
+            plusDM[i] = up > dn && up > 0 ? up : 0;
+            minusDM[i] = dn > up && dn > 0 ? dn : 0;
+          }
+          const sTR = rmaValues(trValues(candles), len);
+          const sp = rmaValues(plusDM, len);
+          const sm = rmaValues(minusDM, len);
+          const pDI = sTR.map((v, i) => (v > 0 ? (100 * sp[i]) / v : NaN));
+          const mDI = sTR.map((v, i) => (v > 0 ? (100 * sm[i]) / v : NaN));
+          const dx = pDI.map((p, i) => (p + mDI[i] > 0 ? (100 * Math.abs(p - mDI[i])) / (p + mDI[i]) : NaN));
+          const adx = rmaValues(dx, adxSmooth);
+          return [pDI, mDI, adx];
+        }
+      }
+
+      // math.* functions
+      const MATH_ALIASES = new Set(['abs', 'max', 'min', 'avg', 'sqrt', 'pow', 'log', 'round', 'floor', 'ceil', 'sign', 'sum']);
+      const mfn = name.startsWith('math.') ? name.slice(5) : MATH_ALIASES.has(name) ? name : null;
+      if (mfn) {
+        if (mfn === 'sum') {
+          const s = numArrArg(0);
+          const len = intArg(1, undefined, 10);
+          const out = new Array<number>(N).fill(NaN);
+          for (let i = len - 1; i < N; i++) {
+            let acc = 0;
+            for (let j = i - len + 1; j <= i; j++) acc += Number.isFinite(s[j]) ? s[j] : 0;
+            out[i] = acc;
+          }
+          return wrapSeries(out);
+        }
+        const evalVals = call.posArgs.map((e) => evalExpr(e, barIdx));
+        const anySeries = barIdx === null && evalVals.some(isArraySeries);
+        const applyMath = (vals: number[]): number => {
+          switch (mfn) {
+            case 'abs': return Math.abs(vals[0]);
+            case 'sqrt': return vals[0] >= 0 ? Math.sqrt(vals[0]) : NaN;
+            case 'pow': return Math.pow(vals[0], vals[1]);
+            case 'log': return vals[0] > 0 ? Math.log(vals[0]) : NaN;
+            case 'round': return Math.round(vals[0]);
+            case 'floor': return Math.floor(vals[0]);
+            case 'ceil': return Math.ceil(vals[0]);
+            case 'sign': return Math.sign(vals[0]);
+            case 'max': return Math.max(...vals);
+            case 'min': return Math.min(...vals);
+            case 'avg': return vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
+            default: return NaN;
+          }
+        };
+        if (anySeries) {
+          const arrs = evalVals.map((v) => asNumArray(v, N));
+          return barIndices.map((_, i) => applyMath(arrs.map((a) => a[i])));
+        }
+        return applyMath(evalVals.map((v) => toNum(v)));
+      }
+
+      // User-defined function
+      if (name in userFuncs) {
+        const uf = userFuncs[name];
+        const saved: Record<string, { had: boolean; val: Val }> = {};
+        for (let k = 0; k < uf.params.length; k++) {
+          const pn = uf.params[k];
+          saved[pn] = { had: pn in env, val: env[pn] };
+          env[pn] = evalExpr(call.posArgs[k], barIdx);
+        }
+        try {
+          return evalExpr(uf.body, barIdx);
+        } finally {
+          for (const pn of uf.params) {
+            if (saved[pn].had) env[pn] = saved[pn].val;
+            else delete env[pn];
+          }
+        }
+      }
+
+      // Output: plot(...)
+      if (name === 'plot') {
+        const seriesVal = evalExpr(call.posArgs[0] ?? call.namedArgs.series, null);
+        const vals = asNumArray(seriesVal, N);
+        const tVal = call.namedArgs.title ?? call.posArgs[1];
+        const titleStr = typeof (tVal ? evalExpr(tVal, null) : undefined) === 'string'
+          ? String(evalExpr(tVal!, null))
+          : `Plot ${plots.length + 1}`;
+        const cExpr = call.namedArgs.color ?? call.posArgs[2];
+        const cRaw = cExpr ? evalExpr(cExpr, null) : '#2962FF';
+        const cArr = asStrArray(cRaw, N, '#2962FF');
+        const lwExpr = call.namedArgs.linewidth ?? call.posArgs[3];
+        const lwRaw = lwExpr ? evalExpr(lwExpr, null) : 2;
+        const lw = Math.max(1, Math.min(4, Math.round(toNum(isArraySeries(lwRaw) ? lwRaw[lwRaw.length - 1] : lwRaw) || 2)));
+        const stExpr = call.namedArgs.style ?? call.posArgs[4];
+        const stRaw = stExpr ? String(evalExpr(stExpr, null) ?? '') : '';
+        const style: PinePlotOutput['style'] = PLOT_STYLE_MAP[stRaw] ?? 'line';
+
+        const data: PinePlotOutput['data'] = [];
+        for (let i = 0; i < N; i++) {
+          if (Number.isFinite(vals[i])) {
+            data.push({ time: times[i], value: vals[i], color: cArr[i] });
+          }
+        }
+        plots.push({
+          title: titleStr,
+          style,
+          color: cArr[cArr.length - 1] || '#2962FF',
+          lineWidth: lw,
+          data,
+        });
+        return null;
+      }
+
+      // Output: hline(...)
+      if (name === 'hline') {
+        const pVal = arg(0, 'price');
+        const price = toNum(isArraySeries(pVal) ? pVal[pVal.length - 1] : pVal);
+        if (Number.isFinite(price)) {
+          const tStr = String(arg(1, 'title') ?? '');
+          const cStr = String(arg(2, 'color') ?? '#787B86');
+          const stRaw = String(arg(3, 'linestyle') ?? 'hline.style_dashed');
+          const lw = Math.max(1, Math.min(4, Math.round(toNum(arg(4, 'linewidth') ?? 1) || 1)));
+          hlines.push({
+            price,
+            title: tStr,
+            color: cStr,
+            lineStyle: HLINE_STYLE_MAP[stRaw] ?? 'dashed',
+            lineWidth: lw,
+          });
+        }
+        return null;
+      }
+
+      // Output: plotshape(...) / plotchar(...)
+      if (name === 'plotshape' || name === 'plotchar') {
+        const condArr = asBoolArray(evalExpr(call.posArgs[0] ?? call.namedArgs.series, null), N);
+        const shapeRaw = String(evalExpr(call.namedArgs.style ?? call.posArgs[2], null) ?? (name === 'plotchar' ? 'shape.circle' : 'shape.triangleup'));
+        const locRaw = String(evalExpr(call.namedArgs.location ?? call.posArgs[3], null) ?? 'location.abovebar');
+        const cRaw = evalExpr(call.namedArgs.color ?? call.posArgs[4], null);
+        const cArr = asStrArray(cRaw, N, '#2962FF');
+        const textRaw = call.namedArgs.text ?? (name === 'plotchar' ? call.posArgs[2] : call.namedArgs.title);
+        const textStr = textRaw ? String(evalExpr(textRaw, null) ?? '') : '';
+
+        const shape = SHAPE_MAP[shapeRaw] ?? 'arrowUp';
+        const position = LOCATION_MAP[locRaw] ?? (shape === 'arrowUp' ? 'belowBar' : 'aboveBar');
+
+        for (let i = 0; i < N; i++) {
+          if (condArr[i]) {
+            markers.push({
+              time: times[i],
+              position,
+              shape,
+              color: cArr[i],
+              text: textStr || undefined,
+            });
+          }
+        }
+        return null;
+      }
+
+      // Strategy orders (evaluated inside bar loop or vectorized)
+      if (name === 'strategy.entry') {
+        const id = String(arg(0, 'id') ?? 'Entry');
+        const dirRaw = String(arg(1, 'direction') ?? 'long');
+        const dir: 1 | -1 = dirRaw === 'short' ? -1 : 1;
+        const whenExpr = call.namedArgs.when;
+        const runAt = (i: number) => {
+          if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
+          const mKey = `${times[i]}:${dir}`;
+          if (!stratPos || stratPos.dir !== dir) {
+            if (stratPos) stratTrades.push({ entry: stratPos.entry, exit: closes[i], dir: stratPos.dir });
+            stratPos = { dir, entry: closes[i], id };
+            if (!stratSeenMarkers.has(mKey)) {
+              stratSeenMarkers.add(mKey);
+              markers.push({
+                time: times[i],
+                position: dir === 1 ? 'belowBar' : 'aboveBar',
+                shape: dir === 1 ? 'arrowUp' : 'arrowDown',
+                color: dir === 1 ? '#089981' : '#F23645',
+                text: id,
+              });
+            }
+          }
+        };
+        if (barIdx !== null) runAt(barIdx);
+        else for (let i = 0; i < N; i++) runAt(i);
+        return null;
+      }
+
+      if (name === 'strategy.close' || name === 'strategy.close_all') {
+        const whenExpr = call.namedArgs.when;
+        const runAt = (i: number) => {
+          if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
+          if (stratPos) {
+            stratTrades.push({ entry: stratPos.entry, exit: closes[i], dir: stratPos.dir });
+            markers.push({
+              time: times[i],
+              position: stratPos.dir === 1 ? 'aboveBar' : 'belowBar',
+              shape: 'circle',
+              color: '#FF9800',
+              text: 'Exit',
+            });
+            stratPos = null;
+          }
+        };
+        if (barIdx !== null) runAt(barIdx);
+        else for (let i = 0; i < N; i++) runAt(i);
+        return null;
+      }
+
+      // Gracefully ignore unsupported visual/alert functions
+      if (
+        ['fill', 'bgcolor', 'barcolor', 'alertcondition', 'alert', 'strategy.exit', 'hline', 'max_bars_back', 'label.new', 'line.new'].includes(name) ||
+        name.startsWith('table.') ||
+        name.startsWith('box.') ||
+        name.startsWith('label.') ||
+        name.startsWith('line.')
+      ) {
+        return null;
+      }
+
+      throw new PineError(`Unknown function '${name}'`, call.line);
+    };
+
+    const evalExpr = (e: Expr, barIdx: number | null, assignTarget?: string): Val => {
+      switch (e.kind) {
+        case 'num': return e.val;
+        case 'str': return e.val;
+        case 'bool': return e.val;
+        case 'color': return e.val;
+        case 'na': return null;
+        case 'array': return e.items.map((it) => evalExpr(it, barIdx));
+        case 'ident': {
+          const v = resolveIdent(e.name, barIdx);
+          if (v === undefined) throw new PineError(`Undefined variable '${e.name}'`, e.line);
+          return v;
+        }
+        case 'unary': {
+          const a = evalExpr(e.arg, barIdx);
+          if (barIdx === null && isArraySeries(a)) {
+            return a.map((x) => (e.op === 'not' ? !toBool(x) : e.op === '-' ? -toNum(x) : toNum(x)));
+          }
+          return e.op === 'not' ? !toBool(a) : e.op === '-' ? -toNum(a) : toNum(a);
+        }
+        case 'binary': {
+          const l = evalExpr(e.left, barIdx);
+          const r = evalExpr(e.right, barIdx);
+          if (barIdx === null && (isArraySeries(l) || isArraySeries(r))) {
+            const out = new Array<Val>(N);
+            for (let i = 0; i < N; i++) {
+              out[i] = evalBinaryScalar(e.op, getAt(l, i), getAt(r, i));
+            }
+            return out;
+          }
+          return evalBinaryScalar(e.op, l, r);
+        }
+        case 'ternary': {
+          if (barIdx !== null) {
+            return toBool(evalExpr(e.cond, barIdx))
+              ? evalExpr(e.thenE, barIdx)
+              : evalExpr(e.elseE, barIdx);
+          }
+          const c = evalExpr(e.cond, null);
+          const t = evalExpr(e.thenE, null);
+          const f = evalExpr(e.elseE, null);
+          if (isArraySeries(c) || isArraySeries(t) || isArraySeries(f)) {
+            const out = new Array<Val>(N);
+            for (let i = 0; i < N; i++) {
+              out[i] = toBool(getAt(c, i)) ? getAt(t, i) : getAt(f, i);
+            }
+            return out;
+          }
+          return toBool(c) ? t : f;
+        }
+        case 'index': {
+          const offVal = evalExpr(e.offset, barIdx);
+          const off = Math.max(0, Math.round(toNum(isArraySeries(offVal) ? offVal[offVal.length - 1] : offVal) || 0));
+          if (barIdx !== null) {
+            const targetIdx = barIdx - off;
+            if (targetIdx < 0) return null;
+            if (e.target.kind === 'ident' && e.target.name in env) {
+              const s = env[e.target.name];
+              return isArraySeries(s) ? (s[targetIdx] ?? null) : s;
+            }
+            return evalExpr(e.target, targetIdx);
+          }
+          const arr = asAnyArray(evalExpr(e.target, null), N);
+          const out = new Array<Val>(N);
+          for (let i = 0; i < N; i++) {
+            out[i] = i - off >= 0 ? arr[i - off] : null;
+          }
+          return out;
+        }
+        case 'call':
+          return evalCall(e, barIdx, assignTarget);
+      }
+    };
+
+    const isStatefulStmt = (s: Stmt): boolean => {
+      if (s.kind === 'if') return true;
+      if (s.kind === 'assign' && (s.isVar || s.isReassign)) return true;
+      return false;
+    };
+
+    const exprReadsAny = (e: Expr, names: Set<string>): boolean => {
+      switch (e.kind) {
+        case 'ident': return names.has(e.name);
+        case 'unary': return exprReadsAny(e.arg, names);
+        case 'binary': return exprReadsAny(e.left, names) || exprReadsAny(e.right, names);
+        case 'ternary': return exprReadsAny(e.cond, names) || exprReadsAny(e.thenE, names) || exprReadsAny(e.elseE, names);
+        case 'index': return exprReadsAny(e.target, names) || exprReadsAny(e.offset, names);
+        case 'array': return e.items.some((it) => exprReadsAny(it, names));
+        case 'call':
+          return (
+            e.posArgs.some((a) => exprReadsAny(a, names)) ||
+            Object.values(e.namedArgs).some((a) => exprReadsAny(a, names))
+          );
+        default:
+          return false;
+      }
+    };
+
+    const stmtReadsAny = (s: Stmt, names: Set<string>): boolean => {
+      if (names.size === 0) return false;
+      if (s.kind === 'assign' || s.kind === 'tupleAssign' || s.kind === 'expr') {
+        return exprReadsAny(s.expr, names);
+      }
+      if (s.kind === 'if') return true;
+      return false;
+    };
+
+    // Collect names declared with var/reassigned so we initialize their arrays
+    const collectAssignedNames = (list: Stmt[], set: Set<string>) => {
+      for (const s of list) {
+        if (s.kind === 'assign') set.add(s.target);
+        else if (s.kind === 'tupleAssign') s.targets.forEach((t) => set.add(t));
+        else if (s.kind === 'if') s.branches.forEach((b) => collectAssignedNames(b.body, set));
+      }
+    };
+
+    // Pre-scan all variables that are mutated with ':=' anywhere at top level
+    const mutatedNames = new Set<string>();
+    const scanMutated = (list: Stmt[]) => {
+      for (const s of list) {
+        if (s.kind === 'assign' && s.isReassign) mutatedNames.add(s.target);
+        else if (s.kind === 'if') s.branches.forEach((b) => scanMutated(b.body));
+      }
+    };
+    scanMutated(stmts);
+
+    const execStmtBar = (s: Stmt, i: number) => {
+      if (s.kind === 'funcDef') return;
+      if (s.kind === 'assign') {
+        if (!isArraySeries(env[s.target])) env[s.target] = new Array<Val>(N).fill(null);
+        const arr = env[s.target] as Val[];
+        if (s.isVar) {
+          if (i === 0) arr[i] = evalExpr(s.expr, i, s.target);
+          else arr[i] = arr[i - 1];
+        } else {
+          arr[i] = evalExpr(s.expr, i, s.target);
+        }
+      } else if (s.kind === 'tupleAssign') {
+        const res = evalExpr(s.expr, i);
+        if (Array.isArray(res)) {
+          s.targets.forEach((t, idx) => {
+            if (!isArraySeries(env[t])) env[t] = new Array<Val>(N).fill(null);
+            const val = res[idx];
+            (env[t] as Val[])[i] = isArraySeries(val) ? val[i] : val;
+          });
+        }
+      } else if (s.kind === 'if') {
+        for (const br of s.branches) {
+          if (br.cond === null || toBool(evalExpr(br.cond, i))) {
+            for (const inner of br.body) execStmtBar(inner, i);
+            break;
+          }
+        }
+      } else if (s.kind === 'expr') {
+        evalExpr(s.expr, i);
+      }
+    };
+
+    // Execute contiguous vectorized or stateful statement blocks
+    let idx = 0;
+    while (idx < stmts.length) {
+      const s = stmts[idx];
+      if (s.kind === 'funcDef') {
+        userFuncs[s.name] = { params: s.params, body: s.body };
+        idx++;
+        continue;
+      }
+
+      if (isStatefulStmt(s)) {
+        const block: Stmt[] = [];
+        const activeNames = new Set<string>();
+        while (idx < stmts.length) {
+          const cur = stmts[idx];
+          if (cur.kind === 'funcDef') break;
+          // Stop if cur is a normal output/plot call (plot, plotshape, hline)
+          if (
+            cur.kind === 'expr' &&
+            cur.expr.kind === 'call' &&
+            (cur.expr.name === 'plot' ||
+              cur.expr.name === 'plotshape' ||
+              cur.expr.name === 'plotchar' ||
+              cur.expr.name === 'hline')
+          ) {
+            break;
+          }
+          // Check if there are any remaining mutations to activeNames or mutatedNames
+          const isSt = isStatefulStmt(cur);
+          const readsActive = stmtReadsAny(cur, activeNames);
+          if (!isSt && !readsActive) break;
+          // If it only reads activeNames and is not itself stateful, only pull it in
+          // if a subsequent stateful statement uses its target or reads mutatedNames
+          if (!isSt && readsActive) {
+            const target = cur.kind === 'assign' ? cur.target : null;
+            let neededInLoop = false;
+            for (let k = idx + 1; k < stmts.length; k++) {
+              const fut = stmts[k];
+              if (fut.kind === 'expr' && fut.expr.kind === 'call' && fut.expr.name === 'plot') break;
+              if (isStatefulStmt(fut) && target && stmtReadsAny(fut, new Set([target]))) {
+                neededInLoop = true;
+                break;
+              }
+            }
+            if (!neededInLoop) break;
+          }
+          block.push(cur);
+          if (cur.kind === 'assign' && (cur.isVar || cur.isReassign || mutatedNames.has(cur.target))) {
+            activeNames.add(cur.target);
+          } else if (cur.kind === 'assign' && readsActive) {
+            activeNames.add(cur.target);
+          }
+          idx++;
+        }
+        const names = new Set<string>();
+        collectAssignedNames(block, names);
+        names.forEach((nm) => {
+          if (!isArraySeries(env[nm])) env[nm] = new Array<Val>(N).fill(null);
+        });
+        for (let i = 0; i < N; i++) {
+          for (const bs of block) execStmtBar(bs, i);
+        }
+        continue;
+      }
+
+      if (s.kind === 'assign') {
+        const val = evalExpr(s.expr, null, s.target);
+        env[s.target] = isArraySeries(val) ? val : val;
+      } else if (s.kind === 'tupleAssign') {
+        const res = evalExpr(s.expr, null);
+        if (Array.isArray(res)) {
+          s.targets.forEach((t, k) => {
+            env[t] = res[k] ?? null;
+          });
+        }
+      } else if (s.kind === 'expr') {
+        evalExpr(s.expr, null);
+      }
+      idx++;
+    }
+
+    // Sort markers strictly ascending by time
+    markers.sort((a, b) => a.time - b.time);
+
+    let strategySummary: PineExecutionResult['strategySummary'];
+    if (isStrategy && stratTrades.length > 0) {
+      let wins = 0;
+      let netPct = 0;
+      for (const tr of stratTrades) {
+        const pct = tr.entry > 0 ? ((tr.exit - tr.entry) / tr.entry) * 100 * tr.dir : 0;
+        if (pct > 0) wins++;
+        netPct += pct;
+      }
+      strategySummary = { trades: stratTrades.length, wins, netPct };
+    }
+
+    return {
+      ok: true,
+      title,
+      shortTitle: shortTitle || title,
+      isStrategy,
+      overlay,
+      inputs,
+      plots,
+      hlines,
+      markers,
+      strategySummary,
+    };
+  } catch (err) {
+    if (err instanceof PineError) {
+      return emptyErr(err.message, err.line);
+    }
+    return emptyErr(err instanceof Error ? err.message : 'Unknown Pine Script error');
+  }
+}
