@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { isFibGannTool, isProjectionGroupTool } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
@@ -42,6 +41,7 @@ import {
   TrashIcon,
   TrendAngleIcon,
   TrendLineIcon,
+  TvChevronRightSmallIcon,
   VerticalLineIcon,
   VolumeProfileIcon,
 } from '../icons/TvIcons';
@@ -197,7 +197,7 @@ export const DrawingToolbar: React.FC = () => {
   const isProjectionActive = isProjectionGroupTool(activeTool);
 
   const btnCls = (active: boolean) =>
-    `tv-btn tv-tool-btn relative h-[38px] w-[40px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`;
+    `tv-btn tv-tool-btn relative h-[34px] w-[34px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`;
 
   const renderFlyoutRow = (item: FlyoutToolItem, onPick: () => void, testIdPrefix: string) => {
     const isFav = favoriteTools.includes(item.tool);
@@ -205,19 +205,19 @@ export const DrawingToolbar: React.FC = () => {
     return (
       <div
         key={item.tool}
-        className="group/row flex cursor-pointer items-center gap-2.5 px-3 py-[6px] text-[13px] transition-colors hover:bg-[var(--tv-bg-hover)]"
+        className="group/row flex cursor-pointer items-center gap-2.5 px-3 py-[6px] text-[14px] font-normal transition-colors hover:bg-[var(--tv-bg-hover)]"
         style={{
           color: isCur ? 'var(--tv-accent)' : 'var(--tv-text-primary)',
         }}
         onClick={onPick}
         data-testid={`${testIdPrefix}-${item.tool}`}
       >
-        <span className="shrink-0">{item.renderIcon(24)}</span>
-        <span className="flex-1 truncate font-medium">{item.label}</span>
+        <span className="shrink-0">{item.renderIcon(26)}</span>
+        <span className="flex-1 truncate font-normal">{item.label}</span>
         {item.shortcut && (
           <span
-            className="shrink-0 text-[11px]"
-            style={{ color: 'var(--tv-text-muted)' }}
+            className="shrink-0 text-[12px]"
+            style={{ color: 'var(--tv-text-secondary)' }}
           >
             {item.shortcut}
           </span>
@@ -251,24 +251,26 @@ export const DrawingToolbar: React.FC = () => {
   return (
     <aside
       ref={toolbarRef}
-      className="relative z-40 flex w-[54px] shrink-0 flex-col items-center gap-0.5 py-1.5"
+      className="relative z-40 flex w-[52px] shrink-0 flex-col items-center py-1.5"
       style={{
         backgroundColor: 'var(--tv-bg-panel)',
         borderRadius: '4px',
       }}
     >
       {/* Crosshair */}
-      <button
-        className={btnCls(activeTool === 'cursor')}
-        onClick={() => setActiveTool('cursor')}
-        title="Crosshair ( Esc )"
-        data-testid="tool-cursor"
-      >
-        <CrosshairIcon size={28} />
-      </button>
+      <div className="flex h-[38px] w-[52px] items-center justify-center">
+        <button
+          className={btnCls(activeTool === 'cursor')}
+          onClick={() => setActiveTool('cursor')}
+          title="Crosshair ( Esc )"
+          data-testid="tool-cursor"
+        >
+          <CrosshairIcon size={28} />
+        </button>
+      </div>
 
       {/* Trend Line Group (All 9 TradingView LINES) */}
-      <div className="group relative flex items-center">
+      <div className="group relative flex h-[38px] w-[52px] items-center justify-center">
         <button
           className={btnCls(isLineActive)}
           onClick={() => setActiveTool(lastLineTool)}
@@ -278,7 +280,7 @@ export const DrawingToolbar: React.FC = () => {
           {lineIcon}
         </button>
         <button
-          className="absolute -right-[7px] flex h-[30px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100"
+          className="absolute right-[1px] flex h-[34px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-[var(--tv-bg-hover)] group-hover:opacity-100"
           style={{
             color: 'var(--tv-text-secondary)',
             opacity: openFlyout === 'lines' ? 1 : undefined,
@@ -290,22 +292,22 @@ export const DrawingToolbar: React.FC = () => {
           title="Lines menu"
           data-testid="tool-line-flyout-btn"
         >
-          <ChevronRight size={11} />
+          <TvChevronRightSmallIcon size={8} />
         </button>
 
         {openFlyout === 'lines' && (
           <div
-            className="tv-modal-enter absolute left-[52px] top-0 z-50 w-[268px] rounded-md py-1.5"
+            className="tv-modal-enter absolute left-[54px] top-0 z-50 w-[274px] rounded-[6px] py-1.5"
             style={{
               backgroundColor: 'var(--tv-bg-elevated)',
-              border: '1px solid var(--tv-border-strong)',
+              border: '1px solid var(--tv-border)',
               boxShadow: 'var(--tv-shadow)',
             }}
             data-testid="lines-flyout-menu"
           >
             <div
-              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
-              style={{ color: 'var(--tv-text-muted)' }}
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
             >
               LINES
             </div>
@@ -315,7 +317,7 @@ export const DrawingToolbar: React.FC = () => {
               return (
                 <div
                   key={item.tool}
-                  className="group/row flex cursor-pointer items-center gap-2.5 px-3 py-[6px] text-[13px] transition-colors hover:bg-[var(--tv-bg-hover)]"
+                  className="group/row flex cursor-pointer items-center gap-2.5 px-3 py-[6px] text-[14px] font-normal transition-colors hover:bg-[var(--tv-bg-hover)]"
                   style={{
                     color: isCur ? 'var(--tv-accent)' : 'var(--tv-text-primary)',
                   }}
@@ -326,12 +328,12 @@ export const DrawingToolbar: React.FC = () => {
                   }}
                   data-testid={`line-tool-${item.tool}`}
                 >
-                  <span className="shrink-0">{item.renderIcon(24)}</span>
-                  <span className="flex-1 truncate font-medium">{item.label}</span>
+                  <span className="shrink-0">{item.renderIcon(26)}</span>
+                  <span className="flex-1 truncate font-normal">{item.label}</span>
                   {item.shortcut && (
                     <span
-                      className="shrink-0 text-[11px]"
-                      style={{ color: 'var(--tv-text-muted)' }}
+                      className="shrink-0 text-[12px]"
+                      style={{ color: 'var(--tv-text-secondary)' }}
                     >
                       {item.shortcut}
                     </span>
@@ -361,7 +363,7 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Fib & Gann Group (11 FIBONACCI + 4 GANN) */}
-      <div className="group relative flex items-center">
+      <div className="group relative flex h-[38px] w-[52px] items-center justify-center">
         <button
           className={btnCls(isFibGannActive)}
           onClick={() => setActiveTool(lastFibGannTool)}
@@ -371,7 +373,7 @@ export const DrawingToolbar: React.FC = () => {
           {fibGannIcon}
         </button>
         <button
-          className="absolute -right-[7px] flex h-[30px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100"
+          className="absolute right-[1px] flex h-[34px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-[var(--tv-bg-hover)] group-hover:opacity-100"
           style={{
             color: 'var(--tv-text-secondary)',
             opacity: openFlyout === 'fibgann' ? 1 : undefined,
@@ -383,22 +385,22 @@ export const DrawingToolbar: React.FC = () => {
           title="Fib & Gann menu"
           data-testid="tool-fibgann-flyout-btn"
         >
-          <ChevronRight size={11} />
+          <TvChevronRightSmallIcon size={8} />
         </button>
 
         {openFlyout === 'fibgann' && (
           <div
-            className="tv-modal-enter absolute left-[52px] top-0 z-50 max-h-[calc(100vh-80px)] w-[290px] overflow-y-auto rounded-md py-1.5"
+            className="tv-modal-enter absolute left-[54px] top-0 z-50 max-h-[calc(100vh-80px)] w-[294px] overflow-y-auto rounded-[6px] py-1.5"
             style={{
               backgroundColor: 'var(--tv-bg-elevated)',
-              border: '1px solid var(--tv-border-strong)',
+              border: '1px solid var(--tv-border)',
               boxShadow: 'var(--tv-shadow)',
             }}
             data-testid="fibgann-flyout-menu"
           >
             <div
-              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
-              style={{ color: 'var(--tv-text-muted)' }}
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
             >
               FIBONACCI
             </div>
@@ -415,8 +417,8 @@ export const DrawingToolbar: React.FC = () => {
             )}
             <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
             <div
-              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
-              style={{ color: 'var(--tv-text-muted)' }}
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
             >
               GANN
             </div>
@@ -436,7 +438,7 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Forecasting, Measurement & Volume Profile Group */}
-      <div className="group relative flex items-center">
+      <div className="group relative flex h-[38px] w-[52px] items-center justify-center">
         <button
           className={btnCls(isProjectionActive)}
           onClick={() => setActiveTool(lastProjectionTool)}
@@ -446,7 +448,7 @@ export const DrawingToolbar: React.FC = () => {
           {projectionIcon}
         </button>
         <button
-          className="absolute -right-[7px] flex h-[30px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100"
+          className="absolute right-[1px] flex h-[34px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-[var(--tv-bg-hover)] group-hover:opacity-100"
           style={{
             color: 'var(--tv-text-secondary)',
             opacity: openFlyout === 'projection' ? 1 : undefined,
@@ -458,22 +460,22 @@ export const DrawingToolbar: React.FC = () => {
           title="Forecasting & Measurement menu"
           data-testid="tool-projection-flyout-btn"
         >
-          <ChevronRight size={11} />
+          <TvChevronRightSmallIcon size={8} />
         </button>
 
         {openFlyout === 'projection' && (
           <div
-            className="tv-modal-enter absolute left-[52px] top-0 z-50 max-h-[calc(100vh-80px)] w-[290px] overflow-y-auto rounded-md py-1.5"
+            className="tv-modal-enter absolute left-[54px] top-0 z-50 max-h-[calc(100vh-80px)] w-[294px] overflow-y-auto rounded-[6px] py-1.5"
             style={{
               backgroundColor: 'var(--tv-bg-elevated)',
-              border: '1px solid var(--tv-border-strong)',
+              border: '1px solid var(--tv-border)',
               boxShadow: 'var(--tv-shadow)',
             }}
             data-testid="projection-flyout-menu"
           >
             <div
-              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
-              style={{ color: 'var(--tv-text-muted)' }}
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
             >
               FORECASTING
             </div>
@@ -490,8 +492,8 @@ export const DrawingToolbar: React.FC = () => {
             )}
             <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
             <div
-              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
-              style={{ color: 'var(--tv-text-muted)' }}
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
             >
               MEASURERS
             </div>
@@ -508,8 +510,8 @@ export const DrawingToolbar: React.FC = () => {
             )}
             <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
             <div
-              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
-              style={{ color: 'var(--tv-text-muted)' }}
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
             >
               VOLUME-BASED
             </div>
@@ -529,46 +531,52 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Rectangle */}
-      <button
-        className={btnCls(activeTool === 'rectangle')}
-        onClick={() => setActiveTool('rectangle')}
-        onContextMenu={(e) => handleStarContext(e, 'rectangle')}
-        title="Rectangle · Right-click to ★ Favorite"
-        data-testid="tool-rectangle"
-      >
-        <RectangleIcon size={28} />
-      </button>
+      <div className="flex h-[38px] w-[52px] items-center justify-center">
+        <button
+          className={btnCls(activeTool === 'rectangle')}
+          onClick={() => setActiveTool('rectangle')}
+          onContextMenu={(e) => handleStarContext(e, 'rectangle')}
+          title="Rectangle · Right-click to ★ Favorite"
+          data-testid="tool-rectangle"
+        >
+          <RectangleIcon size={28} />
+        </button>
+      </div>
 
       {/* Text */}
-      <button
-        className={btnCls(activeTool === 'text')}
-        onClick={() => setActiveTool('text')}
-        onContextMenu={(e) => handleStarContext(e, 'text')}
-        title="Text · Right-click to ★ Favorite"
-        data-testid="tool-text"
-      >
-        <TextToolIcon size={28} />
-      </button>
+      <div className="flex h-[38px] w-[52px] items-center justify-center">
+        <button
+          className={btnCls(activeTool === 'text')}
+          onClick={() => setActiveTool('text')}
+          onContextMenu={(e) => handleStarContext(e, 'text')}
+          title="Text · Right-click to ★ Favorite"
+          data-testid="tool-text"
+        >
+          <TextToolIcon size={28} />
+        </button>
+      </div>
 
-      <div className="my-1.5 h-px w-[28px]" style={{ backgroundColor: 'var(--tv-border)' }} />
+      <div className="my-1.5 h-px w-[36px]" style={{ backgroundColor: 'var(--tv-border)' }} />
 
       {/* Measure */}
-      <button
-        className={btnCls(activeTool === 'measure')}
-        onClick={() => setActiveTool('measure')}
-        onContextMenu={(e) => handleStarContext(e, 'measure')}
-        title="Measure · Right-click to ★ Favorite"
-        data-testid="tool-measure"
-      >
-        <MeasureIcon size={28} />
-      </button>
+      <div className="flex h-[38px] w-[52px] items-center justify-center">
+        <button
+          className={btnCls(activeTool === 'measure')}
+          onClick={() => setActiveTool('measure')}
+          onContextMenu={(e) => handleStarContext(e, 'measure')}
+          title="Measure · Right-click to ★ Favorite"
+          data-testid="tool-measure"
+        >
+          <MeasureIcon size={28} />
+        </button>
+      </div>
 
-      <div className="my-1.5 h-px w-[28px]" style={{ backgroundColor: 'var(--tv-border)' }} />
+      <div className="my-1.5 h-px w-[36px]" style={{ backgroundColor: 'var(--tv-border)' }} />
 
       {/* Magnet */}
-      <div className="group relative flex items-center">
+      <div className="group relative flex h-[38px] w-[52px] items-center justify-center">
         <button
-          className={`tv-btn tv-tool-btn relative h-[38px] w-[40px] rounded-[6px] ${
+          className={`tv-btn tv-tool-btn relative h-[34px] w-[34px] rounded-[6px] ${
             magnetMode ? 'tv-tool-magnet-active' : ''
           }`}
           onClick={toggleMagnetMode}
@@ -578,7 +586,7 @@ export const DrawingToolbar: React.FC = () => {
           <MagnetIcon size={28} />
           {magnetStrength === 'strong' && (
             <span
-              className="pointer-events-none absolute bottom-[3px] right-[4px] flex h-[11px] min-w-[11px] items-center justify-center rounded-sm px-[2px] text-[8px] font-bold leading-none"
+              className="pointer-events-none absolute bottom-[2px] right-[2px] flex h-[11px] min-w-[11px] items-center justify-center rounded-sm px-[2px] text-[8px] font-bold leading-none"
               style={{
                 backgroundColor: magnetMode ? 'var(--tv-accent)' : 'var(--tv-text-muted)',
                 color: '#FFFFFF',
@@ -589,7 +597,7 @@ export const DrawingToolbar: React.FC = () => {
           )}
         </button>
         <button
-          className="absolute -right-[7px] flex h-[30px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity group-hover:opacity-100"
+          className="absolute right-[1px] flex h-[34px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-[var(--tv-bg-hover)] group-hover:opacity-100"
           style={{
             color: 'var(--tv-text-secondary)',
             opacity: openFlyout === 'magnet' ? 1 : undefined,
@@ -601,22 +609,22 @@ export const DrawingToolbar: React.FC = () => {
           title="Magnet mode options"
           data-testid="tool-magnet-flyout-btn"
         >
-          <ChevronRight size={11} />
+          <TvChevronRightSmallIcon size={8} />
         </button>
 
         {openFlyout === 'magnet' && (
           <div
-            className="tv-modal-enter absolute bottom-0 left-[52px] z-50 w-[220px] rounded-md py-1.5"
+            className="tv-modal-enter absolute bottom-0 left-[54px] z-50 w-[228px] rounded-[6px] py-1.5"
             style={{
               backgroundColor: 'var(--tv-bg-elevated)',
-              border: '1px solid var(--tv-border-strong)',
+              border: '1px solid var(--tv-border)',
               boxShadow: 'var(--tv-shadow)',
             }}
             data-testid="magnet-flyout-menu"
           >
             <div
-              className="px-3 pb-1 pt-0.5 text-[10px] font-semibold tracking-wider"
-              style={{ color: 'var(--tv-text-muted)' }}
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
             >
               MAGNET MODE
             </div>
@@ -650,13 +658,13 @@ export const DrawingToolbar: React.FC = () => {
                   data-testid={`magnet-strength-${opt.id}`}
                 >
                   <span className="mt-0.5 shrink-0">
-                    <MagnetIcon size={18} />
+                    <MagnetIcon size={20} />
                   </span>
                   <span className="flex flex-col leading-tight">
-                    <span className="text-[12.5px] font-medium">{opt.label}</span>
+                    <span className="text-[13.5px] font-normal">{opt.label}</span>
                     <span
-                      className="mt-0.5 text-[10.5px]"
-                      style={{ color: 'var(--tv-text-muted)' }}
+                      className="mt-0.5 text-[11.5px]"
+                      style={{ color: 'var(--tv-text-secondary)' }}
                     >
                       {opt.desc}
                     </span>
@@ -669,38 +677,44 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Stay in Drawing Mode */}
-      <button
-        className={btnCls(stayInDrawingMode)}
-        onClick={toggleStayInDrawingMode}
-        title="Stay in Drawing Mode"
-      >
-        <StayInDrawingIcon size={28} />
-      </button>
+      <div className="flex h-[38px] w-[52px] items-center justify-center">
+        <button
+          className={btnCls(stayInDrawingMode)}
+          onClick={toggleStayInDrawingMode}
+          title="Stay in Drawing Mode"
+        >
+          <StayInDrawingIcon size={28} />
+        </button>
+      </div>
 
       {/* Lock all drawings */}
-      <button
-        className={btnCls(lockDrawings)}
-        onClick={toggleLockDrawings}
-        title="Lock All Drawing Tools"
-      >
-        <LockIcon size={28} locked={lockDrawings} />
-      </button>
+      <div className="flex h-[38px] w-[52px] items-center justify-center">
+        <button
+          className={btnCls(lockDrawings)}
+          onClick={toggleLockDrawings}
+          title="Lock All Drawing Tools"
+        >
+          <LockIcon size={28} locked={lockDrawings} />
+        </button>
+      </div>
 
       {/* Hide all drawings */}
-      <button
-        className={btnCls(hideDrawings)}
-        onClick={toggleHideDrawings}
-        title="Hide All Drawings"
-      >
-        <EyeIcon size={28} hidden={hideDrawings} />
-      </button>
+      <div className="flex h-[38px] w-[52px] items-center justify-center">
+        <button
+          className={btnCls(hideDrawings)}
+          onClick={toggleHideDrawings}
+          title="Hide All Drawings"
+        >
+          <EyeIcon size={28} hidden={hideDrawings} />
+        </button>
+      </div>
 
-      <div className="my-1.5 h-px w-[28px]" style={{ backgroundColor: 'var(--tv-border)' }} />
+      <div className="my-1.5 h-px w-[36px]" style={{ backgroundColor: 'var(--tv-border)' }} />
 
       {/* Remove / Trash */}
-      <div className="relative">
+      <div className="relative flex h-[38px] w-[52px] items-center justify-center">
         <button
-          className="tv-btn tv-tool-btn h-[38px] w-[40px] rounded-[6px]"
+          className="tv-btn tv-tool-btn h-[34px] w-[34px] rounded-[6px]"
           onClick={() => setOpenFlyout(openFlyout === 'trash' ? null : 'trash')}
           title="Remove objects"
         >
@@ -708,15 +722,15 @@ export const DrawingToolbar: React.FC = () => {
         </button>
         {openFlyout === 'trash' && (
           <div
-            className="tv-modal-enter absolute bottom-0 left-[52px] z-50 w-[190px] rounded-md py-1"
+            className="tv-modal-enter absolute bottom-0 left-[54px] z-50 w-[196px] rounded-[6px] py-1"
             style={{
               backgroundColor: 'var(--tv-bg-elevated)',
-              border: '1px solid var(--tv-border-strong)',
+              border: '1px solid var(--tv-border)',
               boxShadow: 'var(--tv-shadow)',
             }}
           >
             <button
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] hover:bg-[var(--tv-bg-hover)]"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[14px] hover:bg-[var(--tv-bg-hover)]"
               onClick={() => {
                 clearDrawingsForSymbol(activeSymbol);
                 setOpenFlyout(null);
@@ -725,7 +739,7 @@ export const DrawingToolbar: React.FC = () => {
               Remove drawings
             </button>
             <button
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] hover:bg-[var(--tv-bg-hover)]"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[14px] hover:bg-[var(--tv-bg-hover)]"
               onClick={() => {
                 clearPaneIndicators(activePaneId);
                 setOpenFlyout(null);
@@ -735,7 +749,7 @@ export const DrawingToolbar: React.FC = () => {
             </button>
             <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
             <button
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] hover:bg-[var(--tv-bg-hover)]"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[14px] hover:bg-[var(--tv-bg-hover)]"
               style={{ color: 'var(--tv-down)' }}
               onClick={() => {
                 clearDrawingsForSymbol(activeSymbol);
@@ -750,16 +764,18 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Bottom Favorites toolbar toggle */}
-      <button
-        className={`tv-btn tv-tool-btn mt-auto h-[38px] w-[40px] rounded-[6px] ${
-          showFavoritesToolbar ? 'tv-tool-active' : ''
-        }`}
-        onClick={toggleShowFavoritesToolbar}
-        title={showFavoritesToolbar ? 'Hide Favorite Drawing Tools Toolbar' : 'Show Favorite Drawing Tools Toolbar'}
-        data-testid="toggle-favorites-toolbar"
-      >
-        <StarIcon size={20} filled={showFavoritesToolbar} />
-      </button>
+      <div className="mt-auto flex h-[38px] w-[52px] items-center justify-center">
+        <button
+          className={`tv-btn tv-tool-btn h-[34px] w-[34px] rounded-[6px] ${
+            showFavoritesToolbar ? 'tv-tool-magnet-active' : ''
+          }`}
+          onClick={toggleShowFavoritesToolbar}
+          title={showFavoritesToolbar ? 'Hide Favorite Drawing Tools Toolbar' : 'Show Favorite Drawing Tools Toolbar'}
+          data-testid="toggle-favorites-toolbar"
+        >
+          <StarIcon size={19} filled={showFavoritesToolbar} />
+        </button>
+      </div>
     </aside>
   );
 };

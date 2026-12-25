@@ -3,31 +3,37 @@
 :root,
 [data-theme="dark"] {
   --tv-bg-canvas: #131722;
-  --tv-bg-panel: #131722;
-  --tv-bg-elevated: #1e222d;
-  --tv-bg-hover: #2a2e39;
-  --tv-bg-active: rgba(41, 98, 255, 0.18);
+  --tv-bg-panel: #000000;
+  --tv-bg-elevated: #131313;
+  --tv-bg-hover: #222222;
+  --tv-bg-active: #303030;
+  --tv-bg-active-hover: #464646;
+  --tv-bg-active-blue: rgba(41, 98, 255, 0.18);
+  --tv-bg-selected-row: #142e61;
   --tv-bg-active-solid: #2962ff;
-  --tv-bg-tooltip: #2a2e39;
-  --tv-gutter: #2a2e39;
-  --tv-border: #2a2e39;
-  --tv-border-strong: #363a45;
-  --tv-text-primary: #d1d4dc;
-  --tv-text-bright: #f0f3fa;
-  --tv-text-secondary: #787b86;
-  --tv-text-muted: #5d606b;
+  --tv-bg-pill: #303030;
+  --tv-bg-tooltip: #303030;
+  --tv-gutter: #222222;
+  --tv-border: #303030;
+  --tv-border-subtle: #222222;
+  --tv-border-strong: #464646;
+  --tv-text-primary: #b8b8b8;
+  --tv-text-bright: #dbdbdb;
+  --tv-text-white: #ffffff;
+  --tv-text-secondary: #8c8c8c;
+  --tv-text-muted: #555555;
   --tv-accent: #2962ff;
   --tv-accent-hover: #1e53e5;
   --tv-up: #089981;
   --tv-up-bg: rgba(8, 153, 129, 0.16);
   --tv-down: #f23645;
   --tv-down-bg: rgba(242, 54, 69, 0.16);
-  --tv-grid: rgba(42, 46, 57, 0.45);
+  --tv-grid: rgba(255, 255, 255, 0.04);
   --tv-crosshair: #758696;
-  --tv-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  --tv-modal-backdrop: rgba(12, 15, 22, 0.65);
-  --tv-scrollbar: #363a45;
-  --tv-scrollbar-hover: #4a4e59;
+  --tv-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  --tv-modal-backdrop: rgba(0, 0, 0, 0.65);
+  --tv-scrollbar: #555555;
+  --tv-scrollbar-hover: #6a6d78;
   --tv-chart-bg: #131722;
   --tv-chart-text: #b2b5be;
   --tv-chart-border: #2a2e39;
@@ -39,14 +45,20 @@
   --tv-bg-panel: #ffffff;
   --tv-bg-elevated: #f0f3fa;
   --tv-bg-hover: #f0f3fa;
-  --tv-bg-active: rgba(41, 98, 255, 0.12);
+  --tv-bg-active: #e0e3eb;
+  --tv-bg-active-hover: #d1d4dc;
+  --tv-bg-active-blue: rgba(41, 98, 255, 0.12);
+  --tv-bg-selected-row: #e3effd;
   --tv-bg-active-solid: #2962ff;
+  --tv-bg-pill: #f0f3fa;
   --tv-bg-tooltip: #1e222d;
   --tv-gutter: #e0e3eb;
   --tv-border: #e0e3eb;
+  --tv-border-subtle: #e0e3eb;
   --tv-border-strong: #d1d4dc;
   --tv-text-primary: #131722;
   --tv-text-bright: #000000;
+  --tv-text-white: #000000;
   --tv-text-secondary: #6a6d78;
   --tv-text-muted: #9598a1;
   --tv-accent: #2962ff;
@@ -82,7 +94,10 @@ body,
   background-color: var(--tv-gutter);
   color: var(--tv-text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 400;
+  font-feature-settings: "tnum" on, "lnum" on;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -179,25 +194,27 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  border-radius: 4px;
+  border-radius: 6px;
   color: var(--tv-text-primary);
   background: transparent;
   border: none;
   cursor: pointer;
-  transition: background-color 100ms ease, color 100ms ease;
+  transition: background-color 60ms ease, color 60ms ease, opacity 60ms ease;
 }
 
 .tv-btn:hover {
   background-color: var(--tv-bg-hover);
+  color: var(--tv-text-bright);
 }
 
 .tv-btn-active {
   background-color: var(--tv-bg-active);
-  color: var(--tv-accent);
+  color: var(--tv-text-bright);
 }
 
 .tv-btn-active:hover {
-  background-color: var(--tv-bg-active);
+  background-color: var(--tv-bg-active-hover);
+  color: var(--tv-text-white);
 }
 
 /* TradingView-style left drawing toolbar buttons */
@@ -205,13 +222,17 @@ textarea {
   border-radius: 6px;
 }
 
+.tv-rail-btn {
+  border-radius: 8px;
+}
+
 .tv-tool-active {
-  background-color: #2a2e39;
-  color: #f0f3fa;
+  background-color: #303030;
+  color: #dbdbdb;
 }
 
 .tv-tool-active:hover {
-  background-color: #363a45;
+  background-color: #464646;
   color: #ffffff;
 }
 
@@ -225,22 +246,26 @@ textarea {
   color: #000000;
 }
 
-.tv-tool-magnet-active {
-  background-color: #f0f3fa;
-  color: #131722;
-}
-
-.tv-tool-magnet-active:hover {
-  background-color: #e0e3eb;
+.tv-tool-magnet-active,
+.tv-pill-inverted {
+  background-color: #f2f2f2;
   color: #000000;
 }
 
-[data-theme="light"] .tv-tool-magnet-active {
+.tv-tool-magnet-active:hover,
+.tv-pill-inverted:hover {
+  background-color: #dbdbdb;
+  color: #000000;
+}
+
+[data-theme="light"] .tv-tool-magnet-active,
+[data-theme="light"] .tv-pill-inverted {
   background-color: #131722;
   color: #ffffff;
 }
 
-[data-theme="light"] .tv-tool-magnet-active:hover {
+[data-theme="light"] .tv-tool-magnet-active:hover,
+[data-theme="light"] .tv-pill-inverted:hover {
   background-color: #2a2e39;
   color: #ffffff;
 }
@@ -252,10 +277,10 @@ textarea {
 
 /* Floating "Scroll to the most recent bar" button */
 .tv-scroll-recent-btn {
-  background-color: rgba(30, 34, 45, 0.9);
+  background-color: rgba(19, 19, 19, 0.92);
   border: 1px solid var(--tv-border-strong);
   color: var(--tv-text-primary);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 

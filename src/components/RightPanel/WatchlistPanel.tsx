@@ -3,14 +3,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   Copy,
   Eraser,
   FolderOpen,
   ListPlus,
-  MoreHorizontal,
   Pencil,
-  Plus,
   Rows3,
   Trash2,
   Upload,
@@ -25,7 +22,13 @@ import {
 import { getDisplayWatchlistRows, useTradeStore } from '../../store/useTradeStore';
 import type { WatchlistDragKey, WatchlistItem, WatchlistSortKey } from '../../types/trading';
 import { formatPrice, formatVolume } from '../../utils/indicators';
-import { StarIcon } from '../icons/TvIcons';
+import {
+  StarIcon,
+  TvChevronDownIcon,
+  TvChevronUpIcon,
+  TvMoreIcon,
+  TvPlusIcon,
+} from '../icons/TvIcons';
 
 type PromptMode = 'create' | 'rename' | 'copy' | null;
 
@@ -480,15 +483,15 @@ export const WatchlistPanel: React.FC = () => {
       {/* Header */}
       <div
         ref={headerRef}
-        className="relative flex h-[38px] shrink-0 items-center justify-between px-2.5"
+        className="relative flex h-[48px] shrink-0 items-center justify-between px-3"
         style={{ borderBottom: '1px solid var(--tv-border)' }}
       >
         {/* Multi-watchlist selector button */}
         <button
-          className="tv-btn h-[28px] max-w-[195px] gap-1 px-2 text-[13px] font-semibold"
+          className="tv-btn h-[34px] max-w-[205px] gap-1 rounded-[6px] px-2 text-[14px] font-semibold leading-[20px]"
           style={{
             color: 'var(--tv-text-bright)',
-            backgroundColor: listMenuOpen ? 'var(--tv-bg-hover)' : undefined,
+            backgroundColor: listMenuOpen ? 'var(--tv-bg-active)' : undefined,
             border: listMenuOpen ? '1px solid var(--tv-border-strong)' : '1px solid transparent',
           }}
           onClick={() => {
@@ -499,21 +502,21 @@ export const WatchlistPanel: React.FC = () => {
           data-testid="watchlist-selector-btn"
         >
           <span className="truncate">{activeList.name}</span>
-          {listMenuOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          {listMenuOpen ? <TvChevronUpIcon size={14} /> : <TvChevronDownIcon size={14} />}
         </button>
 
         {/* Right actions */}
         <div className="flex items-center gap-0.5">
           <button
-            className="tv-btn h-7 w-7"
+            className="tv-btn h-[34px] w-[34px] rounded-[6px]"
             onClick={() => setSymbolSearchOpen(true, 'watchlist')}
             title="Add symbol"
             data-testid="watchlist-add-symbol-btn"
           >
-            <Plus size={17} />
+            <TvPlusIcon size={24} />
           </button>
           <button
-            className="tv-btn h-7 w-7"
+            className="tv-btn h-[34px] w-[34px] rounded-[6px]"
             onClick={() => {
               setMoreMenuOpen((v) => !v);
               setListMenuOpen(false);
@@ -521,17 +524,17 @@ export const WatchlistPanel: React.FC = () => {
             title="More options"
             data-testid="watchlist-more-btn"
           >
-            <MoreHorizontal size={17} />
+            <TvMoreIcon size={24} />
           </button>
         </div>
 
-        {/* TradingView Watchlist Dropdown Menu (Image 2 replica) */}
+        {/* TradingView Watchlist Dropdown Menu */}
         {listMenuOpen && (
           <div
-            className="tv-modal-enter absolute left-2 top-[38px] z-50 w-[250px] rounded-lg py-1.5 text-[13px]"
+            className="tv-modal-enter absolute left-2 top-[46px] z-50 w-[256px] rounded-[6px] py-1.5 text-[14px]"
             style={{
               backgroundColor: 'var(--tv-bg-elevated)',
-              border: '1px solid var(--tv-border-strong)',
+              border: '1px solid var(--tv-border)',
               boxShadow: 'var(--tv-shadow)',
             }}
             data-testid="watchlist-dropdown-menu"
@@ -668,10 +671,10 @@ export const WatchlistPanel: React.FC = () => {
         {/* More options (...) menu */}
         {moreMenuOpen && (
           <div
-            className="tv-modal-enter absolute right-2 top-[38px] z-50 w-[195px] rounded-md py-1 text-[12.5px]"
+            className="tv-modal-enter absolute right-2 top-[46px] z-50 w-[198px] rounded-[6px] py-1 text-[13.5px]"
             style={{
               backgroundColor: 'var(--tv-bg-elevated)',
-              border: '1px solid var(--tv-border-strong)',
+              border: '1px solid var(--tv-border)',
               boxShadow: 'var(--tv-shadow)',
             }}
           >
@@ -718,12 +721,55 @@ export const WatchlistPanel: React.FC = () => {
         )}
       </div>
 
+      {/* Quick-switch watchlist circular pills */}
+      {watchlists.length > 1 && (
+        <div
+          className="flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 py-1.5"
+          style={{ borderBottom: '1px solid var(--tv-border-subtle)' }}
+        >
+          {watchlists.map((wl) => {
+            const isActive = wl.id === activeList.id;
+            const char = (wl.name.trim().charAt(0) || '?').toUpperCase();
+            return (
+              <button
+                key={wl.id}
+                type="button"
+                onClick={() => selectWatchlist(wl.id)}
+                title={wl.name}
+                className="flex h-[24px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-full text-[11px] font-semibold transition-colors"
+                style={{
+                  backgroundColor: isActive
+                    ? theme === 'dark'
+                      ? '#ffffff'
+                      : '#131722'
+                    : 'transparent',
+                  color: isActive
+                    ? theme === 'dark'
+                      ? '#000000'
+                      : '#ffffff'
+                    : 'var(--tv-text-primary)',
+                  border: `1px solid ${
+                    isActive
+                      ? theme === 'dark'
+                        ? '#ffffff'
+                        : '#131722'
+                      : 'var(--tv-border-strong)'
+                  }`,
+                }}
+              >
+                {char}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Column headers */}
       <div
-        className={`grid ${gridCols} items-center gap-1.5 px-3 py-2 text-[12.5px]`}
+        className={`grid ${gridCols} items-center gap-1.5 px-3 py-1.5 text-[14px] font-normal leading-[18px]`}
         style={{
           color: 'var(--tv-text-secondary)',
-          borderBottom: '1px solid var(--tv-border)',
+          borderBottom: '1px solid var(--tv-border-subtle)',
         }}
       >
         <button
@@ -794,12 +840,12 @@ export const WatchlistPanel: React.FC = () => {
                       }
                     )
                   }
-                  className={`group/sec relative flex cursor-grab items-center justify-between px-2.5 py-[6px] text-[10.5px] font-semibold tracking-wider hover:bg-[var(--tv-bg-hover)] active:cursor-grabbing ${
+                  className={`group/sec relative flex cursor-grab items-center justify-between px-2.5 py-[5px] text-[11px] font-normal leading-[16px] tracking-wider hover:bg-[var(--tv-bg-hover)] active:cursor-grabbing ${
                     isBeingDragged ? 'select-none opacity-35' : ''
                   }`}
                   style={{
                     color: 'var(--tv-text-secondary)',
-                    borderBottom: '1px solid var(--tv-border)',
+                    borderBottom: '1px solid var(--tv-border-subtle)',
                   }}
                   data-testid={`watchlist-section-${item.id}`}
                 >
@@ -937,12 +983,12 @@ export const WatchlistPanel: React.FC = () => {
                     }
                   )
                 }
-                className={`group relative grid cursor-pointer ${gridCols} items-center gap-1.5 px-3 py-[8px] text-[13.5px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)] ${
+                className={`group relative grid h-[29px] cursor-pointer ${gridCols} items-center gap-1.5 px-3 text-[14px] font-normal leading-[18px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)] ${
                   isBeingDragged ? 'select-none opacity-35' : ''
                 }`}
                 style={{
-                  backgroundColor: isSelected ? 'var(--tv-bg-active)' : undefined,
-                  borderBottom: '1px solid var(--tv-border)',
+                  backgroundColor: isSelected ? 'var(--tv-bg-selected-row)' : undefined,
+                  borderBottom: '1px solid var(--tv-border-subtle)',
                 }}
                 onClick={() => {
                   if (suppressClickRef.current) return;
@@ -963,15 +1009,15 @@ export const WatchlistPanel: React.FC = () => {
                 )}
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span
-                    className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full text-[8.5px] font-bold text-white"
+                    className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[8px] font-bold text-white"
                     style={{ backgroundColor: badgeColor }}
                   >
                     {badgeText}
                   </span>
                   <span
-                    className="truncate font-semibold"
+                    className="truncate font-normal"
                     style={{
-                      color: isSelected ? 'var(--tv-accent)' : 'var(--tv-text-bright)',
+                      color: isSelected ? 'var(--tv-text-white)' : 'var(--tv-text-primary)',
                     }}
                   >
                     {sym}
@@ -979,21 +1025,21 @@ export const WatchlistPanel: React.FC = () => {
                 </div>
                 <span
                   key={`${sym}-${t?.price ?? 0}`}
-                  className={`truncate rounded px-0.5 text-right font-medium ${flashClass}`}
-                  style={{ color: 'var(--tv-text-primary)' }}
+                  className={`truncate rounded px-0.5 text-right font-normal ${flashClass}`}
+                  style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
                 >
                   {priceText}
                 </span>
                 {showWatchlistChg && (
                   <span
-                    className="truncate text-right"
+                    className="truncate text-right font-normal"
                     style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
                   >
                     {t ? `${isUp ? '+' : ''}${formatPrice(t.priceChange, sym)}` : '—'}
                   </span>
                 )}
                 <span
-                  className="text-right font-medium"
+                  className="text-right font-normal"
                   style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
                 >
                   {chgPercentText}
@@ -1084,7 +1130,7 @@ export const WatchlistPanel: React.FC = () => {
       {/* Bottom Symbol Details */}
       <div
         className="shrink-0 p-3"
-        style={{ borderTop: '1px solid var(--tv-border)' }}
+        style={{ borderTop: '4px solid var(--tv-gutter)' }}
       >
         <div className="mb-1.5 flex items-center gap-2">
           <span

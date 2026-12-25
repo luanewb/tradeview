@@ -1,11 +1,17 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { BarChart3, ChevronDown, ChevronUp, Code2, Maximize2, Minimize2, RotateCcw, X } from 'lucide-react';
+import { BarChart3, Code2, RotateCcw, X } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BottomPanelTab } from '../../types/trading';
 import { formatAlertInterval, getAlertConditionMeta } from '../../utils/alerts';
 import { formatCurrency, formatPrice } from '../../utils/indicators';
 import { parsePineHeader } from '../../utils/pineEngine';
+import {
+  TvChevronDownIcon,
+  TvChevronUpIcon,
+  TvCollapsePanelIcon,
+  TvMaximizePanelIcon,
+} from '../icons/TvIcons';
 import { PineEditorPanel } from './PineEditorPanel';
 import { StrategyTesterPanel } from './StrategyTesterPanel';
 
@@ -99,9 +105,9 @@ export const TradingPanel: React.FC = () => {
       style={{
         height: bottomPanelOpen
           ? isMaximized
-            ? 'calc(100vh - 78px)'
+            ? 'calc(100vh - 76px)'
             : `${bottomPanelHeight}px`
-          : '34px',
+          : '38px',
         backgroundColor: 'var(--tv-bg-panel)',
         borderRadius: '4px',
       }}
@@ -116,14 +122,14 @@ export const TradingPanel: React.FC = () => {
 
       {/* Header bar */}
       <div
-        className="flex h-[34px] shrink-0 items-center justify-between px-3 text-[12px]"
+        className="flex h-[38px] shrink-0 items-center justify-between px-3 text-[14px] font-normal leading-[18px]"
         style={{
           borderBottom: bottomPanelOpen ? '1px solid var(--tv-border)' : 'none',
         }}
       >
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
           <button
-            className="flex items-center gap-1.5 font-semibold"
+            className="flex items-center gap-1.5 font-normal"
             style={{ color: 'var(--tv-text-bright)' }}
             onClick={() => setBottomPanelOpen(!bottomPanelOpen)}
             data-testid="trading-panel-toggle"
@@ -132,51 +138,50 @@ export const TradingPanel: React.FC = () => {
             Paper Trading
           </button>
 
-          <div className="flex items-center gap-3">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                className={`h-[34px] items-center gap-1 border-b-2 px-1 text-[12px] font-medium transition-colors ${
-                  t.alwaysShow ? 'inline-flex' : 'hidden md:inline-flex'
-                }`}
-                style={{
-                  borderColor:
-                    bottomPanelOpen && bottomPanelTab === t.id
-                      ? 'var(--tv-accent)'
-                      : 'transparent',
-                  color:
-                    bottomPanelOpen && bottomPanelTab === t.id
-                      ? 'var(--tv-accent)'
-                      : 'var(--tv-text-secondary)',
-                }}
-                onClick={() => setBottomPanelTab(t.id)}
-                data-testid={`bottom-tab-${t.id}`}
-              >
-                {t.icon}
-                {t.label}
-              </button>
-            ))}
+          <span className="h-[16px] w-px shrink-0" style={{ backgroundColor: 'var(--tv-border)' }} />
+
+          <div className="flex items-center gap-2.5">
+            {tabs.map((t) => {
+              const active = bottomPanelOpen && bottomPanelTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  className={`h-[38px] items-center gap-1.5 border-b-2 px-1 text-[14px] font-normal leading-[18px] transition-colors hover:text-[var(--tv-text-white)] ${
+                    t.alwaysShow ? 'inline-flex' : 'hidden md:inline-flex'
+                  }`}
+                  style={{
+                    borderColor: active ? 'var(--tv-text-white)' : 'transparent',
+                    color: active ? 'var(--tv-text-white)' : 'var(--tv-text-secondary)',
+                  }}
+                  onClick={() => setBottomPanelTab(t.id)}
+                  data-testid={`bottom-tab-${t.id}`}
+                >
+                  {t.icon}
+                  {t.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
         {/* Account metrics */}
-        <div className="flex items-center gap-4 text-[11.5px] tabular-nums">
+        <div className="flex items-center gap-3.5 text-[13px] tabular-nums">
           <div className="hidden items-center gap-1 sm:flex">
             <span style={{ color: 'var(--tv-text-secondary)' }}>Balance</span>
-            <span className="font-medium" style={{ color: 'var(--tv-text-bright)' }}>
+            <span className="font-normal" style={{ color: 'var(--tv-text-bright)' }}>
               {formatCurrency(balance)}
             </span>
           </div>
           <div className="hidden items-center gap-1 sm:flex">
             <span style={{ color: 'var(--tv-text-secondary)' }}>Equity</span>
-            <span className="font-medium" style={{ color: 'var(--tv-text-bright)' }}>
+            <span className="font-normal" style={{ color: 'var(--tv-text-bright)' }}>
               {formatCurrency(equity)}
             </span>
           </div>
           <div className="flex items-center gap-1">
             <span style={{ color: 'var(--tv-text-secondary)' }}>PnL</span>
             <span
-              className="font-semibold"
+              className="font-normal"
               style={{ color: unrealizedPnl >= 0 ? 'var(--tv-up)' : 'var(--tv-down)' }}
             >
               {unrealizedPnl >= 0 ? '+' : ''}
@@ -186,38 +191,40 @@ export const TradingPanel: React.FC = () => {
           <div className="hidden items-center gap-1 lg:flex">
             <span style={{ color: 'var(--tv-text-secondary)' }}>Realized</span>
             <span
-              className="font-medium"
+              className="font-normal"
               style={{ color: realizedPnl >= 0 ? 'var(--tv-up)' : 'var(--tv-down)' }}
             >
               {realizedPnl >= 0 ? '+' : ''}
               {formatCurrency(realizedPnl)}
             </span>
           </div>
-          <button
-            className="tv-btn h-6 w-6"
-            onClick={resetPaperAccount}
-            title="Reset Paper Trading Account ($100,000)"
-          >
-            <RotateCcw size={13} />
-          </button>
-          <button
-            className="tv-btn h-6 w-6"
-            onClick={() => {
-              if (!bottomPanelOpen) setBottomPanelOpen(true);
-              setIsMaximized((m) => !m);
-            }}
-            title={isMaximized ? 'Restore panel height' : 'Maximize panel'}
-            data-testid="bottom-panel-maximize-btn"
-          >
-            {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-          </button>
-          <button
-            className="tv-btn h-6 w-6"
-            onClick={() => setBottomPanelOpen(!bottomPanelOpen)}
-            title={bottomPanelOpen ? 'Collapse panel' : 'Expand panel'}
-          >
-            {bottomPanelOpen ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
-          </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              className="tv-btn h-[32px] w-[32px] rounded-[6px]"
+              onClick={resetPaperAccount}
+              title="Reset Paper Trading Account ($100,000)"
+            >
+              <RotateCcw size={14} strokeWidth={1.35} />
+            </button>
+            <button
+              className="tv-btn h-[32px] w-[32px] rounded-[6px]"
+              onClick={() => {
+                if (!bottomPanelOpen) setBottomPanelOpen(true);
+                setIsMaximized((m) => !m);
+              }}
+              title={isMaximized ? 'Restore panel height' : 'Maximize panel'}
+              data-testid="bottom-panel-maximize-btn"
+            >
+              {isMaximized ? <TvCollapsePanelIcon size={20} /> : <TvMaximizePanelIcon size={20} />}
+            </button>
+            <button
+              className="tv-btn h-[32px] w-[32px] rounded-[6px]"
+              onClick={() => setBottomPanelOpen(!bottomPanelOpen)}
+              title={bottomPanelOpen ? 'Collapse panel' : 'Expand panel'}
+            >
+              {bottomPanelOpen ? <TvChevronDownIcon size={16} /> : <TvChevronUpIcon size={16} />}
+            </button>
+          </div>
         </div>
       </div>
 

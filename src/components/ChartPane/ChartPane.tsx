@@ -42,7 +42,11 @@ import {
   RANGE_SHORTCUTS,
   isOscillatorIndicator,
 } from '../../constants/defaults';
-import { getSymbolInfo } from '../../constants/markets';
+import {
+  getSymbolBadgeColor,
+  getSymbolBadgeText,
+  getSymbolInfo,
+} from '../../constants/markets';
 import { BUILTIN_24H_VOLUME_PINE_CODE } from '../../constants/pineTemplates';
 import { fetchKlines, klineWS } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
@@ -583,18 +587,18 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         layout: {
           background: { type: ColorType.Solid, color: isDark ? '#131722' : '#FFFFFF' },
           textColor: isDark ? '#B2B5BE' : '#131722',
-          fontSize: 11,
+          fontSize: 12,
           fontFamily:
             '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif',
           panes: {
-            separatorColor: isDark ? '#2A2E39' : '#E0E3EB',
+            separatorColor: isDark ? '#222222' : '#E0E3EB',
             separatorHoverColor: '#2962FF',
             enableResize: true,
           },
         },
         grid: {
-          vertLines: { color: isDark ? 'rgba(42, 46, 57, 0.45)' : 'rgba(224, 227, 235, 0.7)' },
-          horzLines: { color: isDark ? 'rgba(42, 46, 57, 0.45)' : 'rgba(224, 227, 235, 0.7)' },
+          vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(224, 227, 235, 0.7)' },
+          horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(224, 227, 235, 0.7)' },
         },
         crosshair: {
           mode: CrosshairMode.Normal,
@@ -602,13 +606,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             color: isDark ? '#758696' : '#9598A1',
             width: 1 as const,
             style: LineStyle.Dashed,
-            labelBackgroundColor: isDark ? '#363A45' : '#1E222D',
+            labelBackgroundColor: isDark ? '#303030' : '#1E222D',
           },
           horzLine: {
             color: isDark ? '#758696' : '#9598A1',
             width: 1 as const,
             style: LineStyle.Dashed,
-            labelBackgroundColor: isDark ? '#363A45' : '#1E222D',
+            labelBackgroundColor: isDark ? '#303030' : '#1E222D',
           },
         },
         rightPriceScale: {
@@ -2269,30 +2273,30 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       const isHiddenTf = !isIndicatorVisibleOnInterval(ind, pane.interval);
       const dim = !ind.visible || isHiddenTf;
       const actionBtnCls =
-        'flex h-[26px] w-[26px] items-center justify-center rounded-md transition-colors hover:bg-[var(--tv-bg-hover)]';
+        'flex h-[24px] w-[24px] items-center justify-center rounded-[5px] transition-colors hover:bg-[var(--tv-bg-hover)]';
 
       return (
         <div
           key={ind.id}
-          className={`group/ind relative flex w-fit items-center gap-2 rounded-lg px-2 py-0.5 text-[12.5px] transition-colors ${
+          className={`group/ind relative flex min-h-[24px] w-fit items-center gap-2 rounded-[6px] px-1.5 py-0.5 text-[13px] font-normal leading-[16px] transition-colors ${
             isMoreOpen
-              ? 'border border-[var(--tv-border-strong)] bg-[var(--tv-bg-elevated)]'
-              : 'border border-transparent hover:border-[var(--tv-border-strong)] hover:bg-[var(--tv-bg-elevated)]'
+              ? 'border border-[var(--tv-border)] bg-[var(--tv-bg-elevated)]'
+              : 'border border-transparent hover:border-[var(--tv-border)] hover:bg-[var(--tv-bg-elevated)]'
           }`}
           style={{
             backgroundColor: isMoreOpen
               ? theme === 'dark'
-                ? 'rgba(12, 15, 22, 0.94)'
+                ? 'rgba(19, 19, 19, 0.96)'
                 : 'rgba(255, 255, 255, 0.96)'
               : theme === 'dark'
-              ? 'rgba(19, 23, 34, 0.72)'
-              : 'rgba(255, 255, 255, 0.78)',
+              ? 'rgba(19, 23, 34, 0.6)'
+              : 'rgba(255, 255, 255, 0.72)',
           }}
           data-testid={`indicator-chip-${ind.type}`}
         >
           <div className="flex items-center gap-1.5">
             <span
-              className="font-medium"
+              className="font-normal"
               style={{
                 color: dim ? 'var(--tv-text-muted)' : 'var(--tv-text-bright)',
               }}
@@ -2301,7 +2305,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             </span>
             {parts.inputs && (
               <span
-                className="text-[12px]"
+                className="text-[13px] font-normal"
                 style={{
                   color: dim ? 'var(--tv-text-muted)' : 'var(--tv-text-secondary)',
                 }}
@@ -2314,7 +2318,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           {ind.type === 'VOLUME' && shown && !dim && ind.showStatusLineValues !== false && (
             <span
               ref={volRef}
-              className="tabular-nums text-[12px] font-medium"
+              className="tabular-nums text-[13px] font-normal"
               style={{
                 color: shown.close >= shown.open ? 'var(--tv-up)' : 'var(--tv-down)',
               }}
@@ -2327,7 +2331,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             !dim &&
             ind.showStatusLineValues !== false &&
             tracks.length > 0 && (
-              <div className="flex items-center gap-2 tabular-nums text-[12.5px] font-medium">
+              <div className="flex items-center gap-2 tabular-nums text-[13px] font-normal">
                 {tracks.map((tr) => (
                   <span
                     key={tr.domKey}
@@ -2376,7 +2380,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               onClick={() => toggleIndicatorVisibility(pane.id, ind.id)}
               title={ind.visible ? 'Hide' : 'Show'}
             >
-              {ind.visible ? <Eye size={16} strokeWidth={1.75} /> : <EyeOff size={16} strokeWidth={1.75} />}
+              {ind.visible ? <Eye size={15} strokeWidth={1.4} /> : <EyeOff size={15} strokeWidth={1.4} />}
             </button>
             <button
               type="button"
@@ -2385,7 +2389,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               title="Settings"
               data-testid={`indicator-settings-btn-${ind.type}`}
             >
-              <Settings size={16} strokeWidth={1.75} />
+              <Settings size={15} strokeWidth={1.4} />
             </button>
             <button
               type="button"
@@ -2409,7 +2413,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               }}
               title="Source code (Pine Editor)"
             >
-              <Code2 size={16} strokeWidth={1.75} />
+              <Code2 size={15} strokeWidth={1.4} />
             </button>
             <button
               type="button"
@@ -2417,7 +2421,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               onClick={() => removeIndicator(pane.id, ind.id)}
               title="Remove"
             >
-              <Trash2 size={16} strokeWidth={1.75} />
+              <Trash2 size={15} strokeWidth={1.4} />
             </button>
             <div className="relative">
               <button
@@ -2429,7 +2433,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 }}
                 title="More"
               >
-                <MoreHorizontal size={16} strokeWidth={1.75} />
+                <MoreHorizontal size={15} strokeWidth={1.4} />
               </button>
               {isMoreOpen && (
                 <div
@@ -2565,39 +2569,48 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           {/* Top-Left TradingView Legend */}
           <div className="pointer-events-none absolute left-2.5 top-2 z-20 flex max-w-[calc(100%-90px)] flex-col gap-1">
             <div
-              className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded px-1 py-0.5 text-[12px]"
+              className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded px-1 py-0.5"
               style={{
                 backgroundColor:
-                  theme === 'dark' ? 'rgba(19, 23, 34, 0.82)' : 'rgba(255, 255, 255, 0.86)',
+                  theme === 'dark' ? 'rgba(19, 23, 34, 0.62)' : 'rgba(255, 255, 255, 0.78)',
               }}
             >
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 text-[16px] font-normal leading-[20px]">
                 <span
-                  className="text-[14px] font-semibold"
-                  style={{ color: 'var(--tv-text-bright)' }}
+                  className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[8px] font-bold text-white"
+                  style={{ backgroundColor: getSymbolBadgeColor(symbolInfo) }}
                 >
+                  {getSymbolBadgeText(symbolInfo)}
+                </span>
+                <span style={{ color: 'var(--tv-text-bright)' }}>
                   {pane.symbol}
                 </span>
                 <span style={{ color: 'var(--tv-text-secondary)' }}>·</span>
-                <span style={{ color: 'var(--tv-text-primary)' }}>
+                <span style={{ color: 'var(--tv-text-bright)' }}>
                   {INTERVAL_LABELS[pane.interval]}
                 </span>
                 <span style={{ color: 'var(--tv-text-secondary)' }}>·</span>
-                <span
-                  className="text-[11px]"
-                  style={{ color: 'var(--tv-text-secondary)' }}
-                >
+                <span style={{ color: 'var(--tv-text-bright)' }}>
                   {activeExchange}
                 </span>
                 <span
-                  className="inline-block h-2 w-2 rounded-full"
-                  style={{ backgroundColor: isDemoMode ? '#FF9800' : '#089981' }}
+                  className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full"
+                  style={{
+                    backgroundColor: isDemoMode
+                      ? 'rgba(255, 152, 0, 0.2)'
+                      : 'rgba(34, 171, 148, 0.2)',
+                  }}
                   title={isDemoMode ? 'Simulated fallback data' : `Live ${activeExchange} feed`}
-                />
+                >
+                  <span
+                    className="h-[7px] w-[7px] rounded-full"
+                    style={{ backgroundColor: isDemoMode ? '#FF9800' : '#089981' }}
+                  />
+                </span>
               </div>
 
               {shown && (
-                <div className="flex flex-wrap items-center gap-x-2 text-[11.5px] tabular-nums">
+                <div className="flex flex-wrap items-center gap-x-2 text-[13px] font-normal leading-[16px] tabular-nums">
                   <span className="inline-flex items-center gap-0.5">
                     <span style={{ color: 'var(--tv-text-secondary)' }}>O</span>
                     <span ref={oRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
@@ -2627,10 +2640,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   </span>
                   {countdown && (
                     <span
-                      className="rounded px-1 text-[10px]"
+                      className="rounded px-1 text-[11px]"
                       style={{
-                        backgroundColor: 'var(--tv-bg-elevated)',
-                        color: 'var(--tv-text-secondary)',
+                        backgroundColor: 'var(--tv-bg-active)',
+                        color: 'var(--tv-text-primary)',
                       }}
                     >
                       {countdown}
@@ -2640,12 +2653,16 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               )}
             </div>
 
-            {/* Instant Buy/Sell Buttons (TradingView-authentic) */}
+            {/* Instant Buy/Sell Buttons (TradingView outlined style) */}
             {showBuySellButtons && livePrice > 0 && (
-              <div className="pointer-events-auto flex w-fit items-center gap-1 pt-0.5">
+              <div className="pointer-events-auto flex w-fit items-center gap-1.5 pt-0.5">
                 <button
-                  className="flex flex-col items-start rounded px-2 py-0.5 leading-tight text-white transition-opacity hover:opacity-90"
-                  style={{ backgroundColor: '#F23645' }}
+                  className="flex h-[34px] min-w-[73px] cursor-pointer flex-col items-center justify-center rounded-[6px] px-2.5 leading-tight transition-colors hover:bg-[#f23645]/15"
+                  style={{
+                    backgroundColor: 'var(--tv-bg-panel)',
+                    border: '1px solid #f23645',
+                    color: '#f23645',
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     placeOrder({
@@ -2659,10 +2676,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   title="Quick Market Sell"
                   data-testid="quick-sell-btn"
                 >
-                  <span className="text-[11px] font-semibold tabular-nums">
+                  <span className="text-[13px] font-normal tabular-nums leading-[14px]">
                     {formatPrice(livePrice, pane.symbol)}
                   </span>
-                  <span className="text-[9px] font-medium opacity-90">SELL</span>
+                  <span className="text-[10px] font-medium uppercase leading-[12px] opacity-90">
+                    SELL
+                  </span>
                 </button>
                 <input
                   id={`quick-qty-${pane.id}`}
@@ -2674,17 +2693,21 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   value={quickQty}
                   onChange={(e) => setQuickQty(e.target.value)}
                   onClick={(e) => e.stopPropagation()}
-                  className="h-[28px] w-[54px] rounded px-1 text-center text-[11px] tabular-nums outline-none"
+                  className="h-[28px] w-[48px] rounded-[4px] px-1 text-center text-[12px] tabular-nums outline-none"
                   style={{
-                    backgroundColor: 'var(--tv-bg-elevated)',
+                    backgroundColor: 'var(--tv-bg-panel)',
                     color: 'var(--tv-text-primary)',
-                    border: '1px solid var(--tv-border-strong)',
+                    border: '1px solid var(--tv-border)',
                   }}
                   title="Quick order quantity"
                 />
                 <button
-                  className="flex flex-col items-start rounded px-2 py-0.5 leading-tight text-white transition-opacity hover:opacity-90"
-                  style={{ backgroundColor: '#2962FF' }}
+                  className="flex h-[34px] min-w-[73px] cursor-pointer flex-col items-center justify-center rounded-[6px] px-2.5 leading-tight transition-colors hover:bg-[#2962ff]/15"
+                  style={{
+                    backgroundColor: 'var(--tv-bg-panel)',
+                    border: '1px solid #2962ff',
+                    color: '#2962ff',
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     placeOrder({
@@ -2698,10 +2721,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   title="Quick Market Buy"
                   data-testid="quick-buy-btn"
                 >
-                  <span className="text-[11px] font-semibold tabular-nums">
+                  <span className="text-[13px] font-normal tabular-nums leading-[14px]">
                     {formatPrice(livePrice, pane.symbol)}
                   </span>
-                  <span className="text-[9px] font-medium opacity-90">BUY</span>
+                  <span className="text-[10px] font-medium uppercase leading-[12px] opacity-90">
+                    BUY
+                  </span>
                 </button>
               </div>
             )}
@@ -2917,23 +2942,23 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
         {/* Chart Bottom Bar (Range + Clock + %/log/auto) */}
         <div
-          className="flex h-[28px] shrink-0 items-center justify-between px-2 text-[11.5px]"
+          className="flex h-[38px] shrink-0 items-center justify-between px-2 text-[14px] font-normal leading-[18px]"
           style={{
-            backgroundColor: 'var(--tv-bg-canvas)',
-            borderTop: '1px solid var(--tv-border)',
+            backgroundColor: 'var(--tv-bg-panel)',
+            borderTop: '1px solid var(--tv-border-subtle)',
           }}
         >
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-[2px]">
             {RANGE_SHORTCUTS.map((r) => (
               <button
                 key={r.label}
-                className={`tv-btn h-[22px] px-1.5 text-[11.5px] font-medium ${
+                className={`tv-btn h-[34px] rounded-[6px] px-[7px] text-[14px] font-normal leading-[18px] ${
                   activeRange === r.label ? 'tv-btn-active' : ''
                 }`}
                 style={{
                   color:
                     activeRange === r.label
-                      ? 'var(--tv-accent)'
+                      ? 'var(--tv-text-white)'
                       : 'var(--tv-text-primary)',
                 }}
                 onClick={() => applyRangeShortcut(r.label, r.seconds)}
@@ -2942,7 +2967,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-[2px]">
             <TimezoneMenu
               effectiveTimezone={effectiveTimezone}
               selectedTimezone={timezone}
@@ -2950,11 +2975,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               theme={theme}
             />
             <span
-              className="mx-1 h-3.5 w-px shrink-0"
+              className="mx-1 h-[22px] w-px shrink-0"
               style={{ backgroundColor: 'var(--tv-border-strong)' }}
             />
             <button
-              className={`tv-btn h-[20px] px-1.5 text-[11px] font-medium ${
+              className={`tv-btn h-[34px] rounded-[6px] px-2 text-[14px] font-normal leading-[18px] ${
                 pane.percentScale ? 'tv-btn-active' : ''
               }`}
               onClick={() =>
@@ -2968,7 +2993,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               %
             </button>
             <button
-              className={`tv-btn h-[20px] px-1.5 text-[11px] font-medium ${
+              className={`tv-btn h-[34px] rounded-[6px] px-2 text-[14px] font-normal leading-[18px] ${
                 pane.logScale ? 'tv-btn-active' : ''
               }`}
               onClick={() =>
@@ -2982,7 +3007,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               log
             </button>
             <button
-              className={`tv-btn h-[20px] px-1.5 text-[11px] font-medium ${
+              className={`tv-btn h-[34px] rounded-[6px] px-2 text-[14px] font-normal leading-[18px] ${
                 pane.autoScale ? 'tv-btn-active' : ''
               }`}
               onClick={() => updatePane(pane.id, { autoScale: !pane.autoScale })}
@@ -2991,7 +3016,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               auto
             </button>
             <button
-              className={`tv-btn h-[20px] px-1.5 text-[11px] font-medium ${
+              className={`tv-btn h-[34px] rounded-[6px] px-2 text-[14px] font-normal leading-[18px] ${
                 pane.invertScale ? 'tv-btn-active' : ''
               }`}
               onClick={() => updatePane(pane.id, { invertScale: !pane.invertScale })}

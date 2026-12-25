@@ -39,38 +39,38 @@ import {
 } from '../icons/TvIcons';
 
 const TOOL_META: Record<FavoriteDrawingTool, { label: string; icon: React.ReactNode }> = {
-  trendline: { label: 'Trendline (Alt + T)', icon: <TrendLineIcon size={24} /> },
-  ray: { label: 'Ray', icon: <RayIcon size={24} /> },
-  infoline: { label: 'Info line', icon: <InfoLineIcon size={24} /> },
-  extended: { label: 'Extended line', icon: <ExtendedLineIcon size={24} /> },
-  trendangle: { label: 'Trend angle', icon: <TrendAngleIcon size={24} /> },
-  hline: { label: 'Horizontal line (Alt + H)', icon: <HorizontalLineIcon size={24} /> },
-  hray: { label: 'Horizontal ray (Alt + J)', icon: <HorizontalRayIcon size={24} /> },
-  vline: { label: 'Vertical line (Alt + V)', icon: <VerticalLineIcon size={24} /> },
-  crossline: { label: 'Crossline (Alt + C)', icon: <CrossLineIcon size={24} /> },
-  fibonacci: { label: 'Fib retracement (Alt + F)', icon: <FibRetracementIcon size={24} /> },
-  fib_extension: { label: 'Trend-based fib extension', icon: <FibExtensionIcon size={24} /> },
-  fib_channel: { label: 'Fib channel', icon: <FibChannelIcon size={24} /> },
-  fib_timezone: { label: 'Fib time zone', icon: <FibTimeZoneIcon size={24} /> },
-  fib_speed_fan: { label: 'Fib speed resistance fan', icon: <FibSpeedFanIcon size={24} /> },
-  fib_trend_time: { label: 'Trend-based fib time', icon: <FibTrendTimeIcon size={24} /> },
-  fib_circles: { label: 'Fib circles', icon: <FibCirclesIcon size={24} /> },
-  fib_spiral: { label: 'Fib spiral', icon: <FibSpiralIcon size={24} /> },
-  fib_arcs: { label: 'Fib speed resistance arcs', icon: <FibArcsIcon size={24} /> },
-  fib_wedge: { label: 'Fib wedge', icon: <FibWedgeIcon size={24} /> },
-  pitchfan: { label: 'Pitchfan', icon: <PitchfanIcon size={24} /> },
-  gann_box: { label: 'Gann box', icon: <GannBoxIcon size={24} /> },
-  gann_square_fixed: { label: 'Gann square fixed', icon: <GannSquareFixedIcon size={24} /> },
-  gann_square: { label: 'Gann square', icon: <GannSquareIcon size={24} /> },
-  gann_fan: { label: 'Gann fan', icon: <GannFanIcon size={24} /> },
-  long_position: { label: 'Long position', icon: <LongPositionIcon size={24} /> },
-  short_position: { label: 'Short position', icon: <ShortPositionIcon size={24} /> },
-  price_range: { label: 'Price range', icon: <PriceRangeIcon size={24} /> },
-  date_range: { label: 'Date range', icon: <DateRangeIcon size={24} /> },
-  volume_profile: { label: 'Fixed range volume profile', icon: <VolumeProfileIcon size={24} /> },
-  rectangle: { label: 'Rectangle', icon: <RectangleIcon size={24} /> },
-  text: { label: 'Text', icon: <TextToolIcon size={24} /> },
-  measure: { label: 'Measure', icon: <MeasureIcon size={24} /> },
+  trendline: { label: 'Trendline (Alt + T)', icon: <TrendLineIcon size={26} /> },
+  ray: { label: 'Ray', icon: <RayIcon size={26} /> },
+  infoline: { label: 'Info line', icon: <InfoLineIcon size={26} /> },
+  extended: { label: 'Extended line', icon: <ExtendedLineIcon size={26} /> },
+  trendangle: { label: 'Trend angle', icon: <TrendAngleIcon size={26} /> },
+  hline: { label: 'Horizontal line (Alt + H)', icon: <HorizontalLineIcon size={26} /> },
+  hray: { label: 'Horizontal ray (Alt + J)', icon: <HorizontalRayIcon size={26} /> },
+  vline: { label: 'Vertical line (Alt + V)', icon: <VerticalLineIcon size={26} /> },
+  crossline: { label: 'Crossline (Alt + C)', icon: <CrossLineIcon size={26} /> },
+  fibonacci: { label: 'Fib retracement (Alt + F)', icon: <FibRetracementIcon size={26} /> },
+  fib_extension: { label: 'Trend-based fib extension', icon: <FibExtensionIcon size={26} /> },
+  fib_channel: { label: 'Fib channel', icon: <FibChannelIcon size={26} /> },
+  fib_timezone: { label: 'Fib time zone', icon: <FibTimeZoneIcon size={26} /> },
+  fib_speed_fan: { label: 'Fib speed resistance fan', icon: <FibSpeedFanIcon size={26} /> },
+  fib_trend_time: { label: 'Trend-based fib time', icon: <FibTrendTimeIcon size={26} /> },
+  fib_circles: { label: 'Fib circles', icon: <FibCirclesIcon size={26} /> },
+  fib_spiral: { label: 'Fib spiral', icon: <FibSpiralIcon size={26} /> },
+  fib_arcs: { label: 'Fib speed resistance arcs', icon: <FibArcsIcon size={26} /> },
+  fib_wedge: { label: 'Fib wedge', icon: <FibWedgeIcon size={26} /> },
+  pitchfan: { label: 'Pitchfan', icon: <PitchfanIcon size={26} /> },
+  gann_box: { label: 'Gann box', icon: <GannBoxIcon size={26} /> },
+  gann_square_fixed: { label: 'Gann square fixed', icon: <GannSquareFixedIcon size={26} /> },
+  gann_square: { label: 'Gann square', icon: <GannSquareIcon size={26} /> },
+  gann_fan: { label: 'Gann fan', icon: <GannFanIcon size={26} /> },
+  long_position: { label: 'Long position', icon: <LongPositionIcon size={26} /> },
+  short_position: { label: 'Short position', icon: <ShortPositionIcon size={26} /> },
+  price_range: { label: 'Price range', icon: <PriceRangeIcon size={26} /> },
+  date_range: { label: 'Date range', icon: <DateRangeIcon size={26} /> },
+  volume_profile: { label: 'Fixed range volume profile', icon: <VolumeProfileIcon size={26} /> },
+  rectangle: { label: 'Rectangle', icon: <RectangleIcon size={26} /> },
+  text: { label: 'Text', icon: <TextToolIcon size={26} /> },
+  measure: { label: 'Measure', icon: <MeasureIcon size={26} /> },
 };
 
 export const FavoritesToolbar: React.FC = () => {
@@ -129,12 +129,12 @@ export const FavoritesToolbar: React.FC = () => {
   return (
     <div
       ref={barRef}
-      className="fixed z-20 flex items-center gap-0.5 rounded-md px-1 py-1"
+      className="fixed z-20 flex h-[38px] items-center gap-0.5 rounded-[6px] px-1"
       style={{
         left: `${favoritesToolbarPos.x}px`,
         top: `${favoritesToolbarPos.y}px`,
         backgroundColor: 'var(--tv-bg-elevated)',
-        border: '1px solid var(--tv-border-strong)',
+        border: '1px solid var(--tv-border)',
         boxShadow: 'var(--tv-shadow)',
       }}
       data-testid="favorites-toolbar"
@@ -142,13 +142,13 @@ export const FavoritesToolbar: React.FC = () => {
       <button
         type="button"
         onMouseDown={startDrag}
-        className={`flex h-[32px] w-[20px] items-center justify-center rounded ${
+        className={`flex h-[32px] w-[18px] items-center justify-center rounded ${
           dragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
         style={{ color: 'var(--tv-text-muted)' }}
         title="Drag Favorites toolbar"
       >
-        <GripVertical size={16} />
+        <GripVertical size={15} />
       </button>
 
       {favoriteTools.map((tool) => {
@@ -159,7 +159,7 @@ export const FavoritesToolbar: React.FC = () => {
           <button
             key={tool}
             type="button"
-            className={`tv-btn h-[34px] w-[34px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`}
+            className={`tv-btn h-[32px] w-[32px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`}
             onClick={() => setActiveTool(active ? 'cursor' : tool)}
             title={meta.label}
             data-testid={`fav-tool-${tool}`}

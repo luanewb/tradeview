@@ -1,7 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
   Copy,
   Download,
   FileJson,
@@ -27,18 +25,20 @@ import {
   Layout2VIcon,
   Layout2x2Icon,
   StarIcon,
+  TvChevronDownIcon,
+  TvChevronUpIcon,
 } from '../icons/TvIcons';
 
 function getLayoutIcon(layout: LayoutMode) {
   switch (layout) {
     case '1':
-      return <Layout1Icon size={22} />;
+      return <Layout1Icon size={24} />;
     case '2v':
-      return <Layout2VIcon size={22} />;
+      return <Layout2VIcon size={24} />;
     case '2h':
-      return <Layout2HIcon size={22} />;
+      return <Layout2HIcon size={24} />;
     case '2x2':
-      return <Layout2x2Icon size={22} />;
+      return <Layout2x2Icon size={24} />;
   }
 }
 
@@ -268,16 +268,16 @@ export const LayoutControls: React.FC<LayoutControlsProps> = ({
           </button>
           {isGridOpen && (
             <div
-              className="tv-modal-enter absolute right-0 top-[40px] z-50 w-[190px] rounded-md p-2"
+              className="tv-modal-enter absolute right-0 top-[38px] z-50 w-[196px] rounded-[6px] p-2"
               style={{
                 backgroundColor: 'var(--tv-bg-elevated)',
-                border: '1px solid var(--tv-border-strong)',
+                border: '1px solid var(--tv-border)',
                 boxShadow: 'var(--tv-shadow)',
               }}
             >
               <div
-                className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider"
-                style={{ color: 'var(--tv-text-muted)' }}
+                className="mb-1.5 px-1 text-[11px] font-normal uppercase tracking-wider"
+                style={{ color: 'var(--tv-text-secondary)' }}
               >
                 LAYOUT
               </div>
@@ -317,7 +317,7 @@ export const LayoutControls: React.FC<LayoutControlsProps> = ({
         {/* Active layout name + chevron dropdown */}
         <div className="relative flex items-center">
           <button
-            className="tv-btn h-[34px] max-w-[100px] gap-1 px-2 text-[13px] font-medium"
+            className="tv-btn h-[34px] max-w-[106px] gap-1 px-2 text-[14px] font-normal leading-[18px]"
             onClick={() => {
               if (!layoutAutosave && layoutHasUnsavedChanges) {
                 saveCurrentLayout();
@@ -344,22 +344,22 @@ export const LayoutControls: React.FC<LayoutControlsProps> = ({
           </button>
 
           <button
-            className={`tv-btn h-[32px] w-[22px] rounded-md px-0 ${isLayoutsOpen ? 'tv-tool-active' : ''}`}
+            className={`tv-btn h-[34px] w-[22px] rounded-[6px] px-0 ${isLayoutsOpen ? 'tv-tool-active' : ''}`}
             onClick={onToggleLayouts}
             title="Manage layouts"
             aria-label="Manage layouts"
             data-testid="topbar-layouts-menu-btn"
           >
-            {isLayoutsOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            {isLayoutsOpen ? <TvChevronUpIcon size={14} /> : <TvChevronDownIcon size={14} />}
           </button>
 
           {/* TradingView-style Layout Dropdown Menu */}
           {isLayoutsOpen && (
             <div
-              className="tv-modal-enter absolute right-0 top-[40px] z-50 w-[274px] rounded-lg py-1.5 text-[13px]"
+              className="tv-modal-enter absolute right-0 top-[38px] z-50 w-[274px] rounded-[6px] py-1.5 text-[14px]"
               style={{
-                backgroundColor: isDark ? '#1e222d' : '#ffffff',
-                border: `1px solid ${isDark ? '#363a45' : '#d1d4dc'}`,
+                backgroundColor: 'var(--tv-bg-elevated)',
+                border: '1px solid var(--tv-border)',
                 boxShadow: 'var(--tv-shadow)',
               }}
               data-testid="layout-dropdown-menu"
@@ -630,21 +630,21 @@ export const LayoutControls: React.FC<LayoutControlsProps> = ({
                   style={{
                     backgroundColor: isActive
                       ? isDark
-                        ? '#f0f3fa'
+                        ? '#f2f2f2'
                         : '#131722'
                       : 'transparent',
                     color: isActive
                       ? isDark
-                        ? '#131722'
+                        ? '#000000'
                         : '#ffffff'
                       : 'var(--tv-text-primary)',
                     border: `1px solid ${
                       isActive
                         ? isDark
-                          ? '#f0f3fa'
+                          ? '#f2f2f2'
                           : '#131722'
                         : isDark
-                        ? '#4a4e59'
+                        ? '#464646'
                         : '#b2b5be'
                     }`,
                   }}

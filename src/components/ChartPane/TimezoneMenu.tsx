@@ -14,7 +14,7 @@ export const TimezoneMenu: React.FC<TimezoneMenuProps> = ({
   effectiveTimezone,
   selectedTimezone,
   onSelect,
-  theme,
+  theme: _theme,
 }) => {
   const [open, setOpen] = useState(false);
   const [clockText, setClockText] = useState(() => formatClockWithOffset(effectiveTimezone));
@@ -89,14 +89,12 @@ export const TimezoneMenu: React.FC<TimezoneMenuProps> = ({
     };
   }, [open]);
 
-  const isDark = theme === 'dark';
-
   return (
     <>
       <button
         ref={buttonRef}
         type="button"
-        className={`tv-btn h-[22px] shrink-0 whitespace-nowrap px-1.5 text-[11.5px] tabular-nums ${
+        className={`tv-btn h-[34px] shrink-0 whitespace-nowrap rounded-[6px] px-2 text-[14px] font-normal leading-[18px] tabular-nums ${
           open ? 'tv-btn-active' : ''
         }`}
         style={{
@@ -128,8 +126,8 @@ export const TimezoneMenu: React.FC<TimezoneMenuProps> = ({
               width: '230px',
               maxHeight: `${menuPos.maxHeight}px`,
               zIndex: 9999,
-              backgroundColor: isDark ? '#1E222D' : '#FFFFFF',
-              border: '1px solid var(--tv-border-strong)',
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border)',
               boxShadow: 'var(--tv-shadow)',
             }}
             onMouseDown={(e) => e.stopPropagation()}
@@ -144,11 +142,11 @@ export const TimezoneMenu: React.FC<TimezoneMenuProps> = ({
                   role="option"
                   aria-selected={isSelected}
                   data-testid={`timezone-option-${opt.id}`}
-                  className="flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-[13px] transition-colors"
+                  className="flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-[13.5px] transition-colors"
                   style={{
                     backgroundColor: isSelected ? 'var(--tv-bg-active)' : 'transparent',
-                    color: isSelected ? 'var(--tv-accent)' : 'var(--tv-text-primary)',
-                    fontWeight: isSelected ? 600 : 400,
+                    color: isSelected ? 'var(--tv-text-white)' : 'var(--tv-text-primary)',
+                    fontWeight: isSelected ? 500 : 400,
                   }}
                   onMouseEnter={(e) => {
                     if (!isSelected) {
