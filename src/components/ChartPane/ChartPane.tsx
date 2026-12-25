@@ -19,6 +19,7 @@ import {
   type IPriceLine,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
+  type MouseEventParams,
   type SeriesMarker,
   type SeriesType,
   type Time,
@@ -333,6 +334,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     });
     const [paneTops, setPaneTops] = useState<number[]>([0]);
     const [subPaneInds, setSubPaneInds] = useState<{ indicatorId: string; paneIndex: number }[]>([]);
+    const [isMainPaneMaximized, setIsMainPaneMaximized] = useState(false);
+    const isMainPaneMaximizedRef = useRef(false);
+    const prevSubPaneIdsRef = useRef<Set<string>>(new Set());
     const [pineTables, setPineTables] = useState<{ indicatorId: string; table: PineTableOutput }[]>([]);
     const [indicatorMetaVersion, setIndicatorMetaVersion] = useState(0);
     const [openMoreIndId, setOpenMoreIndId] = useState<string | null>(null);
@@ -436,6 +440,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const tops: number[] = [];
         let accY = 0;
         for (let i = 0; i < allPanes.length; i++) {
+          const isVisible = allPanes[i]?.visible?.() ?? true;
+          if (!isVisible) {
+            tops.push(-1);
+            continue;
+          }
           tops.push(accY);
           const ph = allPanes[i]?.getHeight?.() ?? chart.paneSize(i).height;
           accY += ph + 1;
@@ -449,6 +458,27 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         // chart might be disposed
       }
     }, []);
+
+    const applyMainPaneMaximized = useCallback(
+      (chart: IChartApi, maximized: boolean) => {
+        const panes = chart.panes();
+        const effective = maximized && panes.length > 1;
+        isMainPaneMaximizedRef.current = effective;
+        setIsMainPaneMaximized(effective);
+        for (let i = 1; i < panes.length; i++) {
+          try {
+            panes[i]?.setVisible(!effective);
+          } catch {
+            // ignore
+          }
+        }
+        window.requestAnimationFrame(() => {
+          measurePane0();
+          window.requestAnimationFrame(measurePane0);
+        });
+      },
+      [measurePane0]
+    );
 
     const scrollToRecent = useCallback(() => {
       chartRef.current?.timeScale().scrollToRealTime();
@@ -1673,12 +1703,35 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             panes[pf.idx]?.setStretchFactor(pf.factor);
           }
         }
+        const nextSubIds = new Set(subPaneMapping.map((sp) => sp.indicatorId));
+        const prevSubIds = prevSubPaneIdsRef.current;
+        const addedNewSubPane = Array.from(nextSubIds).some((id) => !prevSubIds.has(id));
+        prevSubPaneIdsRef.current = nextSubIds;
+
+        let shouldMaximize = isMainPaneMaximizedRef.current;
+        if (panes.length <= 1 || (shouldMaximize && addedNewSubPane)) {
+          shouldMaximize = false;
+          isMainPaneMaximizedRef.current = false;
+          setIsMainPaneMaximized(false);
+        }
+        if (shouldMaximize && panes.length > 1) {
+          for (let i = 1; i < panes.length; i++) {
+            try {
+              panes[i]?.setVisible(false);
+            } catch {
+              // ignore
+            }
+          }
+        }
         setSubPaneInds(subPaneMapping);
         setPineTables(collectedTables);
         setIndicatorMetaVersion((v) => v + 1);
         window.requestAnimationFrame(() => {
           measurePane0();
           paintOhlcDom(lastCandleRef.current);
+          if (shouldMaximize) {
+            window.requestAnimationFrame(measurePane0);
+          }
         });
       },
       [measurePane0, paintOhlcDom]
@@ -1711,6 +1764,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       });
       ro.observe(container);
       chart.timeScale().subscribeSizeChange(measurePane0);
+
+      const handleChartDblClick = (param: MouseEventParams<Time>) => {
+        if (param.paneIndex !== 0) return;
+        if (useTradeStore.getState().activeTool !== 'cursor') return;
+        const panes = chart.panes();
+        if (panes.length <= 1) return;
+        applyMainPaneMaximized(chart, !isMainPaneMaximizedRef.current);
+      };
+      chart.subscribeDblClick(handleChartDblClick);
 
       chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
         const pos = chart.timeScale().scrollPosition();
@@ -1819,6 +1881,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           hoverRafRef.current = null;
         }
         unsubCrosshair();
+        chart.unsubscribeDblClick(handleChartDblClick);
         chart.timeScale().unsubscribeSizeChange(measurePane0);
         ro.disconnect();
         chart.remove();
@@ -2645,7 +2708,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           </div>
 
           {/* Sub-Pane Floating Indicator Legends (positioned inside each oscillator pane!) */}
-          {subPaneInds.map((sp) => {
+          {!isMainPaneMaximized && subPaneInds.map((sp) => {
             const ind = pane.indicators.find((i) => i.id === sp.indicatorId);
             if (!ind) return null;
             const top = paneTops[sp.paneIndex];
