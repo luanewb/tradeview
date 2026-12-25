@@ -235,9 +235,21 @@ export const IndicatorSettingsModal: React.FC = () => {
       visibility,
     };
     if (isPine) {
+      const clampedPineInputs: Record<string, number | boolean | string> = { ...pineInputs };
+      if (pineMeta) {
+        for (const inp of pineMeta.inputs) {
+          if (inp.type === 'int' || inp.type === 'float') {
+            let num = Number(clampedPineInputs[inp.id]);
+            if (!Number.isFinite(num)) num = Number(inp.defaultValue);
+            if (inp.minval !== undefined && num < inp.minval) num = inp.minval;
+            if (inp.maxval !== undefined && num > inp.maxval) num = inp.maxval;
+            clampedPineInputs[inp.id] = inp.type === 'int' ? Math.round(num) : num;
+          }
+        }
+      }
       updateIndicator(pane.id, indicator.id, {
         ...commonPatch,
-        pineInputs,
+        pineInputs: clampedPineInputs,
       });
     } else {
       const mainStyle = plotStyles.main;
@@ -397,6 +409,7 @@ export const IndicatorSettingsModal: React.FC = () => {
     >
       <form
         ref={modalRef}
+        noValidate
         onSubmit={handleSave}
         className="tv-modal-enter flex max-h-[84vh] w-[94vw] max-w-[410px] flex-col overflow-hidden rounded-xl"
         style={{
