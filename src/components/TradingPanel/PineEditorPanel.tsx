@@ -182,6 +182,7 @@ export const PineEditorPanel: React.FC = () => {
     savePineScript,
     deletePineScript,
     addPineIndicatorToChart,
+    setBottomPanelTab,
     pushNotification,
   } = useTradeStore();
 
@@ -189,6 +190,7 @@ export const PineEditorPanel: React.FC = () => {
   const isDark = theme === 'dark';
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [lastCompiledIsStrategy, setLastCompiledIsStrategy] = useState(false);
   const [status, setStatus] = useState<{
     kind: 'idle' | 'ok' | 'error';
     message: string;
@@ -260,6 +262,7 @@ export const PineEditorPanel: React.FC = () => {
     const candles = getSymbolCandles(activePane.symbol, activePane.interval)?.candles ?? [];
     const result = executePineScript(pineDraftCode, candles);
     if (!result.ok) {
+      setLastCompiledIsStrategy(false);
       setStatus({
         kind: 'error',
         message: `${result.errorLine ? `Line ${result.errorLine}: ` : ''}${result.error}`,
@@ -295,6 +298,7 @@ export const PineEditorPanel: React.FC = () => {
       msg += ` · ${trades} trades (${wr}% win, ${netPct >= 0 ? '+' : ''}${netPct.toFixed(2)}%)`;
     }
 
+    setLastCompiledIsStrategy(result.isStrategy);
     setStatus({ kind: 'ok', message: msg });
   };
 
@@ -610,7 +614,18 @@ export const PineEditorPanel: React.FC = () => {
       >
         {status.kind === 'error' && <AlertCircle size={13} className="shrink-0" />}
         {status.kind === 'ok' && <CheckCircle2 size={13} className="shrink-0" />}
-        <span className="truncate">{status.message}</span>
+        <span className="min-w-0 flex-1 truncate">{status.message}</span>
+        {status.kind === 'ok' && lastCompiledIsStrategy && (
+          <button
+            type="button"
+            className="shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90"
+            style={{ backgroundColor: 'var(--tv-accent)' }}
+            onClick={() => setBottomPanelTab('strategy')}
+            data-testid="open-strategy-tester-btn"
+          >
+            Open Strategy Tester →
+          </button>
+        )}
       </div>
     </div>
   );

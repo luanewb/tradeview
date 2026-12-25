@@ -9,6 +9,14 @@ import {
   trValues,
   wmaValues,
 } from './indicators';
+import {
+  buildStrategyReport,
+  type RawOpenPosition,
+  type RawStrategyTrade,
+  type StrategyBacktestOptions,
+  type StrategyBacktestReport,
+  type StrategyQtyType,
+} from './strategyAnalytics';
 
 export interface PineInputDef {
   id: string;
@@ -107,6 +115,7 @@ export interface PineExecutionResult {
   tables: PineTableOutput[];
   precision?: number;
   strategySummary?: { trades: number; wins: number; netPct: number };
+  strategyReport?: StrategyBacktestReport;
 }
 
 class PineError extends Error {
@@ -1296,7 +1305,8 @@ function supertrendArrays(candles: Candle[], factor: number, atrPeriod: number):
 export function executePineScript(
   code: string,
   candles: Candle[],
-  inputOverrides?: Record<string, number | boolean | string>
+  inputOverrides?: Record<string, number | boolean | string>,
+  strategyOverrides?: StrategyBacktestOptions
 ): PineExecutionResult {
   const inputs: PineInputDef[] = [];
   const plots: PinePlotOutput[] = [];
@@ -1387,7 +1397,26 @@ export function executePineScript(
 
     const userFuncs: Record<string, { params: string[]; body: Stmt[] }> = {};
     const stratTrades: { entry: number; exit: number; dir: 1 | -1 }[] = [];
-    let stratPos: { dir: 1 | -1; entry: number; id: string } | null = null;
+    const stratRawTrades: RawStrategyTrade[] = [];
+    let stratInitialCapital =
+      strategyOverrides?.initialCapital !== undefined &&
+      Number.isFinite(strategyOverrides.initialCapital) &&
+      strategyOverrides.initialCapital > 0
+        ? strategyOverrides.initialCapital
+        : 10000;
+    let stratDefaultQtyType: StrategyQtyType = strategyOverrides?.defaultQtyType ?? 'percent_of_equity';
+    let stratDefaultQtyValue =
+      strategyOverrides?.defaultQtyValue !== undefined && Number.isFinite(strategyOverrides.defaultQtyValue)
+        ? strategyOverrides.defaultQtyValue
+        : 100;
+    let stratCommissionPct =
+      strategyOverrides?.commissionPct !== undefined && Number.isFinite(strategyOverrides.commissionPct)
+        ? Math.max(0, strategyOverrides.commissionPct)
+        : 0;
+    let stratCurrency = strategyOverrides?.currency || 'USDT';
+    let stratEquity = stratInitialCapital;
+    const barEquityArr = new Array<number>(N).fill(stratInitialCapital);
+    let stratPos: (RawOpenPosition & { id: string }) | null = null;
     const stratPosSizeArr = new Array<number>(N).fill(0);
     const stratPosAvgPriceArr = new Array<number>(N).fill(NaN);
     let inStrategyBarLoop = false;
@@ -1399,6 +1428,72 @@ export function executePineScript(
       placedBar: number;
     } | null = null;
     const stratSeenMarkers = new Set<string>();
+
+    const openStratPos = (i: number, dir: 1 | -1, id: string, entryPrice: number) => {
+      if (strategyOverrides?.fromTime !== undefined && times[i] < strategyOverrides.fromTime) return;
+      if (strategyOverrides?.toTime !== undefined && times[i] > strategyOverrides.toTime) return;
+      if (!Number.isFinite(entryPrice) || entryPrice <= 0) return;
+      let qty = 0;
+      if (stratDefaultQtyType === 'percent_of_equity') {
+        qty = stratEquity > 0 ? (stratEquity * (stratDefaultQtyValue / 100)) / entryPrice : 0;
+      } else if (stratDefaultQtyType === 'cash') {
+        qty = stratDefaultQtyValue / entryPrice;
+      } else {
+        qty = stratDefaultQtyValue;
+      }
+      if (!Number.isFinite(qty) || qty <= 0) return;
+      const entryCommission = entryPrice * qty * (stratCommissionPct / 100);
+      stratPos = {
+        dir,
+        entryBar: i,
+        entryTime: times[i],
+        entryPrice,
+        entrySignal: id,
+        id,
+        qty,
+        entryCommission,
+        maxHigh: highs[i],
+        minLow: lows[i],
+      };
+      stratPendingExit = null;
+    };
+
+    const closeStratPos = (i: number, exitPrice: number, exitSignal: string) => {
+      if (!stratPos) return;
+      const grossPnl = (exitPrice - stratPos.entryPrice) * stratPos.qty * stratPos.dir;
+      const exitCommission = exitPrice * stratPos.qty * (stratCommissionPct / 100);
+      const totalCommission = stratPos.entryCommission + exitCommission;
+      const netPnl = grossPnl - totalCommission;
+      stratEquity += netPnl;
+      const runup =
+        stratPos.dir === 1
+          ? Math.max(0, (stratPos.maxHigh - stratPos.entryPrice) * stratPos.qty)
+          : Math.max(0, (stratPos.entryPrice - stratPos.minLow) * stratPos.qty);
+      const drawdown =
+        stratPos.dir === 1
+          ? Math.max(0, (stratPos.entryPrice - stratPos.minLow) * stratPos.qty)
+          : Math.max(0, (stratPos.maxHigh - stratPos.entryPrice) * stratPos.qty);
+      stratRawTrades.push({
+        dir: stratPos.dir,
+        entryBar: stratPos.entryBar,
+        exitBar: i,
+        entryTime: stratPos.entryTime,
+        exitTime: times[i],
+        entryPrice: stratPos.entryPrice,
+        exitPrice,
+        entrySignal: stratPos.entrySignal,
+        exitSignal,
+        qty: stratPos.qty,
+        pnl: netPnl,
+        commission: totalCommission,
+        runup,
+        drawdown,
+        equityAfter: stratEquity,
+      });
+      stratTrades.push({ entry: stratPos.entryPrice, exit: exitPrice, dir: stratPos.dir });
+      stratPos = null;
+      stratPendingExit = null;
+    };
 
     const sourceByName = (name: string): number[] => {
       switch (name) {
@@ -1418,13 +1513,13 @@ export function executePineScript(
     const resolveIdent = (name: string, barIdx: number | null): Val => {
       if (name === 'strategy.position_size') {
         if (barIdx !== null) {
-          return inStrategyBarLoop ? (stratPos ? stratPos.dir : 0) : (stratPosSizeArr[barIdx] ?? 0);
+          return inStrategyBarLoop ? (stratPos ? stratPos.dir * stratPos.qty : 0) : (stratPosSizeArr[barIdx] ?? 0);
         }
         return stratPosSizeArr;
       }
       if (name === 'strategy.position_avg_price') {
         if (barIdx !== null) {
-          return inStrategyBarLoop ? (stratPos ? stratPos.entry : NaN) : (stratPosAvgPriceArr[barIdx] ?? NaN);
+          return inStrategyBarLoop ? (stratPos ? stratPos.entryPrice : NaN) : (stratPosAvgPriceArr[barIdx] ?? NaN);
         }
         return stratPosAvgPriceArr;
       }
@@ -1528,6 +1623,39 @@ export function executePineScript(
         if (call.namedArgs.precision !== undefined) {
           const pv = toNum(ev(call.namedArgs.precision));
           if (Number.isFinite(pv)) precision = Math.max(0, Math.min(8, Math.round(pv)));
+        }
+        if (isStrategy) {
+          if (call.namedArgs.initial_capital !== undefined && strategyOverrides?.initialCapital === undefined) {
+            const ic = toNum(ev(call.namedArgs.initial_capital));
+            if (Number.isFinite(ic) && ic > 0) stratInitialCapital = ic;
+          }
+          if (call.namedArgs.default_qty_type !== undefined && strategyOverrides?.defaultQtyType === undefined) {
+            const qt = String(ev(call.namedArgs.default_qty_type) ?? '');
+            if (qt.includes('percent_of_equity')) stratDefaultQtyType = 'percent_of_equity';
+            else if (qt.includes('cash')) stratDefaultQtyType = 'cash';
+            else if (qt.includes('fixed')) stratDefaultQtyType = 'fixed';
+          }
+          if (call.namedArgs.default_qty_value !== undefined && strategyOverrides?.defaultQtyValue === undefined) {
+            const qv = toNum(ev(call.namedArgs.default_qty_value));
+            if (Number.isFinite(qv) && qv > 0) stratDefaultQtyValue = qv;
+          } else if (strategyOverrides?.defaultQtyValue === undefined) {
+            stratDefaultQtyValue =
+              stratDefaultQtyType === 'percent_of_equity'
+                ? 100
+                : stratDefaultQtyType === 'cash'
+                ? 1000
+                : 1;
+          }
+          if (call.namedArgs.commission_value !== undefined && strategyOverrides?.commissionPct === undefined) {
+            const cv = toNum(ev(call.namedArgs.commission_value));
+            if (Number.isFinite(cv) && cv >= 0) stratCommissionPct = cv;
+          }
+          if (call.namedArgs.currency !== undefined && strategyOverrides?.currency === undefined) {
+            const curRaw = String(ev(call.namedArgs.currency) ?? '').replace(/^currency\./, '');
+            stratCurrency = curRaw && curRaw !== 'NONE' ? curRaw : 'USDT';
+          }
+          stratEquity = stratInitialCapital;
+          barEquityArr.fill(stratInitialCapital);
         }
         return null;
       }
@@ -2344,10 +2472,9 @@ export function executePineScript(
           if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
           const mKey = `${times[i]}:${dir}`;
           if (!stratPos || stratPos.dir !== dir) {
-            if (stratPos) stratTrades.push({ entry: stratPos.entry, exit: closes[i], dir: stratPos.dir });
-            stratPos = { dir, entry: closes[i], id };
-            stratPendingExit = null;
-            if (!stratSeenMarkers.has(mKey)) {
+            if (stratPos) closeStratPos(i, closes[i], commentStr);
+            openStratPos(i, dir, id, closes[i]);
+            if (stratPos && !stratSeenMarkers.has(mKey)) {
               stratSeenMarkers.add(mKey);
               markers.push({
                 time: times[i],
@@ -2360,7 +2487,19 @@ export function executePineScript(
           }
         };
         if (barIdx !== null) runAt(barIdx);
-        else for (let i = 0; i < N; i++) runAt(i);
+        else {
+          for (let i = 0; i < N; i++) {
+            if (stratPos) {
+              if (highs[i] > stratPos.maxHigh) stratPos.maxHigh = highs[i];
+              if (lows[i] < stratPos.minLow) stratPos.minLow = lows[i];
+            }
+            runAt(i);
+            const u = stratPos
+              ? (closes[i] - stratPos.entryPrice) * stratPos.qty * stratPos.dir - stratPos.entryCommission
+              : 0;
+            barEquityArr[i] = stratEquity + u;
+          }
+        }
         return null;
       }
 
@@ -2384,20 +2523,27 @@ export function executePineScript(
         const runAt = (i: number) => {
           if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
           if (stratPos && (isCloseAll || !idFilter || stratPos.id === idFilter)) {
-            stratTrades.push({ entry: stratPos.entry, exit: closes[i], dir: stratPos.dir });
+            const closeDir = stratPos.dir;
+            closeStratPos(i, closes[i], commentStr);
             markers.push({
               time: times[i],
-              position: stratPos.dir === 1 ? 'aboveBar' : 'belowBar',
+              position: closeDir === 1 ? 'aboveBar' : 'belowBar',
               shape: 'circle',
               color: '#FF9800',
               text: commentStr,
             });
-            stratPos = null;
-            stratPendingExit = null;
           }
         };
         if (barIdx !== null) runAt(barIdx);
-        else for (let i = 0; i < N; i++) runAt(i);
+        else {
+          for (let i = 0; i < N; i++) {
+            runAt(i);
+            const u = stratPos
+              ? (closes[i] - stratPos.entryPrice) * stratPos.qty * stratPos.dir - stratPos.entryCommission
+              : 0;
+            barEquityArr[i] = stratEquity + u;
+          }
+        }
         return null;
       }
 
@@ -2934,6 +3080,10 @@ export function executePineScript(
           if (hasStrat) inStrategyBarLoop = true;
           try {
             for (let i = 0; i < N; i++) {
+              if (hasStrat && stratPos) {
+                if (highs[i] > stratPos.maxHigh) stratPos.maxHigh = highs[i];
+                if (lows[i] < stratPos.minLow) stratPos.minLow = lows[i];
+              }
               if (hasStrat && stratPos && stratPendingExit && stratPendingExit.placedBar < i) {
                 const pe = stratPendingExit;
                 if (!pe.fromEntry || pe.fromEntry === stratPos.id) {
@@ -2946,23 +3096,26 @@ export function executePineScript(
                     else if (pe.limit !== undefined && lows[i] <= pe.limit) exitPrice = pe.limit;
                   }
                   if (exitPrice !== null) {
-                    stratTrades.push({ entry: stratPos.entry, exit: exitPrice, dir: stratPos.dir });
+                    const closeDir = stratPos.dir;
+                    closeStratPos(i, exitPrice, pe.comment);
                     markers.push({
                       time: times[i],
-                      position: stratPos.dir === 1 ? 'aboveBar' : 'belowBar',
+                      position: closeDir === 1 ? 'aboveBar' : 'belowBar',
                       shape: 'circle',
                       color: '#FF9800',
                       text: pe.comment,
                     });
-                    stratPos = null;
-                    stratPendingExit = null;
                   }
                 }
               }
               for (const bs of block) execStmtBar(bs, i);
               if (hasStrat) {
-                stratPosSizeArr[i] = stratPos ? stratPos.dir : 0;
-                stratPosAvgPriceArr[i] = stratPos ? stratPos.entry : NaN;
+                stratPosSizeArr[i] = stratPos ? stratPos.dir * stratPos.qty : 0;
+                stratPosAvgPriceArr[i] = stratPos ? stratPos.entryPrice : NaN;
+                const unrealized = stratPos
+                  ? (closes[i] - stratPos.entryPrice) * stratPos.qty * stratPos.dir - stratPos.entryCommission
+                  : 0;
+                barEquityArr[i] = stratEquity + unrealized;
               }
             }
           } finally {
@@ -3007,6 +3160,15 @@ export function executePineScript(
       strategySummary = { trades: stratTrades.length, wins, netPct };
     }
 
+    const strategyReport =
+      isStrategy && N > 0
+        ? buildStrategyReport(stratRawTrades, stratPos, candles, barEquityArr, {
+            initialCapital: stratInitialCapital,
+            commissionPct: stratCommissionPct,
+            currency: stratCurrency,
+          })
+        : undefined;
+
     const tables: PineTableOutput[] = [];
     tableStore.forEach((t) => {
       if (t.cells.size > 0) {
@@ -3039,6 +3201,7 @@ export function executePineScript(
       tables,
       precision,
       strategySummary,
+      strategyReport,
     };
   } catch (err) {
     if (err instanceof PineError) {

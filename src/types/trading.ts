@@ -449,7 +449,7 @@ export interface SymbolInfo {
 }
 
 export type RightPanelTab = 'watchlist' | 'alerts' | 'order' | 'objects' | null;
-export type BottomPanelTab = 'positions' | 'orders' | 'history' | 'alerts' | 'pine';
+export type BottomPanelTab = 'positions' | 'orders' | 'history' | 'alerts' | 'strategy' | 'pine';
 
 export type WatchlistItem =
   | { type: 'symbol'; symbol: string }

@@ -1,10 +1,20 @@
-import React, { useRef } from 'react';
-import { ChevronDown, ChevronUp, Code2, RotateCcw, X } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { BarChart3, ChevronDown, ChevronUp, Code2, Maximize2, Minimize2, RotateCcw, X } from 'lucide-react';
+import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BottomPanelTab } from '../../types/trading';
 import { formatAlertInterval, getAlertConditionMeta } from '../../utils/alerts';
 import { formatCurrency, formatPrice } from '../../utils/indicators';
+import { parsePineHeader } from '../../utils/pineEngine';
 import { PineEditorPanel } from './PineEditorPanel';
+import { StrategyTesterPanel } from './StrategyTesterPanel';
+
+const BUILTIN_STRATEGY_TYPES = new Set([
+  'STRAT_MA_CROSS',
+  'STRAT_RSI',
+  'STRAT_SUPERTREND',
+  'STRAT_BB',
+]);
 
 export const TradingPanel: React.FC = () => {
   const {
@@ -25,9 +35,27 @@ export const TradingPanel: React.FC = () => {
     cancelOrder,
     resetPaperAccount,
     setActiveSymbol,
+    activePaneId,
+    panes,
   } = useTradeStore();
 
   const draggingRef = useRef(false);
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
+  const activeStrategyLabel = useMemo(() => {
+    for (const ind of activePane.indicators) {
+      if (BUILTIN_STRATEGY_TYPES.has(ind.type)) {
+        const meta = INDICATOR_CATALOG.find((c) => c.type === ind.type);
+        return meta?.shortName ?? meta?.name ?? 'Strategy Tester';
+      }
+      if (ind.type === 'PINE' && ind.pineCode) {
+        const hdr = parsePineHeader(ind.pineCode);
+        if (hdr.isStrategy) return ind.pineName || hdr.shortTitle || hdr.title || 'Strategy Tester';
+      }
+    }
+    return 'Strategy Tester';
+  }, [activePane.indicators]);
 
   const unrealizedPnl = positions.reduce((sum, p) => {
     const live = tickers[p.symbol]?.price ?? p.entryPrice;
@@ -61,6 +89,7 @@ export const TradingPanel: React.FC = () => {
     { id: 'orders', label: `Orders (${openOrders.length})` },
     { id: 'history', label: `History (${orderHistory.length})` },
     { id: 'alerts', label: `Alerts Log (${alertLogs.length})` },
+    { id: 'strategy', label: activeStrategyLabel, icon: <BarChart3 size={13} />, alwaysShow: true },
     { id: 'pine', label: 'Pine Editor', icon: <Code2 size={13} />, alwaysShow: true },
   ];
 
@@ -68,13 +97,17 @@ export const TradingPanel: React.FC = () => {
     <section
       className="relative flex w-full shrink-0 flex-col overflow-hidden"
       style={{
-        height: bottomPanelOpen ? `${bottomPanelHeight}px` : '34px',
+        height: bottomPanelOpen
+          ? isMaximized
+            ? 'calc(100vh - 78px)'
+            : `${bottomPanelHeight}px`
+          : '34px',
         backgroundColor: 'var(--tv-bg-panel)',
         borderRadius: '4px',
       }}
     >
       {/* Top resize handle when open */}
-      {bottomPanelOpen && (
+      {bottomPanelOpen && !isMaximized && (
         <div
           className="absolute left-0 right-0 top-0 z-10 h-[4px] cursor-ns-resize hover:bg-[#2962FF]/40"
           onMouseDown={startResize}
@@ -169,6 +202,17 @@ export const TradingPanel: React.FC = () => {
           </button>
           <button
             className="tv-btn h-6 w-6"
+            onClick={() => {
+              if (!bottomPanelOpen) setBottomPanelOpen(true);
+              setIsMaximized((m) => !m);
+            }}
+            title={isMaximized ? 'Restore panel height' : 'Maximize panel'}
+            data-testid="bottom-panel-maximize-btn"
+          >
+            {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+          </button>
+          <button
+            className="tv-btn h-6 w-6"
             onClick={() => setBottomPanelOpen(!bottomPanelOpen)}
             title={bottomPanelOpen ? 'Collapse panel' : 'Expand panel'}
           >
@@ -178,12 +222,17 @@ export const TradingPanel: React.FC = () => {
       </div>
 
       {/* Body */}
+      {bottomPanelOpen && bottomPanelTab === 'strategy' && (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <StrategyTesterPanel />
+        </div>
+      )}
       {bottomPanelOpen && bottomPanelTab === 'pine' && (
         <div className="min-h-0 flex-1 overflow-hidden">
           <PineEditorPanel />
         </div>
       )}
-      {bottomPanelOpen && bottomPanelTab !== 'pine' && (
+      {bottomPanelOpen && bottomPanelTab !== 'pine' && bottomPanelTab !== 'strategy' && (
         <div className="min-h-0 flex-1 overflow-auto">
           {bottomPanelTab === 'positions' && (
             <table className="w-full border-collapse text-left text-[12px] tabular-nums">

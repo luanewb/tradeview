@@ -7,12 +7,21 @@ interface SymbolCandleEntry {
 
 const registry = new Map<string, SymbolCandleEntry>();
 const bySymbolInterval = new Map<string, SymbolCandleEntry>();
+const listeners = new Set<() => void>();
+
+export function subscribeCandles(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
 
 export function setSymbolCandles(symbol: string, candles: Candle[], interval: Interval): void {
   const upper = symbol.toUpperCase();
   const entry: SymbolCandleEntry = { candles, interval };
   registry.set(upper, entry);
   bySymbolInterval.set(`${upper}:${interval}`, entry);
+  listeners.forEach((fn) => fn());
 }
 
 export function getSymbolCandles(symbol: string, interval?: Interval): SymbolCandleEntry | undefined {

@@ -741,12 +741,16 @@ export const useTradeStore = create<TradeStore>()(
           bottomPanelTab,
           bottomPanelOpen: true,
           bottomPanelHeight:
-            bottomPanelTab === 'pine' && s.bottomPanelHeight < 280
+            bottomPanelTab === 'strategy' && s.bottomPanelHeight < 380
+              ? 420
+              : bottomPanelTab === 'pine' && s.bottomPanelHeight < 280
               ? 320
               : s.bottomPanelHeight,
         })),
-      setBottomPanelHeight: (bottomPanelHeight) =>
-        set({ bottomPanelHeight: Math.max(140, Math.min(480, bottomPanelHeight)) }),
+      setBottomPanelHeight: (bottomPanelHeight) => {
+        const maxH = Math.max(680, typeof window !== 'undefined' ? window.innerHeight - 100 : 720);
+        set({ bottomPanelHeight: Math.max(140, Math.min(maxH, bottomPanelHeight)) });
+      },
       setShowBuySellButtons: (showBuySellButtons) => set({ showBuySellButtons }),
       setDemoMode: (isDemoMode) => set({ isDemoMode }),
 
