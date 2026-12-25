@@ -48,7 +48,31 @@ export interface PinePlotOutput {
   style: 'line' | 'histogram' | 'columns' | 'area' | 'stepline' | 'circles' | 'cross';
   color: string;
   lineWidth: number;
+  lineBreak?: boolean;
   data: { time: number; value: number; color?: string }[];
+}
+
+export interface PineTableCell {
+  col: number;
+  row: number;
+  text: string;
+  bgcolor?: string;
+  textColor?: string;
+  textSize?: string;
+  textHalign?: string;
+}
+
+export interface PineTableOutput {
+  id: string;
+  position: string;
+  columns: number;
+  rows: number;
+  bgcolor?: string;
+  borderColor?: string;
+  borderWidth?: number;
+  frameColor?: string;
+  frameWidth?: number;
+  cells: PineTableCell[];
 }
 
 export interface PineHlineOutput {
@@ -80,6 +104,7 @@ export interface PineExecutionResult {
   hlines: PineHlineOutput[];
   markers: PineMarkerOutput[];
   fills: PineFillOutput[];
+  tables: PineTableOutput[];
   precision?: number;
   strategySummary?: { trades: number; wins: number; netPct: number };
 }
@@ -658,7 +683,27 @@ function buildLogicalLines(code: string): LogicalLine[] {
   return result;
 }
 
-const TYPE_KEYWORDS = new Set(['int', 'float', 'bool', 'string', 'color', 'series', 'simple', 'const', 'input']);
+const TYPE_KEYWORDS = new Set([
+  'int',
+  'float',
+  'bool',
+  'string',
+  'color',
+  'series',
+  'simple',
+  'const',
+  'input',
+  'table',
+  'line',
+  'label',
+  'box',
+  'linefill',
+  'polyline',
+  'chart.point',
+  'array',
+  'matrix',
+  'map',
+]);
 
 function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: number): { stmts: Stmt[]; nextIdx: number } {
   const stmts: Stmt[] = [];
@@ -785,14 +830,14 @@ function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: numb
       continue;
     }
 
-    // Variable declaration / reassignment: [var] [type] name =|:= expr
+    // Variable declaration / reassignment: [var] [type...] name =|:= expr
     let offset = 0;
     let isVar = false;
     if (toks[offset]?.type === 'ident' && (toks[offset].val === 'var' || toks[offset].val === 'varip')) {
       isVar = true;
       offset++;
     }
-    if (toks[offset]?.type === 'ident' && TYPE_KEYWORDS.has(toks[offset].val) && toks[offset + 1]?.type === 'ident') {
+    while (toks[offset]?.type === 'ident' && TYPE_KEYWORDS.has(toks[offset].val) && toks[offset + 1]?.type === 'ident') {
       offset++;
     }
     if (
@@ -1043,7 +1088,7 @@ function extractInputDef(
   }
   // Legacy input()
   if (typeof defVal === 'boolean') {
-    return { id, title: titleStr, type: 'bool', defaultValue: defVal };
+    return { id, title: titleStr, type: 'bool', defaultValue: defVal, ...extra };
   }
   if (typeof defVal === 'number') {
     return {
@@ -1051,6 +1096,7 @@ function extractInputDef(
       title: titleStr,
       type: Number.isInteger(defVal) ? 'int' : 'float',
       defaultValue: defVal,
+      ...extra,
     };
   }
   if (typeof defVal === 'string') {
@@ -1061,12 +1107,13 @@ function extractInputDef(
         type: 'source',
         defaultValue: defVal,
         options: ['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4'],
+        ...extra,
       };
     }
     if (defVal.startsWith('#')) {
-      return { id, title: titleStr, type: 'color', defaultValue: defVal };
+      return { id, title: titleStr, type: 'color', defaultValue: defVal, ...extra };
     }
-    return { id, title: titleStr, type: 'string', defaultValue: defVal };
+    return { id, title: titleStr, type: 'string', defaultValue: defVal, ...extra };
   }
   return null;
 }
@@ -1258,6 +1305,21 @@ export function executePineScript(
   const fills: PineFillOutput[] = [];
   const plotHandles = new Map<string, { time: number; value: number }[]>();
   const hlineHandles = new Map<string, number>();
+  const tableStore = new Map<
+    string,
+    {
+      id: string;
+      position: string;
+      columns: number;
+      rows: number;
+      bgcolor?: string;
+      borderColor?: string;
+      borderWidth?: number;
+      frameColor?: string;
+      frameWidth?: number;
+      cells: Map<string, PineTableCell>;
+    }
+  >();
   let title = 'Pine Script';
   let shortTitle = '';
   let isStrategy = false;
@@ -1277,6 +1339,7 @@ export function executePineScript(
     hlines,
     markers,
     fills,
+    tables: [],
     precision,
   });
 
@@ -1294,6 +1357,7 @@ export function executePineScript(
     const closes = candles.map((c) => c.close);
     const volumes = candles.map((c) => c.volume);
     const times = candles.map((c) => c.time);
+    const timesMs = candles.map((c) => (c.time < 1e12 ? c.time * 1000 : c.time));
     const barIndices = candles.map((_, i) => i);
     const hl2 = candles.map((c) => (c.high + c.low) / 2);
     const hlc3 = candles.map((c) => (c.high + c.low + c.close) / 3);
@@ -1306,17 +1370,34 @@ export function executePineScript(
       low: lows,
       close: closes,
       volume: volumes,
-      time: times,
+      time: timesMs,
       bar_index: barIndices,
       hl2,
       hlc3,
       ohlc4,
       hlcc4,
+      'barstate.isfirst': candles.map((_, i) => i === 0),
+      'barstate.islast': candles.map((_, i) => i === N - 1),
+      'barstate.ishistory': candles.map((_, i) => i < N - 1),
+      'barstate.isrealtime': candles.map((_, i) => i === N - 1),
+      'barstate.isconfirmed': candles.map(() => true),
+      'barstate.isnew': candles.map(() => true),
+      'barstate.islastconfirmedhistory': candles.map((_, i) => i === N - 1),
     };
 
     const userFuncs: Record<string, { params: string[]; body: Stmt[] }> = {};
     const stratTrades: { entry: number; exit: number; dir: 1 | -1 }[] = [];
     let stratPos: { dir: 1 | -1; entry: number; id: string } | null = null;
+    const stratPosSizeArr = new Array<number>(N).fill(0);
+    const stratPosAvgPriceArr = new Array<number>(N).fill(NaN);
+    let inStrategyBarLoop = false;
+    let stratPendingExit: {
+      fromEntry?: string;
+      stop?: number;
+      limit?: number;
+      comment: string;
+      placedBar: number;
+    } | null = null;
     const stratSeenMarkers = new Set<string>();
 
     const sourceByName = (name: string): number[] => {
@@ -1333,8 +1414,20 @@ export function executePineScript(
       }
     };
 
-    // Resolve constant identifiers (color.*, plot.style_*, etc.)
+    // Resolve constant identifiers (color.*, plot.style_*, strategy.*, etc.)
     const resolveIdent = (name: string, barIdx: number | null): Val => {
+      if (name === 'strategy.position_size') {
+        if (barIdx !== null) {
+          return inStrategyBarLoop ? (stratPos ? stratPos.dir : 0) : (stratPosSizeArr[barIdx] ?? 0);
+        }
+        return stratPosSizeArr;
+      }
+      if (name === 'strategy.position_avg_price') {
+        if (barIdx !== null) {
+          return inStrategyBarLoop ? (stratPos ? stratPos.entry : NaN) : (stratPosAvgPriceArr[barIdx] ?? NaN);
+        }
+        return stratPosAvgPriceArr;
+      }
       if (name in env) {
         const v = env[name];
         if (barIdx !== null && isArraySeries(v)) return v[barIdx] ?? null;
@@ -1347,10 +1440,22 @@ export function executePineScript(
       if (name in HLINE_STYLE_MAP) return name;
       if (name in SHAPE_MAP) return name;
       if (name in LOCATION_MAP) return name;
-      if (name.startsWith('format.') || name.startsWith('display.')) return name;
       if (name === 'strategy.long') return 'long';
       if (name === 'strategy.short') return 'short';
-      if (name === 'size.auto' || name === 'size.small' || name === 'size.tiny' || name === 'size.normal' || name === 'size.large') {
+      if (
+        name.startsWith('format.') ||
+        name.startsWith('display.') ||
+        name.startsWith('position.') ||
+        name.startsWith('currency.') ||
+        name.startsWith('strategy.') ||
+        name.startsWith('size.') ||
+        name.startsWith('text.') ||
+        name.startsWith('extend.') ||
+        name.startsWith('xloc.') ||
+        name.startsWith('yloc.') ||
+        name.startsWith('line.style_') ||
+        name.startsWith('label.style_')
+      ) {
         return name;
       }
       if (name === 'na') return null;
@@ -1508,6 +1613,156 @@ export function executePineScript(
         const x = arg(0);
         if (barIdx === null && isArraySeries(x)) return x.map((v) => isNaVal(v));
         return isNaVal(x);
+      }
+
+      // timestamp(...) -> Unix ms (Pine Script v5 standard)
+      if (name === 'timestamp') {
+        const pickScalar = (v: Val): Val => (isArraySeries(v) ? v[v.length - 1] : v);
+        const parseTzOffsetMs = (tz: string): number => {
+          const s = tz.trim().toUpperCase();
+          if (!s || s === 'UTC' || s === 'GMT' || s === 'Z') return 0;
+          const m = s.match(/^(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$/);
+          if (!m) return 0;
+          const sign = m[1] === '-' ? -1 : 1;
+          const hrs = parseInt(m[2], 10) || 0;
+          const mins = parseInt(m[3] ?? '0', 10) || 0;
+          return sign * (hrs * 60 + mins) * 60 * 1000;
+        };
+        const hasNamed =
+          'year' in call.namedArgs ||
+          'month' in call.namedArgs ||
+          'day' in call.namedArgs ||
+          'hour' in call.namedArgs ||
+          'minute' in call.namedArgs ||
+          'second' in call.namedArgs ||
+          'timezone' in call.namedArgs;
+
+        if (!hasNamed && call.posArgs.length === 1) {
+          const sVal = pickScalar(ev(call.posArgs[0]));
+          const parsed = typeof sVal === 'string' ? Date.parse(sVal) : toNum(sVal);
+          return Number.isFinite(parsed) ? parsed : NaN;
+        }
+        let tzOffsetMs = 0;
+        let year = 1970;
+        let month = 1;
+        let day = 1;
+        let hour = 0;
+        let minute = 0;
+        let second = 0;
+
+        if (hasNamed) {
+          if ('timezone' in call.namedArgs) {
+            const tz = pickScalar(ev(call.namedArgs.timezone));
+            if (typeof tz === 'string') tzOffsetMs = parseTzOffsetMs(tz);
+          }
+          if ('year' in call.namedArgs) year = Math.round(toNum(pickScalar(ev(call.namedArgs.year))));
+          if ('month' in call.namedArgs) month = Math.round(toNum(pickScalar(ev(call.namedArgs.month))));
+          if ('day' in call.namedArgs) day = Math.round(toNum(pickScalar(ev(call.namedArgs.day))));
+          if ('hour' in call.namedArgs) hour = Math.round(toNum(pickScalar(ev(call.namedArgs.hour))));
+          if ('minute' in call.namedArgs) minute = Math.round(toNum(pickScalar(ev(call.namedArgs.minute))));
+          if ('second' in call.namedArgs) second = Math.round(toNum(pickScalar(ev(call.namedArgs.second))));
+        } else {
+          const firstVal = pickScalar(ev(call.posArgs[0]));
+          let pIdx = 0;
+          if (typeof firstVal === 'string') {
+            tzOffsetMs = parseTzOffsetMs(firstVal);
+            pIdx = 1;
+          }
+          if (call.posArgs[pIdx]) year = Math.round(toNum(pickScalar(ev(call.posArgs[pIdx]))));
+          if (call.posArgs[pIdx + 1]) month = Math.round(toNum(pickScalar(ev(call.posArgs[pIdx + 1]))));
+          if (call.posArgs[pIdx + 2]) day = Math.round(toNum(pickScalar(ev(call.posArgs[pIdx + 2]))));
+          if (call.posArgs[pIdx + 3]) hour = Math.round(toNum(pickScalar(ev(call.posArgs[pIdx + 3]))));
+          if (call.posArgs[pIdx + 4]) minute = Math.round(toNum(pickScalar(ev(call.posArgs[pIdx + 4]))));
+          if (call.posArgs[pIdx + 5]) second = Math.round(toNum(pickScalar(ev(call.posArgs[pIdx + 5]))));
+        }
+        if (![year, month, day, hour, minute, second].every(Number.isFinite)) return NaN;
+        return Date.UTC(year, month - 1, day, hour, minute, second) - tzOffsetMs;
+      }
+
+      // str.* string helpers
+      if (name.startsWith('str.')) {
+        const sfn = name.slice(4);
+        const fmtSingle = (v: Val, fmt?: string): string => {
+          if (v === null || v === undefined) return 'NaN';
+          if (typeof v === 'string') return v;
+          if (typeof v === 'boolean') return v ? 'true' : 'false';
+          if (typeof v === 'number') {
+            if (!Number.isFinite(v)) return 'NaN';
+            if (fmt === 'format.percent') return `${(v * 100).toFixed(2)}%`;
+            if (fmt) {
+              const dotMatch = fmt.match(/\.(#+|0+)/);
+              if (dotMatch) {
+                const dec = dotMatch[1].length;
+                const s = v.toFixed(dec);
+                return dotMatch[1].startsWith('#') ? s.replace(/\.?0+$/, '') : s;
+              }
+            }
+            return String(v);
+          }
+          return String(v);
+        };
+        if (sfn === 'tostring') {
+          const val = arg(0, 'value');
+          const fmtRaw = arg(1, 'format');
+          const fmt = typeof fmtRaw === 'string' ? fmtRaw : undefined;
+          if (barIdx === null && isArraySeries(val)) {
+            return val.map((item) => fmtSingle(item, fmt));
+          }
+          return fmtSingle(val, fmt);
+        }
+        if (sfn === 'tonumber') {
+          const val = arg(0, 'string');
+          if (barIdx === null && isArraySeries(val)) {
+            return val.map((item) => {
+              const n = Number(item);
+              return Number.isFinite(n) ? n : NaN;
+            });
+          }
+          const n = Number(val);
+          return Number.isFinite(n) ? n : NaN;
+        }
+        if (sfn === 'length') {
+          const val = arg(0, 'string');
+          if (barIdx === null && isArraySeries(val)) return val.map((item) => String(item ?? '').length);
+          return String(val ?? '').length;
+        }
+        if (sfn === 'contains') {
+          const srcV = arg(0, 'source');
+          const subV = arg(1, 'str');
+          if (barIdx === null && (isArraySeries(srcV) || isArraySeries(subV))) {
+            const sa = asAnyArray(srcV, N);
+            const sb = asAnyArray(subV, N);
+            return barIndices.map((_, i) => String(sa[i] ?? '').includes(String(sb[i] ?? '')));
+          }
+          return String(srcV ?? '').includes(String(subV ?? ''));
+        }
+        if (sfn === 'upper') {
+          const val = arg(0, 'source');
+          if (barIdx === null && isArraySeries(val)) return val.map((item) => String(item ?? '').toUpperCase());
+          return String(val ?? '').toUpperCase();
+        }
+        if (sfn === 'lower') {
+          const val = arg(0, 'source');
+          if (barIdx === null && isArraySeries(val)) return val.map((item) => String(item ?? '').toLowerCase());
+          return String(val ?? '').toLowerCase();
+        }
+        if (sfn === 'replace' || sfn === 'replace_all') {
+          const srcStr = String(arg(0, 'source') ?? '');
+          const tgt = String(arg(1, 'target') ?? '');
+          const repl = String(arg(2, 'replacement') ?? '');
+          return sfn === 'replace_all' ? srcStr.split(tgt).join(repl) : srcStr.replace(tgt, repl);
+        }
+        if (sfn === 'format') {
+          const tpl = String(arg(0, 'formatString') ?? '');
+          const rest = call.posArgs.slice(1).map((e) => {
+            const rv = ev(e);
+            return isArraySeries(rv) ? rv[rv.length - 1] : rv;
+          });
+          return tpl.replace(/\{(\d+)(?:,[^}]*)?\}/g, (_, idxStr) => {
+            const idx = parseInt(idxStr, 10);
+            return idx < rest.length ? fmtSingle(rest[idx]) : '';
+          });
+        }
       }
 
       // Helper for full-series ta.* calls (returns length-N array or scalar at barIdx)
@@ -1921,6 +2176,7 @@ export function executePineScript(
             style,
             color: lastColor,
             lineWidth: lw,
+            lineBreak: stRaw === 'plot.style_linebr' ? true : undefined,
             data,
           });
         }
@@ -2081,6 +2337,8 @@ export function executePineScript(
         const id = String(arg(0, 'id') ?? 'Entry');
         const dirRaw = String(arg(1, 'direction') ?? 'long');
         const dir: 1 | -1 = dirRaw === 'short' ? -1 : 1;
+        const commentRaw = call.namedArgs.comment !== undefined ? ev(call.namedArgs.comment) : undefined;
+        const commentStr = typeof commentRaw === 'string' && commentRaw ? commentRaw : id;
         const whenExpr = call.namedArgs.when;
         const runAt = (i: number) => {
           if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
@@ -2088,6 +2346,7 @@ export function executePineScript(
           if (!stratPos || stratPos.dir !== dir) {
             if (stratPos) stratTrades.push({ entry: stratPos.entry, exit: closes[i], dir: stratPos.dir });
             stratPos = { dir, entry: closes[i], id };
+            stratPendingExit = null;
             if (!stratSeenMarkers.has(mKey)) {
               stratSeenMarkers.add(mKey);
               markers.push({
@@ -2095,7 +2354,7 @@ export function executePineScript(
                 position: dir === 1 ? 'belowBar' : 'aboveBar',
                 shape: dir === 1 ? 'arrowUp' : 'arrowDown',
                 color: dir === 1 ? '#089981' : '#F23645',
-                text: id,
+                text: commentStr,
               });
             }
           }
@@ -2106,19 +2365,35 @@ export function executePineScript(
       }
 
       if (name === 'strategy.close' || name === 'strategy.close_all') {
+        const isCloseAll = name === 'strategy.close_all';
+        const idRaw = !isCloseAll ? arg(0, 'id') : undefined;
+        const idFilter = idRaw !== undefined && idRaw !== null ? String(idRaw) : '';
+        const commentRaw = isCloseAll
+          ? call.namedArgs.comment !== undefined
+            ? ev(call.namedArgs.comment)
+            : call.posArgs[0] !== undefined
+            ? ev(call.posArgs[0])
+            : undefined
+          : call.namedArgs.comment !== undefined
+          ? ev(call.namedArgs.comment)
+          : call.posArgs[1] !== undefined
+          ? ev(call.posArgs[1])
+          : undefined;
+        const commentStr = typeof commentRaw === 'string' && commentRaw ? commentRaw : 'Exit';
         const whenExpr = call.namedArgs.when;
         const runAt = (i: number) => {
           if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
-          if (stratPos) {
+          if (stratPos && (isCloseAll || !idFilter || stratPos.id === idFilter)) {
             stratTrades.push({ entry: stratPos.entry, exit: closes[i], dir: stratPos.dir });
             markers.push({
               time: times[i],
               position: stratPos.dir === 1 ? 'aboveBar' : 'belowBar',
               shape: 'circle',
               color: '#FF9800',
-              text: 'Exit',
+              text: commentStr,
             });
             stratPos = null;
+            stratPendingExit = null;
           }
         };
         if (barIdx !== null) runAt(barIdx);
@@ -2126,9 +2401,122 @@ export function executePineScript(
         return null;
       }
 
+      if (name === 'strategy.exit') {
+        const id = String(arg(0, 'id') ?? 'Exit');
+        const fromEntryRaw = arg(1, 'from_entry');
+        const fromEntry = typeof fromEntryRaw === 'string' && fromEntryRaw ? fromEntryRaw : undefined;
+        const stopVal = call.namedArgs.stop !== undefined ? toNum(ev(call.namedArgs.stop)) : NaN;
+        const limitVal = call.namedArgs.limit !== undefined ? toNum(ev(call.namedArgs.limit)) : NaN;
+        const commentRaw = call.namedArgs.comment !== undefined ? ev(call.namedArgs.comment) : undefined;
+        const commentStr = typeof commentRaw === 'string' && commentRaw ? commentRaw : id;
+        if (barIdx !== null && (Number.isFinite(stopVal) || Number.isFinite(limitVal))) {
+          stratPendingExit = {
+            fromEntry,
+            stop: Number.isFinite(stopVal) ? stopVal : undefined,
+            limit: Number.isFinite(limitVal) ? limitVal : undefined,
+            comment: commentStr,
+            placedBar: barIdx,
+          };
+        }
+        return null;
+      }
+
+      // table.* support (builds overlay table rendered on chart)
+      if (name === 'table.new') {
+        const pickScalar = (v: Val): Val => (isArraySeries(v) ? v[barIdx ?? v.length - 1] : v);
+        const pos = String(pickScalar(arg(0, 'position')) ?? 'position.top_right');
+        const columns = Math.max(1, Math.round(toNum(pickScalar(arg(1, 'columns'))) || 1));
+        const rows = Math.max(1, Math.round(toNum(pickScalar(arg(2, 'rows'))) || 1));
+        const bgRaw = pickScalar(arg(3, 'bgcolor'));
+        const frameColorRaw = pickScalar(arg(4, 'frame_color'));
+        const frameWidthRaw = pickScalar(arg(5, 'frame_width'));
+        const borderWidthRaw = pickScalar(arg(6, 'border_width'));
+        const borderColorRaw = pickScalar(arg(7, 'border_color'));
+        const tid = `__pine_table_${tableStore.size}`;
+        tableStore.set(tid, {
+          id: tid,
+          position: pos,
+          columns,
+          rows,
+          bgcolor: typeof bgRaw === 'string' && bgRaw ? bgRaw : undefined,
+          frameColor: typeof frameColorRaw === 'string' && frameColorRaw ? frameColorRaw : undefined,
+          frameWidth: Number.isFinite(toNum(frameWidthRaw)) ? toNum(frameWidthRaw) : undefined,
+          borderWidth: Number.isFinite(toNum(borderWidthRaw)) ? toNum(borderWidthRaw) : undefined,
+          borderColor: typeof borderColorRaw === 'string' && borderColorRaw ? borderColorRaw : undefined,
+          cells: new Map<string, PineTableCell>(),
+        });
+        return tid;
+      }
+
+      if (name === 'table.cell') {
+        const pickScalar = (v: Val): Val => (isArraySeries(v) ? v[barIdx ?? v.length - 1] : v);
+        const tid = String(pickScalar(arg(0, 'table_id')) ?? '');
+        const tbl = tableStore.get(tid);
+        if (!tbl) return null;
+        const col = Math.max(0, Math.round(toNum(pickScalar(arg(1, 'column'))) || 0));
+        const row = Math.max(0, Math.round(toNum(pickScalar(arg(2, 'row'))) || 0));
+        const txtRaw = pickScalar(arg(3, 'text'));
+        const textColorRaw = pickScalar(arg(5, 'text_color'));
+        const textHalignRaw = pickScalar(arg(6, 'text_halign'));
+        const textSizeRaw = pickScalar(arg(8, 'text_size'));
+        const bgcolorRaw = pickScalar(arg(9, 'bgcolor'));
+        tbl.cells.set(`${row}:${col}`, {
+          col,
+          row,
+          text: txtRaw === null || txtRaw === undefined ? '' : String(txtRaw),
+          bgcolor: typeof bgcolorRaw === 'string' && bgcolorRaw ? bgcolorRaw : undefined,
+          textColor: typeof textColorRaw === 'string' && textColorRaw ? textColorRaw : undefined,
+          textSize: typeof textSizeRaw === 'string' && textSizeRaw ? textSizeRaw : undefined,
+          textHalign: typeof textHalignRaw === 'string' && textHalignRaw ? textHalignRaw : undefined,
+        });
+        return null;
+      }
+
+      if (name === 'table.clear') {
+        const pickScalar = (v: Val): Val => (isArraySeries(v) ? v[barIdx ?? v.length - 1] : v);
+        const tid = String(pickScalar(arg(0, 'table_id')) ?? '');
+        const tbl = tableStore.get(tid);
+        if (tbl) tbl.cells.clear();
+        return null;
+      }
+
+      if (name === 'table.delete') {
+        const pickScalar = (v: Val): Val => (isArraySeries(v) ? v[barIdx ?? v.length - 1] : v);
+        const tid = String(pickScalar(arg(0, 'table_id')) ?? '');
+        tableStore.delete(tid);
+        return null;
+      }
+
+      if (name.startsWith('table.cell_set_')) {
+        const pickScalar = (v: Val): Val => (isArraySeries(v) ? v[barIdx ?? v.length - 1] : v);
+        const tid = String(pickScalar(arg(0, 'table_id')) ?? '');
+        const tbl = tableStore.get(tid);
+        if (!tbl) return null;
+        const col = Math.max(0, Math.round(toNum(pickScalar(arg(1, 'column'))) || 0));
+        const row = Math.max(0, Math.round(toNum(pickScalar(arg(2, 'row'))) || 0));
+        const key = `${row}:${col}`;
+        const existing = tbl.cells.get(key) ?? { col, row, text: '' };
+        const namedKeyMap: Record<string, string> = {
+          'table.cell_set_text': 'text',
+          'table.cell_set_bgcolor': 'bgcolor',
+          'table.cell_set_text_color': 'text_color',
+          'table.cell_set_text_size': 'text_size',
+          'table.cell_set_text_halign': 'text_halign',
+        };
+        const valExpr = call.namedArgs[namedKeyMap[name]] ?? call.posArgs[3];
+        const val = pickScalar(ev(valExpr));
+        if (name === 'table.cell_set_text') existing.text = val === null || val === undefined ? '' : String(val);
+        else if (name === 'table.cell_set_bgcolor' && typeof val === 'string') existing.bgcolor = val;
+        else if (name === 'table.cell_set_text_color' && typeof val === 'string') existing.textColor = val;
+        else if (name === 'table.cell_set_text_size' && typeof val === 'string') existing.textSize = val;
+        else if (name === 'table.cell_set_text_halign' && typeof val === 'string') existing.textHalign = val;
+        tbl.cells.set(key, existing);
+        return null;
+      }
+
       // Gracefully ignore unsupported visual/alert functions
       if (
-        ['bgcolor', 'barcolor', 'alertcondition', 'alert', 'strategy.exit', 'hline', 'max_bars_back', 'label.new', 'line.new'].includes(name) ||
+        ['bgcolor', 'barcolor', 'alertcondition', 'alert', 'hline', 'max_bars_back', 'label.new', 'line.new'].includes(name) ||
         name.startsWith('table.') ||
         name.startsWith('box.') ||
         name.startsWith('label.') ||
@@ -2212,6 +2600,54 @@ export function executePineScript(
         case 'call':
           return evalCall(e, barIdx, assignTarget);
       }
+    };
+
+    const exprHasStrategyOps = (e: Expr): boolean => {
+      switch (e.kind) {
+        case 'ident':
+          return e.name === 'strategy.position_size' || e.name === 'strategy.position_avg_price';
+        case 'unary':
+          return exprHasStrategyOps(e.arg);
+        case 'binary':
+          return exprHasStrategyOps(e.left) || exprHasStrategyOps(e.right);
+        case 'ternary':
+          return exprHasStrategyOps(e.cond) || exprHasStrategyOps(e.thenE) || exprHasStrategyOps(e.elseE);
+        case 'index':
+          return exprHasStrategyOps(e.target) || exprHasStrategyOps(e.offset);
+        case 'array':
+          return e.items.some(exprHasStrategyOps);
+        case 'call':
+          return (
+            e.name === 'strategy.entry' ||
+            e.name === 'strategy.close' ||
+            e.name === 'strategy.close_all' ||
+            e.name === 'strategy.exit' ||
+            e.posArgs.some(exprHasStrategyOps) ||
+            Object.values(e.namedArgs).some(exprHasStrategyOps)
+          );
+        default:
+          return false;
+      }
+    };
+
+    const stmtHasStrategyOps = (list: Stmt[]): boolean => {
+      for (const s of list) {
+        if (s.kind === 'assign' || s.kind === 'tupleAssign' || s.kind === 'expr') {
+          if (exprHasStrategyOps(s.expr)) return true;
+        } else if (s.kind === 'if') {
+          for (const br of s.branches) {
+            if (br.cond && exprHasStrategyOps(br.cond)) return true;
+            if (stmtHasStrategyOps(br.body)) return true;
+          }
+        } else if (s.kind === 'switch') {
+          if (s.subject && exprHasStrategyOps(s.subject)) return true;
+          for (const c of s.cases) {
+            if (c.match && exprHasStrategyOps(c.match)) return true;
+            if (stmtHasStrategyOps(c.body)) return true;
+          }
+        }
+      }
+      return false;
     };
 
     const isStatefulStmt = (s: Stmt): boolean => {
@@ -2415,7 +2851,7 @@ export function executePineScript(
         }
 
         // Fast-path: invariant `if` (e.g. `if calculateDivergence` driven by input.bool)
-        if (s.kind === 'if') {
+        if (s.kind === 'if' && !stmtHasStrategyOps([s])) {
           const branchConds: { inv: boolean; val: boolean }[] = [];
           let allInvariant = true;
           for (const br of s.branches) {
@@ -2494,8 +2930,43 @@ export function executePineScript(
           names.forEach((nm) => {
             if (!isArraySeries(env[nm])) env[nm] = new Array<Val>(N).fill(null);
           });
-          for (let i = 0; i < N; i++) {
-            for (const bs of block) execStmtBar(bs, i);
+          const hasStrat = stmtHasStrategyOps(block);
+          if (hasStrat) inStrategyBarLoop = true;
+          try {
+            for (let i = 0; i < N; i++) {
+              if (hasStrat && stratPos && stratPendingExit && stratPendingExit.placedBar < i) {
+                const pe = stratPendingExit;
+                if (!pe.fromEntry || pe.fromEntry === stratPos.id) {
+                  let exitPrice: number | null = null;
+                  if (stratPos.dir === 1) {
+                    if (pe.stop !== undefined && lows[i] <= pe.stop) exitPrice = pe.stop;
+                    else if (pe.limit !== undefined && highs[i] >= pe.limit) exitPrice = pe.limit;
+                  } else {
+                    if (pe.stop !== undefined && highs[i] >= pe.stop) exitPrice = pe.stop;
+                    else if (pe.limit !== undefined && lows[i] <= pe.limit) exitPrice = pe.limit;
+                  }
+                  if (exitPrice !== null) {
+                    stratTrades.push({ entry: stratPos.entry, exit: exitPrice, dir: stratPos.dir });
+                    markers.push({
+                      time: times[i],
+                      position: stratPos.dir === 1 ? 'aboveBar' : 'belowBar',
+                      shape: 'circle',
+                      color: '#FF9800',
+                      text: pe.comment,
+                    });
+                    stratPos = null;
+                    stratPendingExit = null;
+                  }
+                }
+              }
+              for (const bs of block) execStmtBar(bs, i);
+              if (hasStrat) {
+                stratPosSizeArr[i] = stratPos ? stratPos.dir : 0;
+                stratPosAvgPriceArr[i] = stratPos ? stratPos.entry : NaN;
+              }
+            }
+          } finally {
+            if (hasStrat) inStrategyBarLoop = false;
           }
           continue;
         }
@@ -2536,6 +3007,24 @@ export function executePineScript(
       strategySummary = { trades: stratTrades.length, wins, netPct };
     }
 
+    const tables: PineTableOutput[] = [];
+    tableStore.forEach((t) => {
+      if (t.cells.size > 0) {
+        tables.push({
+          id: t.id,
+          position: t.position,
+          columns: t.columns,
+          rows: t.rows,
+          bgcolor: t.bgcolor,
+          borderColor: t.borderColor,
+          borderWidth: t.borderWidth,
+          frameColor: t.frameColor,
+          frameWidth: t.frameWidth,
+          cells: Array.from(t.cells.values()),
+        });
+      }
+    });
+
     return {
       ok: true,
       title,
@@ -2547,6 +3036,7 @@ export function executePineScript(
       hlines,
       markers,
       fills,
+      tables,
       precision,
       strategySummary,
     };

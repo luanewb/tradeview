@@ -105,7 +105,12 @@ import {
   getPricePrecision,
   type LinePoint,
 } from '../../utils/indicators';
-import { executePineScript, parsePineHeader, type PineFillOutput } from '../../utils/pineEngine';
+import {
+  executePineScript,
+  parsePineHeader,
+  type PineFillOutput,
+  type PineTableOutput,
+} from '../../utils/pineEngine';
 import {
   applyHexOpacity,
   applyIndicatorSource,
@@ -308,6 +313,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     });
     const [paneTops, setPaneTops] = useState<number[]>([0]);
     const [subPaneInds, setSubPaneInds] = useState<{ indicatorId: string; paneIndex: number }[]>([]);
+    const [pineTables, setPineTables] = useState<{ indicatorId: string; table: PineTableOutput }[]>([]);
     const [indicatorMetaVersion, setIndicatorMetaVersion] = useState(0);
     const [openMoreIndId, setOpenMoreIndId] = useState<string | null>(null);
 
@@ -732,6 +738,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const paneFactors: { idx: number; factor: number }[] = [];
         const mainMarkers: SeriesMarker<Time>[] = [];
         const subPaneMapping: { indicatorId: string; paneIndex: number }[] = [];
+        const collectedTables: { indicatorId: string; table: PineTableOutput }[] = [];
 
         const attachFills = (series: ISeriesApi<SeriesType> | null, fills: PineFillOutput[]) => {
           if (!series || fills.length === 0) return;
@@ -809,7 +816,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             defaultWidth = 1,
             defaultStyle: 'solid' | 'dashed' | 'dotted' = 'solid',
             defaultPlotType: 'line' | 'stepline' | 'area' | 'columns' | 'histogram' | 'circles' = 'line',
-            precOverride?: number
+            precOverride?: number,
+            lineBreak?: boolean
           ): ISeriesApi<SeriesType> | null => {
             const sc = ind.plotStyles?.[slotKey];
             if (sc?.visible === false) return null;
@@ -878,7 +886,24 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 },
                 pIdx
               );
-              lns.setData(sanitizeLineData(pts));
+              const clean = sanitizeLineData(pts);
+              if (lineBreak && clean.length > 0 && (pType === 'line' || pType === 'stepline')) {
+                const byTime = new Map<number, { time: Time; value: number; color?: string }>();
+                for (const pt of clean) byTime.set(Number(pt.time), pt);
+                const firstT = Number(clean[0].time);
+                const lastT = Number(clean[clean.length - 1].time);
+                const gapped: ({ time: Time; value: number; color?: string } | { time: Time })[] = [];
+                let prevT = -Infinity;
+                for (const c of candles) {
+                  if (c.time < firstT || c.time > lastT || c.time <= prevT) continue;
+                  prevT = c.time;
+                  const hit = byTime.get(c.time);
+                  gapped.push(hit ?? { time: c.time as Time });
+                }
+                lns.setData(gapped);
+              } else {
+                lns.setData(clean);
+              }
               s = lns;
             }
             trackValues(slotKey, pts, color, prec);
@@ -1322,7 +1347,17 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 | 'columns'
                 | 'histogram'
                 | 'circles';
-              const s = addStyledLine(pIdx, slotKey, pl.data, pl.color, pl.lineWidth, 'solid', defType, pinePrec);
+              const s = addStyledLine(
+                pIdx,
+                slotKey,
+                pl.data,
+                pl.color,
+                pl.lineWidth,
+                'solid',
+                defType,
+                pinePrec,
+                pl.lineBreak
+              );
               if (s) {
                 if (!firstSeries) {
                   firstSeries = s;
@@ -1360,6 +1395,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               paneFactors.push({ idx: pIdx, factor: 0.26 });
               subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
             }
+
+            if (res.tables && res.tables.length > 0) {
+              for (const tbl of res.tables) {
+                collectedTables.push({ indicatorId: ind.id, table: tbl });
+              }
+            }
           }
 
           if (valTracks.length > 0) indicatorValuesRef.current.set(ind.id, valTracks);
@@ -1390,6 +1431,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
         }
         setSubPaneInds(subPaneMapping);
+        setPineTables(collectedTables);
         setIndicatorMetaVersion((v) => v + 1);
         window.requestAnimationFrame(() => {
           measurePane0();
@@ -2316,6 +2358,95 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 style={{ top: `${top + 6}px` }}
               >
                 {renderIndicatorChip(ind)}
+              </div>
+            );
+          })}
+
+          {pineTables.map(({ indicatorId, table }, ti) => {
+            const pos = (table.position || 'position.top_right').replace('position.', '');
+            const isTop = pos.startsWith('top_');
+            const isMid = pos.startsWith('middle_');
+            const isLeft = pos.endsWith('_left');
+            const isCenter = pos.endsWith('_center');
+            const safeRight = (chartInsets.right || 56) + 12;
+            const safeBottom = (chartInsets.bottom || 26) + 12;
+            const posStyle: React.CSSProperties = {};
+            if (isTop) posStyle.top = '8px';
+            else if (isMid) posStyle.top = '50%';
+            else posStyle.bottom = `${safeBottom}px`;
+
+            if (isLeft) posStyle.left = '8px';
+            else if (isCenter) posStyle.left = '50%';
+            else posStyle.right = `${safeRight}px`;
+
+            if (isMid && isCenter) posStyle.transform = 'translate(-50%, -50%)';
+            else if (isMid) posStyle.transform = 'translateY(-50%)';
+            else if (isCenter) posStyle.transform = 'translateX(-50%)';
+
+            const cellMap = new Map(table.cells.map((c) => [`${c.row}:${c.col}`, c]));
+            const fontSizeFor = (sz?: string): string => {
+              switch (sz) {
+                case 'size.tiny':
+                  return '9.5px';
+                case 'size.small':
+                  return '11px';
+                case 'size.normal':
+                  return '12px';
+                case 'size.large':
+                  return '14px';
+                case 'size.huge':
+                  return '16px';
+                default:
+                  return '11px';
+              }
+            };
+            const alignFor = (al?: string): React.CSSProperties['textAlign'] => {
+              if (al === 'text.align_center') return 'center';
+              if (al === 'text.align_right') return 'right';
+              return 'left';
+            };
+            const borderCol = table.borderColor || 'rgba(120, 123, 134, 0.55)';
+            const borderW = table.borderWidth !== undefined ? Math.max(0, Math.min(3, table.borderWidth)) : 1;
+
+            return (
+              <div
+                key={`pine-table-${indicatorId}-${table.id}-${ti}`}
+                className="pointer-events-none absolute z-10 overflow-hidden rounded"
+                style={{
+                  ...posStyle,
+                  backgroundColor: table.bgcolor || 'rgba(19, 23, 34, 0.85)',
+                  border:
+                    (table.frameWidth ?? borderW) > 0
+                      ? `${table.frameWidth ?? borderW}px solid ${table.frameColor || borderCol}`
+                      : undefined,
+                }}
+              >
+                <table className="border-collapse">
+                  <tbody>
+                    {Array.from({ length: table.rows }, (_, r) => (
+                      <tr key={r}>
+                        {Array.from({ length: table.columns }, (_, c) => {
+                          const cell = cellMap.get(`${r}:${c}`);
+                          return (
+                            <td
+                              key={c}
+                              className="whitespace-nowrap px-2 py-0.5 leading-tight"
+                              style={{
+                                backgroundColor: cell?.bgcolor,
+                                color: cell?.textColor || '#E0E3EB',
+                                fontSize: fontSizeFor(cell?.textSize),
+                                textAlign: alignFor(cell?.textHalign),
+                                border: borderW > 0 ? `${borderW}px solid ${borderCol}` : undefined,
+                              }}
+                            >
+                              {cell?.text ?? ''}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             );
           })}

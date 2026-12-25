@@ -45,6 +45,10 @@ const PINE_KEYWORDS = new Set([
   'string',
   'color',
   'series',
+  'table',
+  'line',
+  'label',
+  'box',
 ]);
 
 const PINE_BUILTINS = new Set([
@@ -140,7 +144,13 @@ function highlightPineLine(line: string, isDark: boolean): string {
         word.startsWith('shape.') ||
         word.startsWith('location.') ||
         word.startsWith('format.') ||
-        word.startsWith('display.')
+        word.startsWith('display.') ||
+        word.startsWith('barstate.') ||
+        word.startsWith('position.') ||
+        word.startsWith('str.') ||
+        word.startsWith('currency.') ||
+        word.startsWith('size.') ||
+        word.startsWith('table.')
       ) {
         out += `<span style="color:${cFunc}">${escapeHtml(word)}</span>`;
       } else if (word.startsWith('color.')) {
