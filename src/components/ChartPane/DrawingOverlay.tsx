@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
 import {
   getRequiredPointCount,
+  isAngleSnapLineTool,
   isPositionTool,
   resolveDrawingStyle,
 } from '../../constants/drawingTools';
@@ -24,6 +25,7 @@ import {
   hitTestDrawings,
   isVisibleOnInterval,
   pointToXY,
+  snapPointToAngle45,
   xyToPoint,
   xyToPointWithSnap,
 } from './drawingGeometry';
@@ -133,6 +135,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   const magnetSnapPointRef = useRef<DrawingPoint | null>(null);
   const drawingCursorPointRef = useRef<DrawingPoint | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const shiftPressedRef = useRef(false);
+  const lastDrawXYRef = useRef<{ x: number; y: number } | null>(null);
+  const refreshDragRef = useRef<((shiftKey: boolean) => void) | null>(null);
 
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
 
@@ -149,6 +154,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   const cancelDrawingTool = useCallback(() => {
     draftPointsRef.current = [];
     hoverPointRef.current = null;
+    lastDrawXYRef.current = null;
     setSnapIndicator(null);
     setDrawingCursor(null);
     primitiveRef.current?.setDraft(null);
@@ -204,6 +210,65 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     const raw = candlesRef.current;
     return latestRef.current.chartStyle === 'heikinAshi' ? calculateHeikinAshi(raw) : raw;
   }, [candlesRef]);
+
+  const resolveDrawPoint = useCallback(
+    (x: number, y: number, shiftKey: boolean) => {
+      if (!chart || !mainSeries) return null;
+      const cur = latestRef.current;
+      if (shiftKey && draftPointsRef.current.length > 0 && isAngleSnapLineTool(cur.activeTool)) {
+        const snapped = snapPointToAngle45(
+          draftPointsRef.current[0],
+          x,
+          y,
+          chart,
+          mainSeries,
+          candlesRef.current,
+          cur.stepSec
+        );
+        if (snapped) {
+          return { point: snapped, snapped: false };
+        }
+      }
+      return xyToPointWithSnap(
+        x,
+        y,
+        chart,
+        mainSeries,
+        getSnapCandles(),
+        cur.stepSec,
+        cur.magnetMode,
+        cur.magnetStrength
+      );
+    },
+    [chart, mainSeries, candlesRef, getSnapCandles]
+  );
+
+  const updateDrawHover = useCallback(
+    (x: number, y: number, shiftKey: boolean) => {
+      const res = resolveDrawPoint(x, y, shiftKey);
+      if (!res) {
+        setDrawingCursor(null);
+        setSnapIndicator(null);
+        return;
+      }
+      setDrawingCursor(res.point);
+      setSnapIndicator(res.snapped ? res.point : null);
+      if (draftPointsRef.current.length > 0) {
+        const cur = latestRef.current;
+        hoverPointRef.current = res.point;
+        primitiveRef.current?.setDraft(
+          buildDraftObject(
+            cur.activeTool,
+            cur.symbol,
+            draftPointsRef.current,
+            res.point,
+            cur.drawingToolDefaults
+          )
+        );
+      }
+    },
+    [resolveDrawPoint, setDrawingCursor, setSnapIndicator]
+  );
 
   // Attach/detach native Canvas2D primitive when mainSeries changes
   useEffect(() => {
@@ -286,6 +351,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   useEffect(() => {
     draftPointsRef.current = [];
     hoverPointRef.current = null;
+    lastDrawXYRef.current = null;
     setSnapIndicator(null);
     setDrawingCursor(null);
     primitiveRef.current?.setDraft(null);
@@ -298,21 +364,56 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     }
   }, [activeTool, symbol, setSnapIndicator, setDrawingCursor, chart]);
 
-  // Escape cancels draft or inline text editor
+  // Escape cancels draft or inline text editor; Shift toggles 45° line snap immediately
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         draftPointsRef.current = [];
         hoverPointRef.current = null;
+        lastDrawXYRef.current = null;
         setSnapIndicator(null);
         setDrawingCursor(null);
         primitiveRef.current?.setDraft(null);
         setEditingTextId(null);
+      } else if (e.key === 'Shift' && !shiftPressedRef.current) {
+        shiftPressedRef.current = true;
+        if (refreshDragRef.current) {
+          refreshDragRef.current(true);
+        } else if (
+          lastDrawXYRef.current &&
+          draftPointsRef.current.length > 0 &&
+          isAngleSnapLineTool(latestRef.current.activeTool)
+        ) {
+          updateDrawHover(lastDrawXYRef.current.x, lastDrawXYRef.current.y, true);
+        }
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift' && shiftPressedRef.current) {
+        shiftPressedRef.current = false;
+        if (refreshDragRef.current) {
+          refreshDragRef.current(false);
+        } else if (
+          lastDrawXYRef.current &&
+          draftPointsRef.current.length > 0 &&
+          isAngleSnapLineTool(latestRef.current.activeTool)
+        ) {
+          updateDrawHover(lastDrawXYRef.current.x, lastDrawXYRef.current.y, false);
+        }
+      }
+    };
+    const onBlur = () => {
+      shiftPressedRef.current = false;
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setSnapIndicator, setDrawingCursor]);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [setSnapIndicator, setDrawingCursor, updateDrawHover]);
 
   // Cleanup any active drag window listeners on unmount
   useEffect(() => {
@@ -419,7 +520,94 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
       dragCleanupRef.current?.();
 
+      let lastDragXY: { x: number; y: number } | null = null;
+
+      const applyHandleDrag = (mxy: { x: number; y: number }, shiftKey: boolean) => {
+        const latest = latestRef.current;
+        if (
+          shiftKey &&
+          isAngleSnapLineTool(drawingTool) &&
+          originalPoints.length >= 2 &&
+          (handleIdx === 0 || handleIdx === 1)
+        ) {
+          const anchor = originalPoints[handleIdx === 0 ? 1 : 0];
+          const snapped = snapPointToAngle45(
+            anchor,
+            mxy.x,
+            mxy.y,
+            chart,
+            mainSeries,
+            candlesRef.current,
+            latest.stepSec
+          );
+          if (snapped) {
+            setSnapIndicator(null);
+            const nextPts = originalPoints.map((p) => ({ ...p }));
+            nextPts[handleIdx] = snapped;
+            updateDrawing(drawingId, { points: nextPts }, false);
+            return;
+          }
+        }
+
+        const snapCandles = getSnapCandles();
+        const res = xyToPointWithSnap(
+          mxy.x,
+          mxy.y,
+          chart,
+          mainSeries,
+          snapCandles,
+          latest.stepSec,
+          latest.magnetMode,
+          latest.magnetStrength
+        );
+        if (!res) return;
+        const pt = res.point;
+        setSnapIndicator(res.snapped ? pt : null);
+
+        if (isPositionTool(drawingTool) && originalPoints.length >= 3) {
+          const nextPts = originalPoints.map((p) => ({ ...p }));
+          const isLong = drawingTool === 'long_position';
+          const minGap = Math.max(Math.abs(originalPoints[0].price) * 1e-5, 1e-8);
+          if (handleIdx === 0) {
+            const nextTime = Math.min(pt.time, originalPoints[1].time - latest.stepSec);
+            const lo = isLong
+              ? originalPoints[2].price + minGap
+              : originalPoints[1].price + minGap;
+            const hi = isLong
+              ? originalPoints[1].price - minGap
+              : originalPoints[2].price - minGap;
+            nextPts[0] = { time: nextTime, price: Math.max(lo, Math.min(hi, pt.price)) };
+            nextPts[2] = { ...nextPts[2], time: nextTime };
+          } else if (handleIdx === 1) {
+            nextPts[1] = {
+              ...nextPts[1],
+              price: isLong
+                ? Math.max(originalPoints[0].price + minGap, pt.price)
+                : Math.min(originalPoints[0].price - minGap, pt.price),
+            };
+          } else if (handleIdx === 2) {
+            nextPts[2] = {
+              ...nextPts[2],
+              price: isLong
+                ? Math.min(originalPoints[0].price - minGap, pt.price)
+                : Math.max(originalPoints[0].price + minGap, pt.price),
+            };
+          } else if (handleIdx === 3) {
+            nextPts[1] = {
+              ...nextPts[1],
+              time: Math.max(pt.time, originalPoints[0].time + latest.stepSec),
+            };
+          }
+          updateDrawing(drawingId, { points: nextPts }, false);
+        } else if (typeof handleIdx === 'number') {
+          const nextPts = originalPoints.map((p) => ({ ...p }));
+          nextPts[handleIdx] = pt;
+          updateDrawing(drawingId, { points: nextPts }, false);
+        }
+      };
+
       const onWindowMove = (ev: MouseEvent) => {
+        shiftPressedRef.current = ev.shiftKey;
         const latest = latestRef.current;
         const mxy = getLocalXY(ev);
         const snapCandles = getSnapCandles();
@@ -495,63 +683,18 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           return;
         }
 
-        const res = xyToPointWithSnap(
-          mxy.x,
-          mxy.y,
-          chart,
-          mainSeries,
-          snapCandles,
-          latest.stepSec,
-          latest.magnetMode,
-          latest.magnetStrength
-        );
-        if (!res) return;
-        const pt = res.point;
-        setSnapIndicator(res.snapped ? pt : null);
-
-        if (isPositionTool(drawingTool) && originalPoints.length >= 3) {
-          const nextPts = originalPoints.map((p) => ({ ...p }));
-          const isLong = drawingTool === 'long_position';
-          const minGap = Math.max(Math.abs(originalPoints[0].price) * 1e-5, 1e-8);
-          if (handleIdx === 0) {
-            const nextTime = Math.min(pt.time, originalPoints[1].time - latest.stepSec);
-            const lo = isLong
-              ? originalPoints[2].price + minGap
-              : originalPoints[1].price + minGap;
-            const hi = isLong
-              ? originalPoints[1].price - minGap
-              : originalPoints[2].price - minGap;
-            nextPts[0] = { time: nextTime, price: Math.max(lo, Math.min(hi, pt.price)) };
-            nextPts[2] = { ...nextPts[2], time: nextTime };
-          } else if (handleIdx === 1) {
-            nextPts[1] = {
-              ...nextPts[1],
-              price: isLong
-                ? Math.max(originalPoints[0].price + minGap, pt.price)
-                : Math.min(originalPoints[0].price - minGap, pt.price),
-            };
-          } else if (handleIdx === 2) {
-            nextPts[2] = {
-              ...nextPts[2],
-              price: isLong
-                ? Math.min(originalPoints[0].price - minGap, pt.price)
-                : Math.max(originalPoints[0].price + minGap, pt.price),
-            };
-          } else if (handleIdx === 3) {
-            nextPts[1] = {
-              ...nextPts[1],
-              time: Math.max(pt.time, originalPoints[0].time + latest.stepSec),
-            };
-          }
-          updateDrawing(drawingId, { points: nextPts }, false);
-        } else {
-          const nextPts = originalPoints.map((p) => ({ ...p }));
-          nextPts[handleIdx] = pt;
-          updateDrawing(drawingId, { points: nextPts }, false);
-        }
+        lastDragXY = mxy;
+        applyHandleDrag(mxy, ev.shiftKey);
       };
 
+      if (handleIdx !== 'body') {
+        refreshDragRef.current = (shiftKey) => {
+          if (lastDragXY) applyHandleDrag(lastDragXY, shiftKey);
+        };
+      }
+
       const onWindowUp = (ev?: MouseEvent) => {
+        refreshDragRef.current = null;
         setSnapIndicator(null);
         primitiveRef.current?.setDraggingDrawingId(null);
         if (ev) updateHoverFromMouse(ev);
@@ -647,16 +790,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     const xy = getDrawLayerXY(e);
     if (!xy) return;
 
-    const snapRes = xyToPointWithSnap(
-      xy.x,
-      xy.y,
-      chart,
-      mainSeries,
-      getSnapCandles(),
-      stepSec,
-      magnetMode,
-      magnetStrength
-    );
+    shiftPressedRef.current = e.shiftKey;
+    const snapRes = resolveDrawPoint(xy.x, xy.y, e.shiftKey);
     if (!snapRes) return;
     const pt = snapRes.point;
 
@@ -758,29 +893,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     if (!chart || !mainSeries || activeTool === 'cursor') return;
     const xy = getDrawLayerXY(e);
     if (!xy) return;
-    const res = xyToPointWithSnap(
-      xy.x,
-      xy.y,
-      chart,
-      mainSeries,
-      getSnapCandles(),
-      stepSec,
-      magnetMode,
-      magnetStrength
-    );
-    if (!res) {
-      setDrawingCursor(null);
-      setSnapIndicator(null);
-      return;
-    }
-    setDrawingCursor(res.point);
-    setSnapIndicator(res.snapped ? res.point : null);
-    if (draftPointsRef.current.length > 0) {
-      hoverPointRef.current = res.point;
-      primitiveRef.current?.setDraft(
-        buildDraftObject(activeTool, symbol, draftPointsRef.current, res.point, drawingToolDefaults)
-      );
-    }
+    lastDrawXYRef.current = xy;
+    shiftPressedRef.current = e.shiftKey;
+    updateDrawHover(xy.x, xy.y, e.shiftKey);
   };
 
   if (!chart || !mainSeries || width <= 0 || height <= 0) return null;
@@ -806,6 +921,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           onClick={handleDrawClick}
           onMouseMove={handleDrawMouseMove}
           onMouseLeave={() => {
+            lastDrawXYRef.current = null;
             setSnapIndicator(null);
             setDrawingCursor(null);
           }}

@@ -52,6 +52,16 @@ export function isPositionTool(tool: DrawingTool): boolean {
   return tool === 'long_position' || tool === 'short_position';
 }
 
+export function isAngleSnapLineTool(tool: DrawingTool): boolean {
+  return (
+    tool === 'trendline' ||
+    tool === 'ray' ||
+    tool === 'infoline' ||
+    tool === 'extended' ||
+    tool === 'trendangle'
+  );
+}
+
 export function isProjectionGroupTool(tool: DrawingTool): boolean {
   return PROJECTION_GROUP_SET.has(tool);
 }

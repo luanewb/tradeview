@@ -493,6 +493,48 @@ export function xyToPoint(
   );
 }
 
+export function snapPointToAngle45(
+  anchor: DrawingPoint,
+  rawX: number,
+  rawY: number,
+  chart: IChartApi,
+  series: ISeriesApi<SeriesType>,
+  candles: Candle[],
+  stepSec: number
+): DrawingPoint | null {
+  const anchorXY = pointToXY(anchor, chart, series, candles, stepSec);
+  if (!anchorXY) return null;
+
+  const dx = rawX - anchorXY.x;
+  const dy = rawY - anchorXY.y;
+  if (Math.hypot(dx, dy) < 1e-6) {
+    return { ...anchor };
+  }
+
+  const sector = ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) % 8) + 8) % 8;
+
+  // Horizontal (0° / 180°): preserve exact anchor price to prevent drift on zoom/pan
+  if (sector === 0 || sector === 4) {
+    const pt = xyToPoint(rawX, anchorXY.y, chart, series, candles, stepSec, false);
+    return pt ? { time: pt.time, price: anchor.price } : { ...anchor };
+  }
+
+  // Vertical (±90°): preserve exact anchor time
+  if (sector === 2 || sector === 6) {
+    const pt = xyToPoint(anchorXY.x, rawY, chart, series, candles, stepSec, false);
+    return pt ? { time: anchor.time, price: pt.price } : { ...anchor };
+  }
+
+  // Diagonal (±45° / ±135°): project onto the 45° ray in screen space
+  const angle = sector * (Math.PI / 4);
+  const ux = Math.cos(angle);
+  const uy = Math.sin(angle);
+  const proj = dx * ux + dy * uy;
+  const snappedX = anchorXY.x + proj * ux;
+  const snappedY = anchorXY.y + proj * uy;
+  return xyToPoint(snappedX, snappedY, chart, series, candles, stepSec, false) ?? { ...anchor };
+}
+
 export function extendLine(
   p1: XY,
   p2: XY,
