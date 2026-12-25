@@ -99,6 +99,24 @@ export interface PineMarkerOutput {
   text?: string;
 }
 
+export interface PineTradeMarker {
+  time: number;
+  price: number;
+  kind: 'entry_long' | 'entry_short' | 'close_long' | 'close_short';
+  text: string;
+  qty: number;
+}
+
+export interface PineShapeSeriesOutput {
+  title: string;
+  style: string;
+  location: 'belowbar' | 'abovebar' | 'top' | 'bottom' | 'absolute';
+  color: string;
+  textColor: string;
+  text: string;
+  points: { time: number; color?: string }[];
+}
+
 export interface PineExecutionResult {
   ok: boolean;
   error?: string;
@@ -111,6 +129,8 @@ export interface PineExecutionResult {
   plots: PinePlotOutput[];
   hlines: PineHlineOutput[];
   markers: PineMarkerOutput[];
+  shapes: PineShapeSeriesOutput[];
+  tradeMarkers: PineTradeMarker[];
   fills: PineFillOutput[];
   tables: PineTableOutput[];
   precision?: number;
@@ -182,6 +202,7 @@ const PLOT_STYLE_MAP: Record<string, PinePlotOutput['style']> = {
   'plot.style_columns': 'columns',
   'plot.style_area': 'area',
   'plot.style_stepline': 'stepline',
+  'plot.style_steplinebr': 'stepline',
   'plot.style_circles': 'circles',
   'plot.style_cross': 'cross',
 };
@@ -1312,6 +1333,8 @@ export function executePineScript(
   const plots: PinePlotOutput[] = [];
   const hlines: PineHlineOutput[] = [];
   const markers: PineMarkerOutput[] = [];
+  const shapes: PineShapeSeriesOutput[] = [];
+  const tradeMarkers: PineTradeMarker[] = [];
   const fills: PineFillOutput[] = [];
   const plotHandles = new Map<string, { time: number; value: number }[]>();
   const hlineHandles = new Map<string, number>();
@@ -1348,6 +1371,8 @@ export function executePineScript(
     plots,
     hlines,
     markers,
+    shapes,
+    tradeMarkers,
     fills,
     tables: [],
     precision,
@@ -2287,6 +2312,13 @@ export function executePineScript(
 
         const data: PinePlotOutput['data'] = [];
         let lastColor = '#2962FF';
+        let firstValidColor: string | null = null;
+        for (const c of cArr) {
+          if (!isTransparentColor(c)) {
+            firstValidColor = String(c);
+            break;
+          }
+        }
         for (let i = 0; i < N; i++) {
           const tIdx = i + off;
           if (tIdx < 0 || tIdx >= N) continue;
@@ -2298,16 +2330,15 @@ export function executePineScript(
           lastColor = colorStr;
           data.push({ time: times[tIdx], value: vals[i], color: colorStr });
         }
-        if (data.length > 0) {
-          plots.push({
-            title: titleStr,
-            style,
-            color: lastColor,
-            lineWidth: lw,
-            lineBreak: stRaw === 'plot.style_linebr' ? true : undefined,
-            data,
-          });
-        }
+        const defaultPlotColor = data.length > 0 ? lastColor : (firstValidColor ?? '#2962FF');
+        plots.push({
+          title: titleStr,
+          style,
+          color: defaultPlotColor,
+          lineWidth: lw,
+          lineBreak: stRaw === 'plot.style_linebr' || stRaw === 'plot.style_steplinebr' ? true : undefined,
+          data,
+        });
         return handleId;
       }
 
@@ -2428,11 +2459,35 @@ export function executePineScript(
         const locRaw = String(evalExpr(call.namedArgs.location ?? call.posArgs[3], null) ?? 'location.abovebar');
         const cRaw = evalExpr(call.namedArgs.color ?? call.posArgs[4], null);
         const cArr = asStrArray(cRaw, N, '#2962FF');
-        const textRaw = call.namedArgs.text ?? (name === 'plotchar' ? call.posArgs[2] : call.namedArgs.title);
+        const textRaw = call.namedArgs.text ?? (name === 'plotchar' ? call.posArgs[2] : undefined);
         const textStr = textRaw ? String(evalExpr(textRaw, null) ?? '') : '';
+        const titleRaw = call.namedArgs.title;
+        const shapeTitle = titleRaw
+          ? String(evalExpr(titleRaw, null) ?? '')
+          : textStr || (name === 'plotchar' ? 'Plotchar' : 'Plotshape');
+        const textColorRaw = call.namedArgs.textcolor;
+        const textColorVal = textColorRaw ? evalExpr(textColorRaw, null) : '#FFFFFF';
+        const textColorStr = isArraySeries(textColorVal)
+          ? String(textColorVal.find((v) => !isTransparentColor(v)) ?? '#FFFFFF')
+          : !isTransparentColor(textColorVal)
+          ? String(textColorVal)
+          : '#FFFFFF';
         const offExpr = call.namedArgs.offset;
         const offRaw = offExpr ? evalExpr(offExpr, null) : 0;
         const off = Math.round(toNum(isArraySeries(offRaw) ? offRaw[offRaw.length - 1] : offRaw) || 0);
+
+        const locNormRaw = locRaw.replace(/^location\./, '');
+        const normLocation: PineShapeSeriesOutput['location'] =
+          locNormRaw === 'belowbar' ||
+          locNormRaw === 'abovebar' ||
+          locNormRaw === 'top' ||
+          locNormRaw === 'bottom' ||
+          locNormRaw === 'absolute'
+            ? locNormRaw
+            : 'abovebar';
+
+        const firstShapeColor =
+          cArr.find((v) => typeof v === 'string' && v && !isTransparentColor(v)) ?? '#2962FF';
 
         const shape = SHAPE_MAP[shapeRaw] ?? 'arrowUp';
         const position: PineMarkerOutput['position'] =
@@ -2444,10 +2499,12 @@ export function executePineScript(
               : 'inBar'
             : LOCATION_MAP[locRaw] ?? (shape === 'arrowUp' ? 'belowBar' : 'aboveBar');
 
+        const shapePoints: { time: number; color?: string }[] = [];
         for (let i = 0; i < N; i++) {
           const tIdx = i + off;
           if (tIdx < 0 || tIdx >= N) continue;
           if (condArr[i]) {
+            shapePoints.push({ time: times[tIdx], color: cArr[i] });
             markers.push({
               time: times[tIdx],
               position,
@@ -2457,6 +2514,15 @@ export function executePineScript(
             });
           }
         }
+        shapes.push({
+          title: shapeTitle,
+          style: shapeRaw,
+          location: normLocation,
+          color: firstShapeColor,
+          textColor: textColorStr,
+          text: textStr,
+          points: shapePoints,
+        });
         return null;
       }
 
@@ -2472,15 +2538,35 @@ export function executePineScript(
           if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
           const mKey = `${times[i]}:${dir}`;
           if (!stratPos || stratPos.dir !== dir) {
-            if (stratPos) closeStratPos(i, closes[i], commentStr);
+            if (stratPos) {
+              const prevDir = stratPos.dir;
+              const prevQty = stratPos.qty;
+              closeStratPos(i, closes[i], commentStr);
+              tradeMarkers.push({
+                time: times[i],
+                price: closes[i],
+                kind: prevDir === 1 ? 'close_long' : 'close_short',
+                text: 'Close position order',
+                qty: prevQty,
+              });
+            }
             openStratPos(i, dir, id, closes[i]);
+            if (stratPos) {
+              tradeMarkers.push({
+                time: times[i],
+                price: closes[i],
+                kind: dir === 1 ? 'entry_long' : 'entry_short',
+                text: commentStr,
+                qty: stratPos.qty,
+              });
+            }
             if (stratPos && !stratSeenMarkers.has(mKey)) {
               stratSeenMarkers.add(mKey);
               markers.push({
                 time: times[i],
                 position: dir === 1 ? 'belowBar' : 'aboveBar',
                 shape: dir === 1 ? 'arrowUp' : 'arrowDown',
-                color: dir === 1 ? '#089981' : '#F23645',
+                color: dir === 1 ? '#2962FF' : '#F23645',
                 text: commentStr,
               });
             }
@@ -2518,18 +2604,32 @@ export function executePineScript(
           : call.posArgs[1] !== undefined
           ? ev(call.posArgs[1])
           : undefined;
-        const commentStr = typeof commentRaw === 'string' && commentRaw ? commentRaw : 'Exit';
+        const defaultCloseComment = isCloseAll
+          ? 'Close position order'
+          : idFilter
+          ? `Close entry(s) order ${idFilter}`
+          : 'Close position order';
+        const commentStr =
+          typeof commentRaw === 'string' && commentRaw ? commentRaw : defaultCloseComment;
         const whenExpr = call.namedArgs.when;
         const runAt = (i: number) => {
           if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
           if (stratPos && (isCloseAll || !idFilter || stratPos.id === idFilter)) {
             const closeDir = stratPos.dir;
+            const closedQty = stratPos.qty;
             closeStratPos(i, closes[i], commentStr);
+            tradeMarkers.push({
+              time: times[i],
+              price: closes[i],
+              kind: closeDir === 1 ? 'close_long' : 'close_short',
+              text: commentStr,
+              qty: closedQty,
+            });
             markers.push({
               time: times[i],
               position: closeDir === 1 ? 'aboveBar' : 'belowBar',
-              shape: 'circle',
-              color: '#FF9800',
+              shape: closeDir === 1 ? 'arrowDown' : 'arrowUp',
+              color: '#B535F6',
               text: commentStr,
             });
           }
@@ -3097,12 +3197,20 @@ export function executePineScript(
                   }
                   if (exitPrice !== null) {
                     const closeDir = stratPos.dir;
+                    const closedQty = stratPos.qty;
                     closeStratPos(i, exitPrice, pe.comment);
+                    tradeMarkers.push({
+                      time: times[i],
+                      price: exitPrice,
+                      kind: closeDir === 1 ? 'close_long' : 'close_short',
+                      text: pe.comment,
+                      qty: closedQty,
+                    });
                     markers.push({
                       time: times[i],
                       position: closeDir === 1 ? 'aboveBar' : 'belowBar',
-                      shape: 'circle',
-                      color: '#FF9800',
+                      shape: closeDir === 1 ? 'arrowDown' : 'arrowUp',
+                      color: '#B535F6',
                       text: pe.comment,
                     });
                   }
@@ -3147,6 +3255,7 @@ export function executePineScript(
 
     // Sort markers strictly ascending by time
     markers.sort((a, b) => a.time - b.time);
+    tradeMarkers.sort((a, b) => a.time - b.time);
 
     let strategySummary: PineExecutionResult['strategySummary'];
     if (isStrategy && stratTrades.length > 0) {
@@ -3197,6 +3306,8 @@ export function executePineScript(
       plots,
       hlines,
       markers,
+      shapes,
+      tradeMarkers,
       fills,
       tables,
       precision,

@@ -121,6 +121,14 @@ export interface IndicatorPlotStyleConfig {
   lineWidth?: number; // 1..4
   lineStyle?: 'solid' | 'dashed' | 'dotted';
   plotType?: IndicatorPlotStyleType;
+  location?: 'belowbar' | 'abovebar' | 'top' | 'bottom' | 'absolute';
+}
+
+export interface IndicatorGraphicObjectsConfig {
+  tables?: boolean; // default true
+  tradesOnChart?: boolean; // default true
+  signalLabels?: boolean; // default true
+  quantity?: boolean; // default false
 }
 
 export interface IndicatorVisibilityRange {
@@ -158,6 +166,7 @@ export interface IndicatorConfig {
   lineWidth?: number;
   lineStyle?: 'solid' | 'dashed' | 'dotted';
   plotStyles?: Record<string, IndicatorPlotStyleConfig>;
+  graphicObjects?: IndicatorGraphicObjectsConfig;
   precision?: 'default' | number;
   showPriceScaleLabels?: boolean;
   showStatusLineValues?: boolean;

@@ -128,6 +128,12 @@ import {
 } from '../../utils/timezones';
 import { DrawingOverlay } from './DrawingOverlay';
 import { IndicatorFillsPrimitive } from './IndicatorFillsPrimitive';
+import { LineBreakPrimitive } from './LineBreakPrimitive';
+import {
+  StrategyOverlaysPrimitive,
+  type OverlayShapeSeries,
+  type OverlayTradeGroup,
+} from './StrategyOverlaysPrimitive';
 import { TimezoneMenu } from './TimezoneMenu';
 
 export interface ChartPaneHandle {
@@ -182,6 +188,8 @@ interface IndicatorValueTrack {
   byTime: Map<number, number>;
   lastValue: number;
   precision: number;
+  sparse?: boolean;
+  hasValueAtLastBar?: boolean;
 }
 
 function sanitizeLineData(points: LinePoint[]): { time: Time; value: number; color?: string }[] {
@@ -265,6 +273,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const indicatorSeriesRef = useRef<Map<string, ISeriesApi<SeriesType>[]>>(new Map());
     const indicatorPriceLinesRef = useRef<IPriceLine[]>([]);
     const fillPrimitivesRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: IndicatorFillsPrimitive }[]>([]);
+    const lineBreakPrimitivesRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: LineBreakPrimitive }[]>([]);
+    const strategyOverlayRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: StrategyOverlaysPrimitive } | null>(null);
     const indicatorValuesRef = useRef<Map<string, IndicatorValueTrack[]>>(new Map());
     const legendValueDomRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
     const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
@@ -353,6 +363,17 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         for (const tr of tracks) {
           const el = legendValueDomRefs.current.get(tr.domKey);
           if (!el) continue;
+          if (tr.sparse) {
+            const v = tr.byTime.get(c.time);
+            if (v !== undefined && Number.isFinite(v)) {
+              el.textContent = v.toFixed(tr.precision);
+              el.style.color = tr.color;
+            } else {
+              el.textContent = '∅';
+              el.style.color = tr.color;
+            }
+            continue;
+          }
           const v = tr.byTime.get(c.time) ?? tr.lastValue;
           if (Number.isFinite(v)) {
             el.textContent = v.toFixed(tr.precision);
@@ -679,7 +700,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     // Apply all indicators cleanly
     const syncIndicatorsToChart = useCallback(
       (chart: IChartApi, candles: Candle[], indicators: IndicatorConfig[]) => {
-        // Detach old fill primitives first
+        // Detach old fill, line-break & strategy overlay primitives first
         for (const fp of fillPrimitivesRef.current) {
           try {
             fp.series.detachPrimitive(fp.primitive);
@@ -688,6 +709,22 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
         }
         fillPrimitivesRef.current = [];
+        for (const lbp of lineBreakPrimitivesRef.current) {
+          try {
+            lbp.series.detachPrimitive(lbp.primitive);
+          } catch {
+            // ignore
+          }
+        }
+        lineBreakPrimitivesRef.current = [];
+        if (strategyOverlayRef.current) {
+          try {
+            strategyOverlayRef.current.series.detachPrimitive(strategyOverlayRef.current.primitive);
+          } catch {
+            // ignore
+          }
+          strategyOverlayRef.current = null;
+        }
         indicatorValuesRef.current.clear();
 
         // Clear old indicator price lines on main series
@@ -737,6 +774,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         let nextOscPane = 1;
         const paneFactors: { idx: number; factor: number }[] = [];
         const mainMarkers: SeriesMarker<Time>[] = [];
+        const overlayShapes: OverlayShapeSeries[] = [];
+        const overlayTradeGroups: OverlayTradeGroup[] = [];
+        const candleIndexByTime = new Map<number, number>();
+        for (let ci = 0; ci < candles.length; ci++) candleIndexByTime.set(candles[ci].time, ci);
         const subPaneMapping: { indicatorId: string; paneIndex: number }[] = [];
         const collectedTables: { indicatorId: string; table: PineTableOutput }[] = [];
 
@@ -791,7 +832,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             minMove: Number((1 / Math.pow(10, Math.min(8, prec))).toFixed(Math.min(8, prec))),
           });
 
-          const trackValues = (slotKey: string, pts: { time: number; value: number }[], color: string, prec: number) => {
+          const trackValues = (
+            slotKey: string,
+            pts: { time: number; value: number }[],
+            color: string,
+            prec: number,
+            opts?: { sparse?: boolean; hasValueAtLastBar?: boolean }
+          ) => {
             if (pts.length === 0) return;
             const byTime = new Map<number, number>();
             for (const p of pts) {
@@ -805,6 +852,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               byTime,
               lastValue: last,
               precision: prec,
+              sparse: opts?.sparse,
+              hasValueAtLastBar: opts?.hasValueAtLastBar,
             });
           };
 
@@ -868,6 +917,61 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               as.setData(sanitizeLineData(pts).map(({ time, value }) => ({ time, value })));
               s = as;
             } else {
+              const clean = sanitizeLineData(pts);
+              if (lineBreak && clean.length > 0 && (pType === 'line' || pType === 'stepline')) {
+                const lastBarTime = candles[candles.length - 1]?.time;
+                const hasValueAtLastBar =
+                  lastBarTime !== undefined && Number(clean[clean.length - 1].time) === lastBarTime;
+                const lns = chart.addSeries(
+                  LineSeries,
+                  {
+                    color,
+                    lineWidth: lw,
+                    lineStyle: ls,
+                    lineType: pType === 'stepline' ? LineType.WithSteps : LineType.Simple,
+                    lineVisible: false,
+                    pointMarkersVisible: false,
+                    priceLineVisible: false,
+                    lastValueVisible: lvv && hasValueAtLastBar,
+                    crosshairMarkerVisible: false,
+                    priceFormat: makePriceFormat(prec),
+                  },
+                  pIdx
+                );
+                lns.setData(clean);
+
+                // Split into contiguous segments by candle index so `na` gaps never connect
+                const segments: { time: number; value: number; color?: string }[][] = [];
+                let curSeg: { time: number; value: number; color?: string }[] = [];
+                let prevIdx: number | null = null;
+                for (const pt of clean) {
+                  const ptTime = Number(pt.time);
+                  const idx = candleIndexByTime.get(ptTime);
+                  if (idx !== undefined && prevIdx !== null && idx - prevIdx > 1) {
+                    if (curSeg.length > 0) segments.push(curSeg);
+                    curSeg = [];
+                  }
+                  curSeg.push({ time: ptTime, value: pt.value, color: pt.color });
+                  prevIdx = idx ?? null;
+                }
+                if (curSeg.length > 0) segments.push(curSeg);
+
+                const prim = new LineBreakPrimitive(
+                  segments,
+                  color,
+                  lw,
+                  sc?.lineStyle ?? ind.lineStyle ?? defaultStyle,
+                  pType === 'stepline'
+                );
+                try {
+                  lns.attachPrimitive(prim);
+                  lineBreakPrimitivesRef.current.push({ series: lns, primitive: prim });
+                } catch {
+                  // ignore
+                }
+                trackValues(slotKey, pts, color, prec, { sparse: true, hasValueAtLastBar });
+                return lns;
+              }
               const dotsOnly = pType === 'circles';
               const lns = chart.addSeries(
                 LineSeries,
@@ -886,24 +990,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 },
                 pIdx
               );
-              const clean = sanitizeLineData(pts);
-              if (lineBreak && clean.length > 0 && (pType === 'line' || pType === 'stepline')) {
-                const byTime = new Map<number, { time: Time; value: number; color?: string }>();
-                for (const pt of clean) byTime.set(Number(pt.time), pt);
-                const firstT = Number(clean[0].time);
-                const lastT = Number(clean[clean.length - 1].time);
-                const gapped: ({ time: Time; value: number; color?: string } | { time: Time })[] = [];
-                let prevT = -Infinity;
-                for (const c of candles) {
-                  if (c.time < firstT || c.time > lastT || c.time <= prevT) continue;
-                  prevT = c.time;
-                  const hit = byTime.get(c.time);
-                  gapped.push(hit ?? { time: c.time as Time });
-                }
-                lns.setData(gapped);
-              } else {
-                lns.setData(clean);
-              }
+              lns.setData(clean);
               s = lns;
             }
             trackValues(slotKey, pts, color, prec);
@@ -1303,7 +1390,16 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 if (s) created.push(s);
               });
             }
-            for (const m of out.markers) mainMarkers.push({ ...m, time: m.time as Time });
+            if (ind.graphicObjects?.tradesOnChart !== false) {
+              const showLabels = ind.graphicObjects?.signalLabels !== false;
+              for (const m of out.markers) {
+                mainMarkers.push({
+                  ...m,
+                  text: showLabels ? m.text : undefined,
+                  time: m.time as Time,
+                });
+              }
+            }
           }
 
           // ---- Candlestick Patterns ----
@@ -1380,11 +1476,49 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     : LineStyle.Dashed;
                 addHLine(hlineTarget, hl.price, hl.color, ls, hl.title, pIdx === 0, false);
               }
-              attachFills(hlineTarget, res.fills);
+              const styledFills: PineFillOutput[] = [];
+              res.fills.forEach((f, fi) => {
+                const fc = ind.plotStyles?.[`fill_${fi}`];
+                if (fc?.visible === false) return;
+                if (f.kind === 'hline' || f.kind === 'plot') {
+                  const col = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.color;
+                  styledFills.push({ ...f, color: col });
+                } else {
+                  const topCol = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.topColor;
+                  const botCol = fc?.color ? applyHexOpacity(fc.color, 0) : f.bottomColor;
+                  styledFills.push({ ...f, topColor: topCol, bottomColor: botCol });
+                }
+              });
+              attachFills(hlineTarget, styledFills);
             }
 
             if (pIdx === 0) {
-              for (const m of res.markers) mainMarkers.push({ ...m, time: m.time as Time });
+              res.shapes.forEach((sh, si) => {
+                const sc = ind.plotStyles?.[`shape_${si}`];
+                if (sc?.visible === false) return;
+                const overrideColor = sc?.color ? applyHexOpacity(sc.color, sc.opacity) : undefined;
+                overlayShapes.push({
+                  style: sh.style,
+                  location: sc?.location ?? sh.location,
+                  color: overrideColor ?? sh.color,
+                  textColor: sh.textColor,
+                  text: sh.text,
+                  points: overrideColor
+                    ? sh.points.map((pt) => ({ time: pt.time, color: overrideColor }))
+                    : sh.points,
+                });
+              });
+              if (
+                res.isStrategy &&
+                res.tradeMarkers.length > 0 &&
+                ind.graphicObjects?.tradesOnChart !== false
+              ) {
+                overlayTradeGroups.push({
+                  markers: res.tradeMarkers,
+                  showSignalLabels: ind.graphicObjects?.signalLabels !== false,
+                  showQuantity: ind.graphicObjects?.quantity === true,
+                });
+              }
             } else {
               if (firstSeries && res.markers.length > 0) {
                 const sorted = [...res.markers]
@@ -1396,7 +1530,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
             }
 
-            if (res.tables && res.tables.length > 0) {
+            if (ind.graphicObjects?.tables !== false && res.tables && res.tables.length > 0) {
               for (const tbl of res.tables) {
                 collectedTables.push({ indicatorId: ind.id, table: tbl });
               }
@@ -1418,6 +1552,22 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             }
           } else if (markersPluginRef.current) {
             markersPluginRef.current.setMarkers([]);
+          }
+        }
+
+        // Attach TradingView-style shape & trade overlay primitive on pane 0
+        if (mainSeries && (overlayShapes.length > 0 || overlayTradeGroups.length > 0)) {
+          const overlayPrim = new StrategyOverlaysPrimitive({
+            candlesByTime: candleByTimeRef.current,
+            shapes: overlayShapes,
+            tradeGroups: overlayTradeGroups,
+            theme: useTradeStore.getState().theme,
+          });
+          try {
+            mainSeries.attachPrimitive(overlayPrim);
+            strategyOverlayRef.current = { series: mainSeries, primitive: overlayPrim };
+          } catch {
+            // ignore
           }
         }
 
@@ -1585,6 +1735,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         setSeriesInstance(null);
         indicatorSeriesRef.current.clear();
         fillPrimitivesRef.current = [];
+        lineBreakPrimitivesRef.current = [];
+        strategyOverlayRef.current = null;
         indicatorValuesRef.current.clear();
         indicatorPriceLinesRef.current = [];
         markersPluginRef.current = null;
@@ -1597,6 +1749,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     // Apply theme dynamically
     useEffect(() => {
       chartRef.current?.applyOptions(getChartThemeOptions(theme));
+      strategyOverlayRef.current?.primitive.setTheme(theme);
     }, [theme, getChartThemeOptions]);
 
     // Update axis tick marks and crosshair time format when timeframe or timezone changes
@@ -2003,7 +2156,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     }}
                     style={{ color: tr.color }}
                   >
-                    {Number.isFinite(tr.lastValue) ? tr.lastValue.toFixed(tr.precision) : ''}
+                    {tr.sparse && !tr.hasValueAtLastBar
+                      ? '∅'
+                      : Number.isFinite(tr.lastValue)
+                      ? tr.lastValue.toFixed(tr.precision)
+                      : ''}
                   </span>
                 ))}
               </div>

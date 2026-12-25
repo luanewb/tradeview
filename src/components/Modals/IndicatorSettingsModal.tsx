@@ -3,6 +3,7 @@ import { ChevronDown, Info, X } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
+  IndicatorGraphicObjectsConfig,
   IndicatorPlotStyleConfig,
   IndicatorPlotStyleType,
   IndicatorSmoothingConfig,
@@ -90,6 +91,67 @@ const VIS_ROWS: { key: keyof IndicatorVisibility; label: string; minBound: numbe
   { key: 'months', label: 'Months', minBound: 1, maxBound: 12 },
 ];
 
+const SHAPE_LOCATION_OPTIONS: {
+  value: NonNullable<IndicatorPlotStyleConfig['location']>;
+  label: string;
+}[] = [
+  { value: 'belowbar', label: 'Below bar' },
+  { value: 'abovebar', label: 'Above bar' },
+  { value: 'top', label: 'Top' },
+  { value: 'bottom', label: 'Bottom' },
+  { value: 'absolute', label: 'Absolute' },
+];
+
+function parseColorAndOpacity(raw: string | undefined): { hex: string; opacity: number } {
+  const s = String(raw || '#2962FF').trim();
+  if (s.startsWith('#')) {
+    if (s.length === 4) {
+      return {
+        hex: `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`,
+        opacity: 100,
+      };
+    }
+    return { hex: s.slice(0, 7), opacity: 100 };
+  }
+  const m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+  if (m) {
+    const r = Math.max(0, Math.min(255, Math.round(Number(m[1])))).toString(16).padStart(2, '0');
+    const g = Math.max(0, Math.min(255, Math.round(Number(m[2])))).toString(16).padStart(2, '0');
+    const b = Math.max(0, Math.min(255, Math.round(Number(m[3])))).toString(16).padStart(2, '0');
+    const a = m[4] !== undefined ? Math.max(0, Math.min(1, Number(m[4]))) : 1;
+    return { hex: `#${r}${g}${b}`, opacity: Math.round(a * 100) };
+  }
+  return { hex: '#2962FF', opacity: 100 };
+}
+
+function getShapeGlyph(style: string): string {
+  const s = style.replace(/^shape\./, '').toLowerCase();
+  switch (s) {
+    case 'labelup':
+    case 'triangleup':
+      return '⌂';
+    case 'arrowup':
+      return '↑';
+    case 'labeldown':
+    case 'triangledown':
+      return '⌵';
+    case 'arrowdown':
+      return '↓';
+    case 'square':
+      return '■';
+    case 'diamond':
+      return '◆';
+    case 'cross':
+      return '+';
+    case 'xcross':
+      return '✕';
+    case 'flag':
+      return '⚑';
+    default:
+      return '●';
+  }
+}
+
 export const IndicatorSettingsModal: React.FC = () => {
   const {
     editingIndicator,
@@ -110,6 +172,7 @@ export const IndicatorSettingsModal: React.FC = () => {
   });
   const [pineInputs, setPineInputs] = useState<Record<string, number | boolean | string>>({});
   const [plotStyles, setPlotStyles] = useState<Record<string, IndicatorPlotStyleConfig>>({});
+  const [graphicObjects, setGraphicObjects] = useState<IndicatorGraphicObjectsConfig>({});
   const [precision, setPrecision] = useState<'default' | number>('default');
   const [showPriceScaleLabels, setShowPriceScaleLabels] = useState<boolean>(true);
   const [showStatusLineValues, setShowStatusLineValues] = useState<boolean>(true);
@@ -154,6 +217,7 @@ export const IndicatorSettingsModal: React.FC = () => {
       for (const [k, v] of Object.entries(indicator.plotStyles)) psCopy[k] = { ...v };
     }
     setPlotStyles(psCopy);
+    setGraphicObjects(indicator.graphicObjects ? { ...indicator.graphicObjects } : {});
     setPrecision(indicator.precision ?? 'default');
     setShowPriceScaleLabels(indicator.showPriceScaleLabels ?? true);
     setShowStatusLineValues(indicator.showStatusLineValues ?? true);
@@ -186,29 +250,78 @@ export const IndicatorSettingsModal: React.FC = () => {
     }
   }, [indicator]);
 
-  const styleSlots = useMemo(() => {
-    if (!indicator || !pane) return [];
+  const styleModel = useMemo(() => {
+    if (!indicator || !pane) {
+      return {
+        plotSlots: [] as ReturnType<typeof getBuiltinPlotSlots>,
+        shapeSlots: [] as {
+          key: string;
+          label: string;
+          defaultColor: string;
+          defaultLocation: NonNullable<IndicatorPlotStyleConfig['location']>;
+          style: string;
+        }[],
+        fillSlots: [] as {
+          key: string;
+          label: string;
+          defaultColor: string;
+        }[],
+        hasTables: false,
+        isStrategy: false,
+      };
+    }
     if (isPine && indicator.pineCode) {
       const candles = getSymbolCandles(pane.symbol, pane.interval)?.candles ?? [];
       const res = executePineScript(indicator.pineCode, candles, pineInputs);
-      if (!res.ok) return [];
-      return res.plots.map((pl, idx) => ({
-        key: `plot_${idx}`,
-        label: pl.title || `Plot ${idx + 1}`,
-        defaultColor: pl.color || '#2962FF',
-        defaultWidth: pl.lineWidth || 1,
-        defaultStyle: 'solid' as const,
-        defaultPlotType: (pl.style === 'cross' ? 'circles' : pl.style) as IndicatorPlotStyleType,
-      }));
+      if (!res.ok) {
+        return {
+          plotSlots: [],
+          shapeSlots: [],
+          fillSlots: [],
+          hasTables: /\btable\.new\b/.test(indicator.pineCode),
+          isStrategy: Boolean(pineMeta?.isStrategy),
+        };
+      }
+      return {
+        plotSlots: res.plots.map((pl, idx) => ({
+          key: `plot_${idx}`,
+          label: pl.title || `Plot ${idx + 1}`,
+          defaultColor: pl.color || '#2962FF',
+          defaultWidth: pl.lineWidth || 1,
+          defaultStyle: 'solid' as const,
+          defaultPlotType: (pl.style === 'cross' ? 'circles' : pl.style) as IndicatorPlotStyleType,
+        })),
+        shapeSlots: res.shapes.map((sh, idx) => ({
+          key: `shape_${idx}`,
+          label: sh.title || sh.text || `Shape ${idx + 1}`,
+          defaultColor: sh.color || '#2962FF',
+          defaultLocation: sh.location,
+          style: sh.style,
+        })),
+        fillSlots: res.fills.map((f, idx) => ({
+          key: `fill_${idx}`,
+          label: f.title || `Fill ${idx + 1}`,
+          defaultColor: f.kind === 'gradient' ? f.topColor : f.color,
+        })),
+        hasTables: res.tables.length > 0 || /\btable\.new\b/.test(indicator.pineCode),
+        isStrategy: res.isStrategy,
+      };
     }
-    return getBuiltinPlotSlots({
-      ...indicator,
-      params,
-      source,
-      offset,
-      smoothing,
-    });
-  }, [indicator, pane, isPine, pineInputs, params, source, offset, smoothing]);
+    return {
+      plotSlots: getBuiltinPlotSlots({
+        ...indicator,
+        params,
+        source,
+        offset,
+        smoothing,
+      }),
+      shapeSlots: [],
+      fillSlots: [],
+      hasTables: false,
+      isStrategy: indicator.type.startsWith('STRAT_'),
+    };
+  }, [indicator, pane, isPine, pineInputs, pineMeta?.isStrategy, params, source, offset, smoothing]);
+  const styleSlots = styleModel.plotSlots;
 
   if (!editingIndicator || !pane || !indicator) return null;
 
@@ -228,6 +341,7 @@ export const IndicatorSettingsModal: React.FC = () => {
     e.preventDefault();
     const commonPatch = {
       plotStyles,
+      graphicObjects,
       precision,
       showPriceScaleLabels,
       showStatusLineValues,
@@ -863,6 +977,290 @@ export const IndicatorSettingsModal: React.FC = () => {
                   </div>
                 );
               })}
+
+              {/* Pine Shapes (plotshape / plotchar) */}
+              {styleModel.shapeSlots.map((slot) => {
+                const cfg = plotStyles[slot.key] ?? {};
+                const vis = cfg.visible !== false;
+                const parsed = parseColorAndOpacity(slot.defaultColor);
+                const col = cfg.color ?? parsed.hex;
+                const opa = cfg.opacity ?? parsed.opacity;
+                const loc = cfg.location ?? slot.defaultLocation;
+                const previewColor = applyHexOpacity(col, opa);
+
+                return (
+                  <div
+                    key={slot.key}
+                    className="relative flex items-center justify-between gap-2"
+                  >
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={vis}
+                        onChange={(e) =>
+                          updatePlotStyle(slot.key, { visible: e.target.checked })
+                        }
+                        className="h-4 w-4 shrink-0 accent-[var(--tv-text-bright)]"
+                      />
+                      <span
+                        className="truncate text-[13px]"
+                        style={{ color: 'var(--tv-text-primary)' }}
+                      >
+                        {slot.label}
+                      </span>
+                    </label>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={() => {
+                          setOpenTypeKey(null);
+                          setOpenColorKey(openColorKey === slot.key ? null : slot.key);
+                        }}
+                        className="flex h-[32px] w-[36px] items-center justify-center rounded-md transition-colors hover:bg-[var(--tv-bg-hover)]"
+                        style={{ border: '1px solid var(--tv-border-strong)' }}
+                        title="Color & opacity"
+                      >
+                        <span
+                          className="h-[18px] w-[22px] rounded-[3px]"
+                          style={{ backgroundColor: previewColor }}
+                        />
+                      </button>
+
+                      <span
+                        className="flex h-[32px] w-[32px] items-center justify-center rounded-md text-[14px]"
+                        style={{
+                          border: '1px solid var(--tv-border-strong)',
+                          color: 'var(--tv-text-primary)',
+                        }}
+                        title={slot.style}
+                      >
+                        {getShapeGlyph(slot.style)}
+                      </span>
+
+                      <select
+                        value={loc}
+                        onChange={(e) =>
+                          updatePlotStyle(slot.key, {
+                            location: e.target.value as IndicatorPlotStyleConfig['location'],
+                          })
+                        }
+                        className="h-[32px] w-[96px] rounded-md px-1.5 text-[12px] outline-none"
+                        style={inputBoxStyle}
+                      >
+                        {SHAPE_LOCATION_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {openColorKey === slot.key && (
+                      <div
+                        className="absolute right-0 top-[36px] z-50 flex flex-col gap-2"
+                        onMouseDown={(e) => e.stopPropagation()}
+                      >
+                        <div
+                          className="rounded-lg p-2"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-elevated)',
+                            border: '1px solid var(--tv-border-strong)',
+                            boxShadow: 'var(--tv-shadow)',
+                          }}
+                        >
+                          <TvColorPicker
+                            color={col}
+                            opacity={opa}
+                            onChangeColor={(hex) => updatePlotStyle(slot.key, { color: hex })}
+                            onChangeOpacity={(o) => updatePlotStyle(slot.key, { opacity: o })}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Pine Fills */}
+              {styleModel.fillSlots.map((slot) => {
+                const cfg = plotStyles[slot.key] ?? {};
+                const vis = cfg.visible !== false;
+                const parsed = parseColorAndOpacity(slot.defaultColor);
+                const col = cfg.color ?? parsed.hex;
+                const opa = cfg.opacity ?? parsed.opacity;
+                const previewColor = applyHexOpacity(col, opa);
+
+                return (
+                  <div
+                    key={slot.key}
+                    className="relative flex items-center justify-between gap-2"
+                  >
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={vis}
+                        onChange={(e) =>
+                          updatePlotStyle(slot.key, { visible: e.target.checked })
+                        }
+                        className="h-4 w-4 shrink-0 accent-[var(--tv-text-bright)]"
+                      />
+                      <span
+                        className="truncate text-[13px]"
+                        style={{ color: 'var(--tv-text-primary)' }}
+                      >
+                        {slot.label}
+                      </span>
+                    </label>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={() => {
+                          setOpenTypeKey(null);
+                          setOpenColorKey(openColorKey === slot.key ? null : slot.key);
+                        }}
+                        className="flex h-[32px] w-[36px] items-center justify-center rounded-md transition-colors hover:bg-[var(--tv-bg-hover)]"
+                        style={{ border: '1px solid var(--tv-border-strong)' }}
+                        title="Fill color & opacity"
+                      >
+                        <span
+                          className="relative h-[18px] w-[22px] overflow-hidden rounded-[3px]"
+                          style={{
+                            backgroundImage:
+                              'linear-gradient(45deg, #4b5563 25%, transparent 25%), linear-gradient(-45deg, #4b5563 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #4b5563 75%), linear-gradient(-45deg, transparent 75%, #4b5563 75%)',
+                            backgroundSize: '8px 8px',
+                            backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0px',
+                          }}
+                        >
+                          <span
+                            className="absolute inset-0"
+                            style={{ backgroundColor: previewColor }}
+                          />
+                        </span>
+                      </button>
+                    </div>
+
+                    {openColorKey === slot.key && (
+                      <div
+                        className="absolute right-0 top-[36px] z-50 flex flex-col gap-2"
+                        onMouseDown={(e) => e.stopPropagation()}
+                      >
+                        <div
+                          className="rounded-lg p-2"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-elevated)',
+                            border: '1px solid var(--tv-border-strong)',
+                            boxShadow: 'var(--tv-shadow)',
+                          }}
+                        >
+                          <TvColorPicker
+                            color={col}
+                            opacity={opa}
+                            onChangeColor={(hex) => updatePlotStyle(slot.key, { color: hex })}
+                            onChangeOpacity={(o) => updatePlotStyle(slot.key, { opacity: o })}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* GRAPHIC OBJECTS */}
+              {(styleModel.hasTables || styleModel.isStrategy) && (
+                <div className="mt-2 border-t pt-3" style={{ borderColor: 'var(--tv-border)' }}>
+                  <div
+                    className="mb-2.5 text-[10.5px] font-semibold uppercase tracking-wider"
+                    style={{ color: 'var(--tv-text-muted)' }}
+                  >
+                    Graphic Objects
+                  </div>
+                  <div className="flex flex-col gap-2.5">
+                    {styleModel.hasTables && (
+                      <label className="flex cursor-pointer items-center gap-2.5 text-[13px]">
+                        <input
+                          type="checkbox"
+                          checked={graphicObjects.tables !== false}
+                          onChange={(e) =>
+                            setGraphicObjects((prev) => ({ ...prev, tables: e.target.checked }))
+                          }
+                          className="h-4 w-4 accent-[var(--tv-text-bright)]"
+                          data-testid="graphic-obj-tables"
+                        />
+                        <span style={{ color: 'var(--tv-text-primary)' }}>Tables</span>
+                      </label>
+                    )}
+                    {styleModel.isStrategy && (
+                      <>
+                        <label className="flex cursor-pointer items-center gap-2.5 text-[13px]">
+                          <input
+                            type="checkbox"
+                            checked={graphicObjects.tradesOnChart !== false}
+                            onChange={(e) =>
+                              setGraphicObjects((prev) => ({
+                                ...prev,
+                                tradesOnChart: e.target.checked,
+                              }))
+                            }
+                            className="h-4 w-4 accent-[var(--tv-text-bright)]"
+                            data-testid="graphic-obj-trades"
+                          />
+                          <span style={{ color: 'var(--tv-text-primary)' }}>Trades on chart</span>
+                        </label>
+                        <label
+                          className={`flex items-center gap-2.5 text-[13px] ${
+                            graphicObjects.tradesOnChart === false
+                              ? 'cursor-not-allowed opacity-45'
+                              : 'cursor-pointer'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={graphicObjects.tradesOnChart === false}
+                            checked={graphicObjects.signalLabels !== false}
+                            onChange={(e) =>
+                              setGraphicObjects((prev) => ({
+                                ...prev,
+                                signalLabels: e.target.checked,
+                              }))
+                            }
+                            className="h-4 w-4 accent-[var(--tv-text-bright)]"
+                            data-testid="graphic-obj-labels"
+                          />
+                          <span style={{ color: 'var(--tv-text-primary)' }}>Signal labels</span>
+                        </label>
+                        {isPine && (
+                          <label
+                            className={`flex items-center gap-2.5 text-[13px] ${
+                              graphicObjects.tradesOnChart === false
+                                ? 'cursor-not-allowed opacity-45'
+                                : 'cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={graphicObjects.tradesOnChart === false}
+                              checked={graphicObjects.quantity === true}
+                              onChange={(e) =>
+                                setGraphicObjects((prev) => ({
+                                  ...prev,
+                                  quantity: e.target.checked,
+                                }))
+                              }
+                              className="h-4 w-4 accent-[var(--tv-text-bright)]"
+                              data-testid="graphic-obj-quantity"
+                            />
+                            <span style={{ color: 'var(--tv-text-primary)' }}>Quantity</span>
+                          </label>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* OUTPUT VALUES */}
               <div className="mt-2 border-t pt-3" style={{ borderColor: 'var(--tv-border)' }}>

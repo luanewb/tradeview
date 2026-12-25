@@ -200,6 +200,7 @@ function cloneIndicator(ind: IndicatorConfig): IndicatorConfig {
     params: { ...ind.params },
     smoothing: ind.smoothing ? { ...ind.smoothing } : undefined,
     plotStyles: clonePlotStyles(ind.plotStyles),
+    graphicObjects: ind.graphicObjects ? { ...ind.graphicObjects } : undefined,
     visibility: cloneIndicatorVisibility(ind.visibility),
     pineInputs: ind.pineInputs ? { ...ind.pineInputs } : undefined,
   };
@@ -1290,6 +1291,7 @@ export const useTradeStore = create<TradeStore>()(
                       ...i,
                       pineInputs: {},
                       plotStyles: undefined,
+                      graphicObjects: undefined,
                       precision: 'default',
                       showPriceScaleLabels: undefined,
                       showStatusLineValues: true,
