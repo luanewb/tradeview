@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AreaSeries,
   ColorType,
@@ -105,6 +106,124 @@ function formatPx(p: number): string {
   return p.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 6 });
 }
 
+interface ToolbarPopoverProps {
+  open: boolean;
+  anchorRef: React.RefObject<HTMLElement | null>;
+  width: number;
+  estimatedHeight?: number;
+  onClose: () => void;
+  className?: string;
+  testId?: string;
+  children: React.ReactNode;
+}
+
+const ToolbarPopover: React.FC<ToolbarPopoverProps> = ({
+  open,
+  anchorRef,
+  width,
+  estimatedHeight = 170,
+  onClose,
+  className,
+  testId,
+  children,
+}) => {
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    maxHeight: number;
+  } | null>(null);
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPos(null);
+      return;
+    }
+
+    const updatePos = () => {
+      const rect = anchorRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      if (rect.right < 0 || rect.left > window.innerWidth) {
+        onCloseRef.current();
+        return;
+      }
+      const margin = 8;
+      const left = Math.max(margin, Math.min(window.innerWidth - width - margin, rect.left));
+      const spaceBelow = window.innerHeight - rect.bottom - margin;
+      const spaceAbove = rect.top - margin;
+      if (spaceBelow >= estimatedHeight || spaceBelow >= spaceAbove) {
+        setPos({
+          left,
+          top: rect.bottom + 4,
+          maxHeight: Math.max(120, spaceBelow - 4),
+        });
+      } else {
+        setPos({
+          left,
+          bottom: window.innerHeight - rect.top + 4,
+          maxHeight: Math.max(120, spaceAbove - 4),
+        });
+      }
+    };
+
+    updatePos();
+
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (anchorRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return;
+      }
+      onCloseRef.current();
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onCloseRef.current();
+      }
+    };
+
+    window.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', updatePos, true);
+    return () => {
+      window.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', updatePos, true);
+    };
+  }, [open, anchorRef, width, estimatedHeight]);
+
+  if (!open || !pos) return null;
+
+  return createPortal(
+    <div
+      ref={popoverRef}
+      data-testid={testId}
+      className={`fixed overflow-y-auto rounded-md ${className ?? ''}`}
+      style={{
+        left: `${pos.left}px`,
+        ...(pos.top !== undefined ? { top: `${pos.top}px` } : {}),
+        ...(pos.bottom !== undefined ? { bottom: `${pos.bottom}px` } : {}),
+        width: `${width}px`,
+        maxHeight: `${pos.maxHeight}px`,
+        zIndex: 9999,
+        backgroundColor: 'var(--tv-bg-elevated)',
+        border: '1px solid var(--tv-border-strong)',
+        boxShadow: 'var(--tv-shadow)',
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      {children}
+    </div>,
+    document.body
+  );
+};
+
 export const StrategyTesterPanel: React.FC = () => {
   const {
     theme,
@@ -180,16 +299,6 @@ export const StrategyTesterPanel: React.FC = () => {
   const stratMenuRef = useRef<HTMLDivElement>(null);
   const capitalRef = useRef<HTMLDivElement>(null);
   const commRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const onDoc = (e: MouseEvent) => {
-      if (stratMenuRef.current && !stratMenuRef.current.contains(e.target as Node)) setStratMenuOpen(false);
-      if (capitalRef.current && !capitalRef.current.contains(e.target as Node)) setCapitalOpen(false);
-      if (commRef.current && !commRef.current.contains(e.target as Node)) setCommOpen(false);
-    };
-    document.addEventListener('mousedown', onDoc);
-    return () => document.removeEventListener('mousedown', onDoc);
-  }, []);
 
   // Load candles
   const candles = useMemo<Candle[]>(() => {
@@ -937,43 +1046,48 @@ export const StrategyTesterPanel: React.FC = () => {
         <div className="relative shrink-0" ref={stratMenuRef}>
           <button
             type="button"
-            onClick={() => strategyOptions.length > 1 && setStratMenuOpen((o) => !o)}
+            onClick={() => {
+              if (strategyOptions.length <= 1) return;
+              setStratMenuOpen((o) => !o);
+              setCapitalOpen(false);
+              setCommOpen(false);
+            }}
             className="flex h-[26px] items-center gap-1.5 rounded px-2 text-[12px] font-semibold hover:bg-[var(--tv-bg-hover)]"
             style={{ color: 'var(--tv-text-bright)' }}
+            data-testid="strategy-selector-btn"
           >
             <span className="max-w-[180px] truncate">{selectedStrat?.name}</span>
             {strategyOptions.length > 1 && <ChevronDown size={12} />}
           </button>
-          {stratMenuOpen && (
-            <div
-              className="absolute left-0 top-[30px] z-50 w-[220px] rounded-md py-1"
-              style={{
-                backgroundColor: 'var(--tv-bg-elevated)',
-                border: '1px solid var(--tv-border-strong)',
-                boxShadow: 'var(--tv-shadow)',
-              }}
-            >
-              {strategyOptions.map((opt) => (
-                <button
-                  key={opt.ind.id}
-                  type="button"
-                  className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[12px] hover:bg-[var(--tv-bg-hover)]"
-                  style={{
-                    color:
-                      opt.ind.id === selectedStrat?.ind.id
-                        ? 'var(--tv-accent)'
-                        : 'var(--tv-text-primary)',
-                  }}
-                  onClick={() => {
-                    setSelectedStratId(opt.ind.id);
-                    setStratMenuOpen(false);
-                  }}
-                >
-                  <span className="truncate">{opt.name}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          <ToolbarPopover
+            open={stratMenuOpen}
+            anchorRef={stratMenuRef}
+            width={220}
+            estimatedHeight={180}
+            onClose={() => setStratMenuOpen(false)}
+            className="py-1"
+            testId="strategy-selector-popover"
+          >
+            {strategyOptions.map((opt) => (
+              <button
+                key={opt.ind.id}
+                type="button"
+                className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[12px] hover:bg-[var(--tv-bg-hover)]"
+                style={{
+                  color:
+                    opt.ind.id === selectedStrat?.ind.id
+                      ? 'var(--tv-accent)'
+                      : 'var(--tv-text-primary)',
+                }}
+                onClick={() => {
+                  setSelectedStratId(opt.ind.id);
+                  setStratMenuOpen(false);
+                }}
+              >
+                <span className="truncate">{opt.name}</span>
+              </button>
+            ))}
+          </ToolbarPopover>
         </div>
 
         <span className="h-4 w-px shrink-0" style={{ backgroundColor: 'var(--tv-border)' }} />
@@ -1016,10 +1130,15 @@ export const StrategyTesterPanel: React.FC = () => {
         <div className="relative shrink-0" ref={capitalRef}>
           <button
             type="button"
-            onClick={() => setCapitalOpen((o) => !o)}
+            onClick={() => {
+              setCapitalOpen((o) => !o);
+              setStratMenuOpen(false);
+              setCommOpen(false);
+            }}
             className="flex h-[24px] items-center gap-1 rounded px-2 text-[11.5px] font-medium hover:bg-[var(--tv-bg-hover)]"
             style={{ color: 'var(--tv-text-bright)' }}
             title="Override initial capital"
+            data-testid="strategy-capital-btn"
           >
             <span className="text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>$</span>
             <span className="tabular-nums">
@@ -1027,169 +1146,172 @@ export const StrategyTesterPanel: React.FC = () => {
             </span>
             <ChevronDown size={11} />
           </button>
-          {capitalOpen && (
-            <div
-              className="absolute left-0 top-[28px] z-50 w-[210px] rounded-md p-2.5 text-[12px]"
-              style={{
-                backgroundColor: 'var(--tv-bg-elevated)',
-                border: '1px solid var(--tv-border-strong)',
-                boxShadow: 'var(--tv-shadow)',
-              }}
-            >
-              <div className="mb-1.5 text-[11px] font-medium" style={{ color: 'var(--tv-text-secondary)' }}>
-                Initial capital ({cur})
-              </div>
-              <input
-                type="number"
-                value={capitalDraft}
-                onChange={(e) => setCapitalDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const n = Number(capitalDraft);
-                    if (Number.isFinite(n) && n > 0) setCapitalOverride(n);
-                    setCapitalOpen(false);
-                  }
-                }}
-                className="mb-2 h-[28px] w-full rounded px-2 text-[12px] tabular-nums outline-none"
-                style={{
-                  backgroundColor: 'var(--tv-bg-canvas)',
-                  border: '1px solid var(--tv-border-strong)',
-                  color: 'var(--tv-text-bright)',
-                }}
-              />
-              <div className="mb-2 flex gap-1">
-                {[1000, 10000, 100000].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className="flex-1 rounded py-1 text-[11px] hover:bg-[var(--tv-bg-hover)]"
-                    style={{ border: '1px solid var(--tv-border)' }}
-                    onClick={() => {
-                      setCapitalDraft(String(v));
-                      setCapitalOverride(v);
-                      setCapitalOpen(false);
-                    }}
-                  >
-                    {v >= 1000 ? `${v / 1000}K` : v}
-                  </button>
-                ))}
-              </div>
-              <div className="flex justify-end gap-1.5">
-                <button
-                  type="button"
-                  className="rounded px-2 py-1 text-[11px] hover:bg-[var(--tv-bg-hover)]"
-                  onClick={() => {
-                    setCapitalOverride(undefined);
-                    setCapitalOpen(false);
-                  }}
-                >
-                  Reset
-                </button>
-                <button
-                  type="button"
-                  className="rounded px-2.5 py-1 text-[11px] font-medium text-white"
-                  style={{ backgroundColor: 'var(--tv-accent)' }}
-                  onClick={() => {
-                    const n = Number(capitalDraft);
-                    if (Number.isFinite(n) && n > 0) setCapitalOverride(n);
-                    setCapitalOpen(false);
-                  }}
-                >
-                  Apply
-                </button>
-              </div>
+          <ToolbarPopover
+            open={capitalOpen}
+            anchorRef={capitalRef}
+            width={210}
+            estimatedHeight={150}
+            onClose={() => setCapitalOpen(false)}
+            className="p-2.5 text-[12px]"
+            testId="strategy-capital-popover"
+          >
+            <div className="mb-1.5 text-[11px] font-medium" style={{ color: 'var(--tv-text-secondary)' }}>
+              Initial capital ({cur})
             </div>
-          )}
+            <input
+              type="number"
+              value={capitalDraft}
+              onChange={(e) => setCapitalDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const n = Number(capitalDraft);
+                  if (Number.isFinite(n) && n > 0) setCapitalOverride(n);
+                  setCapitalOpen(false);
+                }
+              }}
+              className="mb-2 h-[28px] w-full rounded px-2 text-[12px] tabular-nums outline-none"
+              style={{
+                backgroundColor: 'var(--tv-bg-canvas)',
+                border: '1px solid var(--tv-border-strong)',
+                color: 'var(--tv-text-bright)',
+              }}
+            />
+            <div className="mb-2 flex gap-1">
+              {[1000, 10000, 100000].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  className="flex-1 rounded py-1 text-[11px] hover:bg-[var(--tv-bg-hover)]"
+                  style={{ border: '1px solid var(--tv-border)' }}
+                  onClick={() => {
+                    setCapitalDraft(String(v));
+                    setCapitalOverride(v);
+                    setCapitalOpen(false);
+                  }}
+                >
+                  {v >= 1000 ? `${v / 1000}K` : v}
+                </button>
+              ))}
+            </div>
+            <div className="flex justify-end gap-1.5">
+              <button
+                type="button"
+                className="rounded px-2 py-1 text-[11px] hover:bg-[var(--tv-bg-hover)]"
+                onClick={() => {
+                  setCapitalOverride(undefined);
+                  setCapitalOpen(false);
+                }}
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                className="rounded px-2.5 py-1 text-[11px] font-medium text-white"
+                style={{ backgroundColor: 'var(--tv-accent)' }}
+                onClick={() => {
+                  const n = Number(capitalDraft);
+                  if (Number.isFinite(n) && n > 0) setCapitalOverride(n);
+                  setCapitalOpen(false);
+                }}
+              >
+                Apply
+              </button>
+            </div>
+          </ToolbarPopover>
         </div>
 
         {/* Commission popover */}
         <div className="relative shrink-0" ref={commRef}>
           <button
             type="button"
-            onClick={() => setCommOpen((o) => !o)}
+            onClick={() => {
+              setCommOpen((o) => !o);
+              setStratMenuOpen(false);
+              setCapitalOpen(false);
+            }}
             className="flex h-[24px] items-center gap-1 rounded px-2 text-[11.5px] font-medium hover:bg-[var(--tv-bg-hover)]"
             style={{ color: 'var(--tv-text-primary)' }}
             title="Override commission %"
+            data-testid="strategy-comm-btn"
           >
             <Percent size={11} style={{ color: 'var(--tv-text-secondary)' }} />
             <span className="tabular-nums">{(report?.commissionPct ?? 0).toFixed(2)}%</span>
             <ChevronDown size={11} />
           </button>
-          {commOpen && (
-            <div
-              className="absolute left-0 top-[28px] z-50 w-[200px] rounded-md p-2.5 text-[12px]"
-              style={{
-                backgroundColor: 'var(--tv-bg-elevated)',
-                border: '1px solid var(--tv-border-strong)',
-                boxShadow: 'var(--tv-shadow)',
-              }}
-            >
-              <div className="mb-1.5 text-[11px] font-medium" style={{ color: 'var(--tv-text-secondary)' }}>
-                Commission per order (%)
-              </div>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={commDraft}
-                onChange={(e) => setCommDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    const n = Number(commDraft);
-                    if (Number.isFinite(n) && n >= 0) setCommOverride(n);
-                    setCommOpen(false);
-                  }
-                }}
-                className="mb-2 h-[28px] w-full rounded px-2 text-[12px] tabular-nums outline-none"
-                style={{
-                  backgroundColor: 'var(--tv-bg-canvas)',
-                  border: '1px solid var(--tv-border-strong)',
-                  color: 'var(--tv-text-bright)',
-                }}
-              />
-              <div className="mb-2 flex gap-1">
-                {[0, 0.04, 0.05, 0.1].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className="flex-1 rounded py-1 text-[10.5px] hover:bg-[var(--tv-bg-hover)]"
-                    style={{ border: '1px solid var(--tv-border)' }}
-                    onClick={() => {
-                      setCommDraft(String(v));
-                      setCommOverride(v);
-                      setCommOpen(false);
-                    }}
-                  >
-                    {v}%
-                  </button>
-                ))}
-              </div>
-              <div className="flex justify-end gap-1.5">
-                <button
-                  type="button"
-                  className="rounded px-2 py-1 text-[11px] hover:bg-[var(--tv-bg-hover)]"
-                  onClick={() => {
-                    setCommOverride(undefined);
-                    setCommOpen(false);
-                  }}
-                >
-                  Reset
-                </button>
-                <button
-                  type="button"
-                  className="rounded px-2.5 py-1 text-[11px] font-medium text-white"
-                  style={{ backgroundColor: 'var(--tv-accent)' }}
-                  onClick={() => {
-                    const n = Number(commDraft);
-                    if (Number.isFinite(n) && n >= 0) setCommOverride(n);
-                    setCommOpen(false);
-                  }}
-                >
-                  Apply
-                </button>
-              </div>
+          <ToolbarPopover
+            open={commOpen}
+            anchorRef={commRef}
+            width={200}
+            estimatedHeight={150}
+            onClose={() => setCommOpen(false)}
+            className="p-2.5 text-[12px]"
+            testId="strategy-comm-popover"
+          >
+            <div className="mb-1.5 text-[11px] font-medium" style={{ color: 'var(--tv-text-secondary)' }}>
+              Commission per order (%)
             </div>
-          )}
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={commDraft}
+              onChange={(e) => setCommDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  const n = Number(commDraft);
+                  if (Number.isFinite(n) && n >= 0) setCommOverride(n);
+                  setCommOpen(false);
+                }
+              }}
+              className="mb-2 h-[28px] w-full rounded px-2 text-[12px] tabular-nums outline-none"
+              style={{
+                backgroundColor: 'var(--tv-bg-canvas)',
+                border: '1px solid var(--tv-border-strong)',
+                color: 'var(--tv-text-bright)',
+              }}
+            />
+            <div className="mb-2 flex gap-1">
+              {[0, 0.04, 0.05, 0.1].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  className="flex-1 rounded py-1 text-[10.5px] hover:bg-[var(--tv-bg-hover)]"
+                  style={{ border: '1px solid var(--tv-border)' }}
+                  onClick={() => {
+                    setCommDraft(String(v));
+                    setCommOverride(v);
+                    setCommOpen(false);
+                  }}
+                >
+                  {v}%
+                </button>
+              ))}
+            </div>
+            <div className="flex justify-end gap-1.5">
+              <button
+                type="button"
+                className="rounded px-2 py-1 text-[11px] hover:bg-[var(--tv-bg-hover)]"
+                onClick={() => {
+                  setCommOverride(undefined);
+                  setCommOpen(false);
+                }}
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                className="rounded px-2.5 py-1 text-[11px] font-medium text-white"
+                style={{ backgroundColor: 'var(--tv-accent)' }}
+                onClick={() => {
+                  const n = Number(commDraft);
+                  if (Number.isFinite(n) && n >= 0) setCommOverride(n);
+                  setCommOpen(false);
+                }}
+              >
+                Apply
+              </button>
+            </div>
+          </ToolbarPopover>
         </div>
 
         <span className="h-4 w-px shrink-0" style={{ backgroundColor: 'var(--tv-border)' }} />
