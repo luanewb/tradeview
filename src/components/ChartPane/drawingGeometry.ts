@@ -221,6 +221,68 @@ export function isVisibleOnInterval(d: DrawingObject, interval: Interval): boole
   return true;
 }
 
+export function timeToLogicalIndex(
+  time: number,
+  candles: Candle[],
+  stepSec: number
+): number {
+  if (candles.length === 0) return 0;
+
+  const first = candles[0].time;
+  const lastIdx = candles.length - 1;
+  const last = candles[lastIdx].time;
+
+  if (time <= first) {
+    return (time - first) / stepSec;
+  }
+  if (time >= last) {
+    return lastIdx + (time - last) / stepSec;
+  }
+  let lo = 0;
+  let hi = lastIdx;
+  while (lo < hi - 1) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].time <= time) lo = mid;
+    else hi = mid;
+  }
+  const span = candles[hi].time - candles[lo].time || stepSec;
+  return lo + (time - candles[lo].time) / span;
+}
+
+export function logicalIndexToTime(
+  logical: number,
+  candles: Candle[],
+  stepSec: number
+): number {
+  if (candles.length === 0) return 0;
+  const lastIdx = candles.length - 1;
+  if (logical <= 0) {
+    return Math.round(candles[0].time + logical * stepSec);
+  }
+  if (logical >= lastIdx) {
+    return Math.round(candles[lastIdx].time + (logical - lastIdx) * stepSec);
+  }
+  const idx = Math.floor(logical);
+  const frac = logical - idx;
+  const t0 = candles[idx].time;
+  const t1 = candles[idx + 1]?.time ?? t0 + stepSec;
+  return Math.round(t0 + frac * (t1 - t0));
+}
+
+export function shiftDrawingPointTimeByBars(
+  point: DrawingPoint,
+  deltaBars: number,
+  candles: Candle[],
+  stepSec: number
+): DrawingPoint {
+  if (deltaBars === 0) return point;
+  if (candles.length === 0) {
+    return { ...point, time: Math.round(point.time + deltaBars * stepSec) };
+  }
+  const logical = timeToLogicalIndex(point.time, candles, stepSec);
+  return { ...point, time: logicalIndexToTime(logical + deltaBars, candles, stepSec) };
+}
+
 export function timeToXCoord(
   time: number,
   chart: IChartApi,
@@ -229,26 +291,7 @@ export function timeToXCoord(
 ): number | null {
   if (candles.length === 0) return null;
 
-  const first = candles[0].time;
-  const lastIdx = candles.length - 1;
-  const last = candles[lastIdx].time;
-
-  let logical: number;
-  if (time <= first) {
-    logical = (time - first) / stepSec;
-  } else if (time >= last) {
-    logical = lastIdx + (time - last) / stepSec;
-  } else {
-    let lo = 0;
-    let hi = lastIdx;
-    while (lo < hi - 1) {
-      const mid = (lo + hi) >> 1;
-      if (candles[mid].time <= time) lo = mid;
-      else hi = mid;
-    }
-    const span = candles[hi].time - candles[lo].time || stepSec;
-    logical = lo + (time - candles[lo].time) / span;
-  }
+  const logical = timeToLogicalIndex(time, candles, stepSec);
 
   const ts = chart.timeScale();
   const i0 = Math.floor(logical);

@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { type ChartPaneHandle } from './components/ChartPane/ChartPane';
+import {
+  isVisibleOnInterval,
+  shiftDrawingPointTimeByBars,
+} from './components/ChartPane/drawingGeometry';
 import { TabTitleSync } from './components/Common/TabTitleSync';
 import { DrawingToolbar } from './components/DrawingToolbar/DrawingToolbar';
 import { FavoritesToolbar } from './components/DrawingToolbar/FavoritesToolbar';
@@ -18,8 +22,10 @@ import { RightSidebar } from './components/RightPanel/RightSidebar';
 import { TopBar } from './components/TopBar/TopBar';
 import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { MultiChartGrid } from './components/Workspace/MultiChartGrid';
+import { INTERVAL_SECONDS } from './constants/defaults';
 import { fetch24hTickers, fetchExchangeSymbols, tickerWS } from './services/binance';
 import { getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
+import { getSymbolCandles } from './utils/activeCandlesRegistry';
 import { decodeLayoutFromHash, syncLayoutIdInUrl } from './utils/layoutShare';
 
 export const App: React.FC = () => {
@@ -68,6 +74,7 @@ export const App: React.FC = () => {
   );
 
   const paneRefs = useRef<Record<string, ChartPaneHandle | null>>({});
+  const lastArrowNudgeRef = useRef<{ drawingId: string; ts: number } | null>(null);
   const watchlistSymbols = useMemo(() => getWatchlistSymbols(activeWatchlist), [activeWatchlist]);
   const paneSymbolsKey = panes.map((p) => p.symbol).join(',');
   const subscribedSymbols = useMemo(
@@ -216,12 +223,14 @@ export const App: React.FC = () => {
         setWatchlistManagerOpen(true);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
+        lastArrowNudgeRef.current = null;
         undoDrawing();
       } else if (
         (e.ctrlKey || e.metaKey) &&
         (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))
       ) {
         e.preventDefault();
+        lastArrowNudgeRef.current = null;
         redoDrawing();
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingId) {
         e.preventDefault();
@@ -247,6 +256,52 @@ export const App: React.FC = () => {
       } else if (e.altKey && e.shiftKey && e.key === 'ArrowRight') {
         e.preventDefault();
         paneRefs.current[activePaneId]?.scrollToRecent();
+      } else if (
+        !e.defaultPrevented &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      ) {
+        const state = useTradeStore.getState();
+        if (!state.selectedDrawingId || state.hideDrawings || state.lockDrawings) return;
+        const hasOpenModal =
+          state.symbolSearchOpen ||
+          state.indicatorsModalOpen ||
+          state.alertModalOpen ||
+          state.watchlistManagerOpen ||
+          state.layoutManagerOpen ||
+          state.apiSettingsModalOpen ||
+          state.editingIndicator !== null ||
+          state.editingDrawingId !== null;
+        if (hasOpenModal) return;
+        const activePane = state.panes.find((p) => p.id === state.activePaneId) ?? state.panes[0];
+        if (!activePane) return;
+        const drawing = state.drawings.find((d) => d.id === state.selectedDrawingId);
+        if (
+          !drawing ||
+          drawing.locked ||
+          !drawing.visible ||
+          drawing.symbol !== activePane.symbol ||
+          !isVisibleOnInterval(drawing, activePane.interval) ||
+          drawing.points.length === 0
+        ) {
+          return;
+        }
+        e.preventDefault();
+        const deltaBars = (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 10 : 1);
+        const candles = getSymbolCandles(activePane.symbol, activePane.interval)?.candles ?? [];
+        const stepSec = INTERVAL_SECONDS[activePane.interval];
+        const nextPoints = drawing.points.map((pt) =>
+          shiftDrawingPointTimeByBars(pt, deltaBars, candles, stepSec)
+        );
+        const now = Date.now();
+        const prevNudge = lastArrowNudgeRef.current;
+        const shouldRecordUndo =
+          !e.repeat &&
+          (!prevNudge || prevNudge.drawingId !== drawing.id || now - prevNudge.ts > 400);
+        lastArrowNudgeRef.current = { drawingId: drawing.id, ts: now };
+        state.updateDrawing(drawing.id, { points: nextPoints }, shouldRecordUndo);
       } else if (e.altKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         const active = panes.find((p) => p.id === activePaneId) ?? panes[0];
