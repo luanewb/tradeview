@@ -1,4 +1,4 @@
-# TradeView (`v1.0.28`)
+# TradeView (`v1.0.29`)
 
 A TradingView Supercharts-inspired multi-market charting web application built with **React 19 + TypeScript + Vite + Tailwind CSS + Lightweight Charts v5**, powered by live **Binance Spot & Futures REST/WebSocket** and **Yahoo Finance** market data.
 
@@ -47,9 +47,9 @@ Server logs are written to `logs/server.log`. You can also double-click `scripts
 | Shortcut | Action |
 | --- | --- |
 | `/` | Open Symbol Search |
-| `↑` / `↓` | Switch to previous / next symbol in Watchlist |
-| `←` / `→` | Move selected drawing left / right by 1 bar |
-| `Shift + ←` / `→` | Move selected drawing left / right by 10 bars |
+| `↑` / `↓` | Switch to previous / next symbol in Watchlist (when no drawing is selected) |
+| `←` / `→` / `↑` / `↓` | Move selected drawing (1 bar horizontally / 2px vertically) |
+| `Shift + ←` / `→` / `↑` / `↓` | Move selected drawing faster (10 bars horizontally / 20px vertically) |
 | `Alt + T` | Trend Line |
 | `Alt + H` | Horizontal Line |
 | `Alt + F` | Fibonacci Retracement |

@@ -28,7 +28,13 @@ import {
 import { getSymbolInfo } from '../../constants/markets';
 import { fetchKlines, klineWS } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { Candle, ChartPaneConfig, IndicatorConfig, Interval } from '../../types/trading';
+import type {
+  Candle,
+  ChartPaneConfig,
+  DrawingPoint,
+  IndicatorConfig,
+  Interval,
+} from '../../types/trading';
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
 import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
 import { getAlertConditionMeta } from '../../utils/alerts';
@@ -56,6 +62,7 @@ import { TimezoneMenu } from './TimezoneMenu';
 export interface ChartPaneHandle {
   takeScreenshot: () => HTMLCanvasElement | null;
   scrollToRecent: () => void;
+  shiftPointsVertically: (points: DrawingPoint[], deltaY: number) => DrawingPoint[] | null;
 }
 
 interface ChartPaneProps {
@@ -144,6 +151,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const lastBarTimeRef = useRef<number>(0);
     const paneIntervalRef = useRef<Interval>(pane.interval);
     paneIntervalRef.current = pane.interval;
+    const paneLogScaleRef = useRef(pane.logScale);
+    paneLogScaleRef.current = pane.logScale;
     const showScrollToRecentRef = useRef(false);
 
     // Direct DOM refs for zero-lag OHLCV updates (no React re-renders on crosshair move)
@@ -253,6 +262,64 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       chartRef.current?.timeScale().scrollToRealTime();
     }, []);
 
+    const shiftPointsVertically = useCallback(
+      (points: DrawingPoint[], deltaY: number): DrawingPoint[] | null => {
+        if (points.length === 0 || deltaY === 0) return points;
+        const chart = chartRef.current;
+        const series = mainSeriesRef.current;
+        if (!chart || !series) return null;
+        try {
+          const paneHeight = chart.paneSize(0).height;
+          const yA = paneHeight > 40 ? paneHeight * 0.5 : 100;
+          const yB = yA + deltaY;
+          const pARaw = series.coordinateToPrice(yA);
+          const pBRaw = series.coordinateToPrice(yB);
+          if (pARaw === null || pBRaw === null) return null;
+          const pA = Number(pARaw);
+          const pB = Number(pBRaw);
+          if (!Number.isFinite(pA) || !Number.isFinite(pB)) return null;
+
+          const samplePrice = Math.abs(points[0].price) > 0 ? points[0].price : Math.abs(pA);
+          const precision = getPricePrecision(samplePrice, symbolRef.current);
+          const minMove = 1 / Math.pow(10, precision);
+
+          if (paneLogScaleRef.current && pA > 0 && pB > 0) {
+            const ratio = pB / pA;
+            if (!Number.isFinite(ratio) || ratio <= 0) return null;
+            return points.map((pt) => ({
+              ...pt,
+              price: Number(Math.max(minMove, pt.price * ratio).toFixed(precision)),
+            }));
+          }
+
+          let dp = pB - pA;
+          if (!Number.isFinite(dp)) return null;
+          if (Math.abs(dp) < minMove) {
+            dp = (deltaY < 0 ? 1 : -1) * minMove;
+          } else {
+            dp = Math.round(dp / minMove) * minMove;
+            if (dp === 0) {
+              dp = (deltaY < 0 ? 1 : -1) * minMove;
+            }
+          }
+
+          const minOrigPrice = Math.min(...points.map((p) => p.price));
+          if (minOrigPrice > 0 && minOrigPrice + dp <= 0) {
+            dp = minMove - minOrigPrice;
+            if (dp >= 0) return points;
+          }
+
+          return points.map((pt) => ({
+            ...pt,
+            price: Number((pt.price + dp).toFixed(precision)),
+          }));
+        } catch {
+          return null;
+        }
+      },
+      []
+    );
+
     useImperativeHandle(
       ref,
       () => ({
@@ -264,8 +331,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
         },
         scrollToRecent,
+        shiftPointsVertically,
       }),
-      [scrollToRecent]
+      [scrollToRecent, shiftPointsVertically]
     );
 
     // Live countdown

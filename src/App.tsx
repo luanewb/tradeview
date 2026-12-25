@@ -256,15 +256,21 @@ export const App: React.FC = () => {
       } else if (e.altKey && e.shiftKey && e.key === 'ArrowRight') {
         e.preventDefault();
         paneRefs.current[activePaneId]?.scrollToRecent();
+      } else if (e.altKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        const active = panes.find((p) => p.id === activePaneId) ?? panes[0];
+        openAlertModal(useTradeStore.getState().tickers[active.symbol]?.price ?? null);
       } else if (
         !e.defaultPrevented &&
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
-        (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+        (e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown')
       ) {
         const state = useTradeStore.getState();
-        if (!state.selectedDrawingId || state.hideDrawings || state.lockDrawings) return;
         const hasOpenModal =
           state.symbolSearchOpen ||
           state.indicatorsModalOpen ||
@@ -275,56 +281,53 @@ export const App: React.FC = () => {
           state.editingIndicator !== null ||
           state.editingDrawingId !== null;
         if (hasOpenModal) return;
+
         const activePane = state.panes.find((p) => p.id === state.activePaneId) ?? state.panes[0];
-        if (!activePane) return;
-        const drawing = state.drawings.find((d) => d.id === state.selectedDrawingId);
-        if (
-          !drawing ||
-          drawing.locked ||
-          !drawing.visible ||
-          drawing.symbol !== activePane.symbol ||
-          !isVisibleOnInterval(drawing, activePane.interval) ||
-          drawing.points.length === 0
-        ) {
-          return;
-        }
-        e.preventDefault();
-        const deltaBars = (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 10 : 1);
-        const candles = getSymbolCandles(activePane.symbol, activePane.interval)?.candles ?? [];
-        const stepSec = INTERVAL_SECONDS[activePane.interval];
-        const nextPoints = drawing.points.map((pt) =>
-          shiftDrawingPointTimeByBars(pt, deltaBars, candles, stepSec)
-        );
-        const now = Date.now();
-        const prevNudge = lastArrowNudgeRef.current;
-        const shouldRecordUndo =
-          !e.repeat &&
-          (!prevNudge || prevNudge.drawingId !== drawing.id || now - prevNudge.ts > 400);
-        lastArrowNudgeRef.current = { drawingId: drawing.id, ts: now };
-        state.updateDrawing(drawing.id, { points: nextPoints }, shouldRecordUndo);
-      } else if (e.altKey && e.key.toLowerCase() === 'a') {
-        e.preventDefault();
-        const active = panes.find((p) => p.id === activePaneId) ?? panes[0];
-        openAlertModal(useTradeStore.getState().tickers[active.symbol]?.price ?? null);
-      } else if (
-        !e.defaultPrevented &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        (e.key === 'ArrowDown' || e.key === 'ArrowUp')
-      ) {
-        const state = useTradeStore.getState();
-        const hasOpenModal =
-          state.symbolSearchOpen ||
-          state.indicatorsModalOpen ||
-          state.alertModalOpen ||
-          state.watchlistManagerOpen ||
-          state.layoutManagerOpen ||
-          state.apiSettingsModalOpen ||
-          state.editingIndicator !== null ||
-          state.editingDrawingId !== null;
-        if (!hasOpenModal) {
+        const selectedDrawing =
+          state.selectedDrawingId && !state.hideDrawings && activePane
+            ? state.drawings.find(
+                (d) =>
+                  d.id === state.selectedDrawingId &&
+                  d.visible &&
+                  d.symbol === activePane.symbol &&
+                  isVisibleOnInterval(d, activePane.interval) &&
+                  d.points.length > 0
+              )
+            : undefined;
+
+        if (selectedDrawing && activePane) {
+          e.preventDefault();
+          if (state.lockDrawings || selectedDrawing.locked) return;
+
+          let nextPoints = null;
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            const deltaBars = (e.key === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 10 : 1);
+            const candles = getSymbolCandles(activePane.symbol, activePane.interval)?.candles ?? [];
+            const stepSec = INTERVAL_SECONDS[activePane.interval];
+            nextPoints = selectedDrawing.points.map((pt) =>
+              shiftDrawingPointTimeByBars(pt, deltaBars, candles, stepSec)
+            );
+          } else {
+            if (selectedDrawing.tool === 'vline' || selectedDrawing.tool === 'volume_profile') {
+              return;
+            }
+            const deltaY = (e.key === 'ArrowUp' ? -1 : 1) * (e.shiftKey ? 20 : 2);
+            nextPoints =
+              paneRefs.current[activePane.id]?.shiftPointsVertically(
+                selectedDrawing.points,
+                deltaY
+              ) ?? null;
+          }
+
+          if (!nextPoints) return;
+          const now = Date.now();
+          const prevNudge = lastArrowNudgeRef.current;
+          const shouldRecordUndo =
+            !e.repeat &&
+            (!prevNudge || prevNudge.drawingId !== selectedDrawing.id || now - prevNudge.ts > 400);
+          lastArrowNudgeRef.current = { drawingId: selectedDrawing.id, ts: now };
+          state.updateDrawing(selectedDrawing.id, { points: nextPoints }, shouldRecordUndo);
+        } else if (!e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
           e.preventDefault();
           state.stepWatchlistSymbol(e.key === 'ArrowDown' ? 'next' : 'prev');
         }
