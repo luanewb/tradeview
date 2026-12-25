@@ -105,6 +105,45 @@ export interface PineScriptItem {
 
 export type IndicatorTabCategory = 'indicators' | 'strategies' | 'profiles' | 'patterns';
 
+export type IndicatorSource = 'close' | 'open' | 'high' | 'low' | 'hl2' | 'hlc3' | 'ohlc4';
+export type IndicatorPlotStyleType =
+  | 'line'
+  | 'stepline'
+  | 'area'
+  | 'columns'
+  | 'histogram'
+  | 'circles';
+
+export interface IndicatorPlotStyleConfig {
+  visible?: boolean;
+  color?: string;
+  opacity?: number; // 0..100
+  lineWidth?: number; // 1..4
+  lineStyle?: 'solid' | 'dashed' | 'dotted';
+  plotType?: IndicatorPlotStyleType;
+}
+
+export interface IndicatorVisibilityRange {
+  enabled: boolean;
+  min: number;
+  max: number;
+}
+
+export interface IndicatorVisibility {
+  seconds: IndicatorVisibilityRange;
+  minutes: IndicatorVisibilityRange;
+  hours: IndicatorVisibilityRange;
+  days: IndicatorVisibilityRange;
+  weeks: IndicatorVisibilityRange;
+  months: IndicatorVisibilityRange;
+}
+
+export interface IndicatorSmoothingConfig {
+  type: 'None' | 'SMA' | 'SMA + Bollinger Bands' | 'EMA' | 'WMA';
+  length: number;
+  bbMult: number;
+}
+
 export interface IndicatorConfig {
   id: string;
   type: IndicatorType;
@@ -113,6 +152,17 @@ export interface IndicatorConfig {
   color: string;
   secondaryColor?: string;
   tertiaryColor?: string;
+  source?: IndicatorSource;
+  offset?: number;
+  smoothing?: IndicatorSmoothingConfig;
+  lineWidth?: number;
+  lineStyle?: 'solid' | 'dashed' | 'dotted';
+  plotStyles?: Record<string, IndicatorPlotStyleConfig>;
+  precision?: 'default' | number;
+  showPriceScaleLabels?: boolean;
+  showStatusLineValues?: boolean;
+  showStatusLineInputs?: boolean;
+  visibility?: IndicatorVisibility;
   pineScriptId?: string;
   pineCode?: string;
   pineName?: string;

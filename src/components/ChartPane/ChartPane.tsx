@@ -22,7 +22,17 @@ import {
   type SeriesType,
   type Time,
 } from 'lightweight-charts';
-import { ChevronsRight, Code2, Eye, EyeOff, Settings2, X } from 'lucide-react';
+import {
+  ChevronsRight,
+  Code2,
+  Copy,
+  Eye,
+  EyeOff,
+  MoreHorizontal,
+  RotateCcw,
+  Settings,
+  Trash2,
+} from 'lucide-react';
 import {
   INDICATOR_CATALOG,
   INTERVAL_LABELS,
@@ -95,13 +105,24 @@ import {
   getPricePrecision,
   type LinePoint,
 } from '../../utils/indicators';
-import { executePineScript } from '../../utils/pineEngine';
+import { executePineScript, parsePineHeader, type PineFillOutput } from '../../utils/pineEngine';
+import {
+  applyHexOpacity,
+  applyIndicatorSource,
+  applyLineOffset,
+  calculateSmoothingOnPoints,
+  getBuiltinIndicatorPinePreview,
+  isIndicatorVisibleOnInterval,
+  supportsIndicatorSmoothing,
+  supportsIndicatorSource,
+} from '../../utils/indicatorHelpers';
 import {
   formatChartCrosshairTime,
   formatChartTickMark,
   resolveEffectiveTimezone,
 } from '../../utils/timezones';
 import { DrawingOverlay } from './DrawingOverlay';
+import { IndicatorFillsPrimitive } from './IndicatorFillsPrimitive';
 import { TimezoneMenu } from './TimezoneMenu';
 
 export interface ChartPaneHandle {
@@ -120,14 +141,42 @@ function isIntradayInterval(interval: Interval): boolean {
   return interval !== '1d' && interval !== '3d' && interval !== '1w' && interval !== '1M';
 }
 
-function getIndicatorLabel(ind: IndicatorConfig): string {
+function getIndicatorLegendParts(ind: IndicatorConfig): { title: string; inputs: string } {
   if (ind.type === 'PINE') {
-    return ind.pineName || 'Pine Script';
+    const hdr = ind.pineCode ? parsePineHeader(ind.pineCode) : null;
+    const title = hdr?.shortTitle || ind.pineName || hdr?.title || 'Pine Script';
+    if (ind.showStatusLineInputs === false || !hdr) return { title, inputs: '' };
+    const vals: string[] = [];
+    for (const inp of hdr.inputs.slice(0, 3)) {
+      const v = ind.pineInputs && ind.pineInputs[inp.id] !== undefined ? ind.pineInputs[inp.id] : inp.defaultValue;
+      if (typeof v === 'boolean' || typeof v === 'string') {
+        if (inp.type === 'source') vals.push(String(v));
+      } else if (typeof v === 'number') {
+        vals.push(String(v));
+      }
+    }
+    return { title, inputs: vals.join(' ') };
   }
   const meta = INDICATOR_CATALOG.find((c) => c.type === ind.type);
-  const base = meta?.shortName ?? ind.type;
-  const vals = Object.values(ind.params);
-  return vals.length > 0 ? `${base} ${vals.join(' ')}` : base;
+  const title = meta?.shortName ?? ind.type;
+  if (ind.showStatusLineInputs === false) return { title, inputs: '' };
+  const parts = Object.values(ind.params).map(String);
+  if (supportsIndicatorSource(ind.type)) parts.push(ind.source ?? 'close');
+  return { title, inputs: parts.join(' ') };
+}
+
+function toLwcLineStyle(s?: 'solid' | 'dashed' | 'dotted'): LineStyle {
+  if (s === 'dashed') return LineStyle.Dashed;
+  if (s === 'dotted') return LineStyle.Dotted;
+  return LineStyle.Solid;
+}
+
+interface IndicatorValueTrack {
+  domKey: string;
+  color: string;
+  byTime: Map<number, number>;
+  lastValue: number;
+  precision: number;
 }
 
 function sanitizeLineData(points: LinePoint[]): { time: Time; value: number; color?: string }[] {
@@ -155,6 +204,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       setActivePaneId,
       updatePane,
       toggleIndicatorVisibility,
+      duplicateIndicator,
+      resetIndicatorSettings,
       removeIndicator,
       setEditingIndicator,
       openPineEditor,
@@ -170,6 +221,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         setActivePaneId: s.setActivePaneId,
         updatePane: s.updatePane,
         toggleIndicatorVisibility: s.toggleIndicatorVisibility,
+        duplicateIndicator: s.duplicateIndicator,
+        resetIndicatorSettings: s.resetIndicatorSettings,
         removeIndicator: s.removeIndicator,
         setEditingIndicator: s.setEditingIndicator,
         openPineEditor: s.openPineEditor,
@@ -206,6 +259,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const mainSeriesRef = useRef<ISeriesApi<SeriesType> | null>(null);
     const indicatorSeriesRef = useRef<Map<string, ISeriesApi<SeriesType>[]>>(new Map());
     const indicatorPriceLinesRef = useRef<IPriceLine[]>([]);
+    const fillPrimitivesRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: IndicatorFillsPrimitive }[]>([]);
+    const indicatorValuesRef = useRef<Map<string, IndicatorValueTrack[]>>(new Map());
+    const legendValueDomRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
     const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
     const subMarkersPluginsRef = useRef<ISeriesMarkersPluginApi<Time>[]>([]);
     const priceLinesRef = useRef<IPriceLine[]>([]);
@@ -250,6 +306,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       right: 60,
       bottom: 26,
     });
+    const [paneTops, setPaneTops] = useState<number[]>([0]);
+    const [subPaneInds, setSubPaneInds] = useState<{ indicatorId: string; paneIndex: number }[]>([]);
+    const [indicatorMetaVersion, setIndicatorMetaVersion] = useState(0);
+    const [openMoreIndId, setOpenMoreIndId] = useState<string | null>(null);
 
     const paintOhlcDom = useCallback((c: Candle | null) => {
       if (!c) return;
@@ -282,6 +342,18 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         volRef.current.textContent = formatVolume(c.volume);
         volRef.current.style.color = color;
       }
+      // Update live indicator legend values via direct DOM refs (zero React re-renders)
+      indicatorValuesRef.current.forEach((tracks) => {
+        for (const tr of tracks) {
+          const el = legendValueDomRefs.current.get(tr.domKey);
+          if (!el) continue;
+          const v = tr.byTime.get(c.time) ?? tr.lastValue;
+          if (Number.isFinite(v)) {
+            el.textContent = v.toFixed(tr.precision);
+            el.style.color = tr.color;
+          }
+        }
+      });
     }, []);
 
     const scheduleOhlcPaint = useCallback(
@@ -321,6 +393,19 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           prev.right === rightWidth && prev.bottom === bottomHeight
             ? prev
             : { right: rightWidth, bottom: bottomHeight }
+        );
+        const allPanes = chart.panes();
+        const tops: number[] = [];
+        let accY = 0;
+        for (let i = 0; i < allPanes.length; i++) {
+          tops.push(accY);
+          const ph = allPanes[i]?.getHeight?.() ?? chart.paneSize(i).height;
+          accY += ph + 1;
+        }
+        setPaneTops((prev) =>
+          prev.length === tops.length && prev.every((v, idx) => Math.abs(v - tops[idx]) < 1)
+            ? prev
+            : tops
         );
       } catch {
         // chart might be disposed
@@ -588,6 +673,17 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     // Apply all indicators cleanly
     const syncIndicatorsToChart = useCallback(
       (chart: IChartApi, candles: Candle[], indicators: IndicatorConfig[]) => {
+        // Detach old fill primitives first
+        for (const fp of fillPrimitivesRef.current) {
+          try {
+            fp.series.detachPrimitive(fp.primitive);
+          } catch {
+            // ignore
+          }
+        }
+        fillPrimitivesRef.current = [];
+        indicatorValuesRef.current.clear();
+
         // Clear old indicator price lines on main series
         const mainSeries = mainSeriesRef.current;
         if (mainSeries) {
@@ -635,35 +731,17 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         let nextOscPane = 1;
         const paneFactors: { idx: number; factor: number }[] = [];
         const mainMarkers: SeriesMarker<Time>[] = [];
+        const subPaneMapping: { indicatorId: string; paneIndex: number }[] = [];
 
-        const addLine = (
-          pIdx: number,
-          pts: LinePoint[],
-          color: string,
-          lineWidth = 1,
-          lineStyle: LineStyle = LineStyle.Solid,
-          lastValueVisible = false,
-          lineType: LineType = LineType.Simple,
-          dotsOnly = false
-        ): ISeriesApi<SeriesType> => {
-          const s = chart.addSeries(
-            LineSeries,
-            {
-              color,
-              lineWidth: Math.max(1, Math.min(4, lineWidth)) as 1 | 2 | 3 | 4,
-              lineStyle,
-              lineType,
-              lineVisible: !dotsOnly,
-              pointMarkersVisible: dotsOnly,
-              pointMarkersRadius: dotsOnly ? 2 : undefined,
-              priceLineVisible: false,
-              lastValueVisible,
-              crosshairMarkerVisible: !dotsOnly,
-            },
-            pIdx
-          );
-          s.setData(sanitizeLineData(pts));
-          return s;
+        const attachFills = (series: ISeriesApi<SeriesType> | null, fills: PineFillOutput[]) => {
+          if (!series || fills.length === 0) return;
+          const prim = new IndicatorFillsPrimitive(fills);
+          try {
+            series.attachPrimitive(prim);
+            fillPrimitivesRef.current.push({ series, primitive: prim });
+          } catch {
+            // ignore
+          }
         };
 
         const addHLine = (
@@ -672,410 +750,510 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           color: string,
           lineStyle: LineStyle = LineStyle.Dashed,
           title = '',
-          storeOnMain = false
+          storeOnMain = false,
+          axisLabelVisible = false
         ) => {
           const pl = series.createPriceLine({
             price,
             color,
             lineWidth: 1,
             lineStyle,
-            axisLabelVisible: true,
+            axisLabelVisible,
             title,
           });
           if (storeOnMain) indicatorPriceLinesRef.current.push(pl);
         };
 
-        const addHist = (
-          pIdx: number,
-          pts: { time: number; value: number; color: string }[],
-          opts?: {
-            priceScaleId?: string;
-            priceFormat?: { type: 'volume' } | { type: 'price'; precision: number; minMove: number };
-            lastValueVisible?: boolean;
-          }
-        ): ISeriesApi<SeriesType> => {
-          const s = chart.addSeries(
-            HistogramSeries,
-            {
-              priceLineVisible: false,
-              lastValueVisible: opts?.lastValueVisible ?? false,
-              priceFormat: opts?.priceFormat,
-              priceScaleId: opts?.priceScaleId,
-            },
-            pIdx
-          );
-          const clean: { time: Time; value: number; color: string }[] = [];
-          let lastT = -Infinity;
-          for (const p of pts) {
-            if (!Number.isFinite(p.time) || !Number.isFinite(p.value) || p.time <= lastT) continue;
-            lastT = p.time;
-            clean.push({ time: p.time as Time, value: p.value, color: p.color });
-          }
-          s.setData(clean);
-          return s;
-        };
-
         for (const ind of indicators) {
-          if (!ind.visible || candles.length === 0) continue;
+          if (!ind.visible || !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current) || candles.length === 0) {
+            continue;
+          }
           const created: ISeriesApi<SeriesType>[] = [];
+          const valTracks: IndicatorValueTrack[] = [];
+          const samplePrice = candles[candles.length - 1]?.close ?? 100;
+          const defaultPricePrec = getPricePrecision(samplePrice, symbolRef.current);
+          const customPrec =
+            ind.precision !== undefined && ind.precision !== 'default' ? ind.precision : undefined;
+          const showScaleBadge = (pIdx: number) =>
+            ind.showPriceScaleLabels !== undefined ? ind.showPriceScaleLabels : pIdx > 0;
+          const srcCandles = applyIndicatorSource(candles, ind.source);
+
+          const makePriceFormat = (prec: number) => ({
+            type: 'price' as const,
+            precision: prec,
+            minMove: Number((1 / Math.pow(10, Math.min(8, prec))).toFixed(Math.min(8, prec))),
+          });
+
+          const trackValues = (slotKey: string, pts: { time: number; value: number }[], color: string, prec: number) => {
+            if (pts.length === 0) return;
+            const byTime = new Map<number, number>();
+            for (const p of pts) {
+              if (Number.isFinite(p.time) && Number.isFinite(p.value)) byTime.set(p.time, p.value);
+            }
+            const last = pts[pts.length - 1]?.value;
+            if (!Number.isFinite(last)) return;
+            valTracks.push({
+              domKey: `${ind.id}:${slotKey}`,
+              color,
+              byTime,
+              lastValue: last,
+              precision: prec,
+            });
+          };
+
+          const addStyledLine = (
+            pIdx: number,
+            slotKey: string,
+            rawPts: LinePoint[],
+            defaultColor: string,
+            defaultWidth = 1,
+            defaultStyle: 'solid' | 'dashed' | 'dotted' = 'solid',
+            defaultPlotType: 'line' | 'stepline' | 'area' | 'columns' | 'histogram' | 'circles' = 'line',
+            precOverride?: number
+          ): ISeriesApi<SeriesType> | null => {
+            const sc = ind.plotStyles?.[slotKey];
+            if (sc?.visible === false) return null;
+            const pts = ind.offset ? applyLineOffset(rawPts, ind.offset, candles) : rawPts;
+            if (pts.length === 0) return null;
+            const color = applyHexOpacity(sc?.color ?? defaultColor, sc?.opacity);
+            const lw = Math.max(1, Math.min(4, sc?.lineWidth ?? ind.lineWidth ?? defaultWidth)) as 1 | 2 | 3 | 4;
+            const ls = toLwcLineStyle(sc?.lineStyle ?? ind.lineStyle ?? defaultStyle);
+            const pType = sc?.plotType ?? defaultPlotType;
+            const prec = customPrec ?? precOverride ?? (pIdx > 0 ? 2 : defaultPricePrec);
+            const lvv = showScaleBadge(pIdx);
+
+            let s: ISeriesApi<SeriesType>;
+            if (pType === 'histogram' || pType === 'columns') {
+              const hs = chart.addSeries(
+                HistogramSeries,
+                {
+                  color,
+                  priceLineVisible: false,
+                  lastValueVisible: lvv,
+                  priceFormat: makePriceFormat(prec),
+                },
+                pIdx
+              );
+              const clean: { time: Time; value: number; color: string }[] = [];
+              let lastT = -Infinity;
+              for (const p of pts) {
+                if (!Number.isFinite(p.time) || !Number.isFinite(p.value) || p.time <= lastT) continue;
+                lastT = p.time;
+                clean.push({ time: p.time as Time, value: p.value, color: p.color || color });
+              }
+              hs.setData(clean);
+              s = hs;
+            } else if (pType === 'area') {
+              const as = chart.addSeries(
+                AreaSeries,
+                {
+                  lineColor: color,
+                  topColor: applyHexOpacity(sc?.color ?? defaultColor, 26),
+                  bottomColor: applyHexOpacity(sc?.color ?? defaultColor, 2),
+                  lineWidth: lw,
+                  priceLineVisible: false,
+                  lastValueVisible: lvv,
+                  priceFormat: makePriceFormat(prec),
+                },
+                pIdx
+              );
+              as.setData(sanitizeLineData(pts).map(({ time, value }) => ({ time, value })));
+              s = as;
+            } else {
+              const dotsOnly = pType === 'circles';
+              const lns = chart.addSeries(
+                LineSeries,
+                {
+                  color,
+                  lineWidth: lw,
+                  lineStyle: ls,
+                  lineType: pType === 'stepline' ? LineType.WithSteps : LineType.Simple,
+                  lineVisible: !dotsOnly,
+                  pointMarkersVisible: dotsOnly,
+                  pointMarkersRadius: dotsOnly ? 2 : undefined,
+                  priceLineVisible: false,
+                  lastValueVisible: lvv,
+                  crosshairMarkerVisible: !dotsOnly,
+                  priceFormat: makePriceFormat(prec),
+                },
+                pIdx
+              );
+              lns.setData(sanitizeLineData(pts));
+              s = lns;
+            }
+            trackValues(slotKey, pts, color, prec);
+            return s;
+          };
+
+          const addStyledHist = (
+            pIdx: number,
+            slotKey: string,
+            pts: { time: number; value: number; color: string }[],
+            opts?: {
+              priceScaleId?: string;
+              priceFormat?: { type: 'volume' } | { type: 'price'; precision: number; minMove: number };
+              lastValueVisible?: boolean;
+              legendColor?: string;
+              prec?: number;
+            }
+          ): ISeriesApi<SeriesType> | null => {
+            const sc = ind.plotStyles?.[slotKey];
+            if (sc?.visible === false) return null;
+            const s = chart.addSeries(
+              HistogramSeries,
+              {
+                priceLineVisible: false,
+                lastValueVisible: opts?.lastValueVisible ?? showScaleBadge(pIdx),
+                priceFormat: opts?.priceFormat,
+                priceScaleId: opts?.priceScaleId,
+              },
+              pIdx
+            );
+            const overrideColor = sc?.color ? applyHexOpacity(sc.color, sc.opacity) : undefined;
+            const clean: { time: Time; value: number; color: string }[] = [];
+            let lastT = -Infinity;
+            for (const p of pts) {
+              if (!Number.isFinite(p.time) || !Number.isFinite(p.value) || p.time <= lastT) continue;
+              lastT = p.time;
+              clean.push({ time: p.time as Time, value: p.value, color: overrideColor ?? p.color });
+            }
+            s.setData(clean);
+            if (opts?.legendColor && clean.length > 0) {
+              trackValues(slotKey, clean.map((c) => ({ time: Number(c.time), value: c.value })), overrideColor ?? opts.legendColor, opts.prec ?? 2);
+            }
+            return s;
+          };
+
+          const maybeAddSmoothing = (pIdx: number, basePts: LinePoint[], prec: number, attachSeries: ISeriesApi<SeriesType> | null) => {
+            if (!supportsIndicatorSmoothing(ind.type) || !ind.smoothing || ind.smoothing.type === 'None') return;
+            const sm = calculateSmoothingOnPoints(basePts, ind.smoothing);
+            const maS = addStyledLine(pIdx, 'smoothingMA', sm.ma, '#FDD835', 1, 'solid', 'line', prec);
+            if (maS) created.push(maS);
+            if (sm.bbUpper && sm.bbLower) {
+              const uS = addStyledLine(pIdx, 'smoothBBUpper', sm.bbUpper, '#089981', 1, 'solid', 'line', prec);
+              const lS = addStyledLine(pIdx, 'smoothBBLower', sm.bbLower, '#089981', 1, 'solid', 'line', prec);
+              if (uS) created.push(uS);
+              if (lS) created.push(lS);
+              attachFills(uS ?? attachSeries, [
+                {
+                  kind: 'plot',
+                  data1: sm.bbUpper,
+                  data2: sm.bbLower,
+                  color: 'rgba(8, 153, 129, 0.10)',
+                },
+              ]);
+            }
+          };
 
           // ---- Moving Averages & Overlays ----
-          if (ind.type === 'SMA') {
-            created.push(addLine(0, calculateSMA(candles, ind.params.period ?? 20), ind.color, 1));
-          } else if (ind.type === 'EMA') {
-            created.push(addLine(0, calculateEMA(candles, ind.params.period ?? 21), ind.color, 1));
-          } else if (ind.type === 'WMA') {
-            created.push(addLine(0, calculateWMA(candles, ind.params.period ?? 20), ind.color, 1));
-          } else if (ind.type === 'HMA') {
-            created.push(addLine(0, calculateHMA(candles, ind.params.period ?? 16), ind.color, 2));
-          } else if (ind.type === 'ALMA') {
-            created.push(
-              addLine(
-                0,
-                calculateALMA(
-                  candles,
-                  ind.params.period ?? 9,
-                  ind.params.offset ?? 0.85,
-                  ind.params.sigma ?? 6
-                ),
-                ind.color,
-                2
-              )
-            );
-          } else if (ind.type === 'DEMA') {
-            created.push(addLine(0, calculateDEMA(candles, ind.params.period ?? 20), ind.color, 1));
-          } else if (ind.type === 'TEMA') {
-            created.push(addLine(0, calculateTEMA(candles, ind.params.period ?? 20), ind.color, 1));
-          } else if (ind.type === 'VWMA') {
-            created.push(addLine(0, calculateVWMA(candles, ind.params.period ?? 20), ind.color, 1));
+          if (ind.type === 'SMA' || ind.type === 'EMA' || ind.type === 'WMA' || ind.type === 'HMA' || ind.type === 'ALMA' || ind.type === 'DEMA' || ind.type === 'TEMA' || ind.type === 'VWMA' || ind.type === 'VWAP') {
+            const pts =
+              ind.type === 'SMA'
+                ? calculateSMA(srcCandles, ind.params.period ?? 20)
+                : ind.type === 'EMA'
+                ? calculateEMA(srcCandles, ind.params.period ?? 21)
+                : ind.type === 'WMA'
+                ? calculateWMA(srcCandles, ind.params.period ?? 20)
+                : ind.type === 'HMA'
+                ? calculateHMA(srcCandles, ind.params.period ?? 16)
+                : ind.type === 'ALMA'
+                ? calculateALMA(srcCandles, ind.params.period ?? 9, ind.params.offset ?? 0.85, ind.params.sigma ?? 6)
+                : ind.type === 'DEMA'
+                ? calculateDEMA(srcCandles, ind.params.period ?? 20)
+                : ind.type === 'TEMA'
+                ? calculateTEMA(srcCandles, ind.params.period ?? 20)
+                : ind.type === 'VWMA'
+                ? calculateVWMA(srcCandles, ind.params.period ?? 20)
+                : calculateVWAP(srcCandles);
+            const s = addStyledLine(0, 'main', pts, ind.color, 1);
+            if (s) created.push(s);
+            maybeAddSmoothing(0, pts, defaultPricePrec, s);
           } else if (ind.type === 'BB') {
-            const bb = calculateBollingerBands(
-              candles,
-              ind.params.period ?? 20,
-              ind.params.stdDev ?? 2
-            );
-            created.push(
-              addLine(0, bb.upper, ind.color, 1),
-              addLine(0, bb.middle, ind.secondaryColor ?? '#FF6D00', 1, LineStyle.Dashed),
-              addLine(0, bb.lower, ind.tertiaryColor ?? ind.color, 1)
-            );
+            const bb = calculateBollingerBands(srcCandles, ind.params.period ?? 20, ind.params.stdDev ?? 2);
+            const u = addStyledLine(0, 'upper', bb.upper, ind.color, 1);
+            const m = addStyledLine(0, 'middle', bb.middle, ind.secondaryColor ?? '#FF6D00', 1, 'dashed');
+            const l = addStyledLine(0, 'lower', bb.lower, ind.tertiaryColor ?? ind.color, 1);
+            if (u) created.push(u);
+            if (m) created.push(m);
+            if (l) created.push(l);
+            attachFills(u ?? m ?? l, [{ kind: 'plot', data1: bb.upper, data2: bb.lower, color: 'rgba(41, 98, 255, 0.08)' }]);
           } else if (ind.type === 'KC') {
-            const kc = calculateKeltnerChannels(
-              candles,
-              ind.params.period ?? 20,
-              ind.params.mult ?? 2,
-              ind.params.atrPeriod ?? 10
-            );
-            created.push(
-              addLine(0, kc.upper, ind.color, 1),
-              addLine(0, kc.middle, ind.secondaryColor ?? '#00BCD4', 1, LineStyle.Dashed),
-              addLine(0, kc.lower, ind.tertiaryColor ?? ind.color, 1)
-            );
+            const kc = calculateKeltnerChannels(srcCandles, ind.params.period ?? 20, ind.params.mult ?? 2, ind.params.atrPeriod ?? 10);
+            const u = addStyledLine(0, 'upper', kc.upper, ind.color, 1);
+            const m = addStyledLine(0, 'middle', kc.middle, ind.secondaryColor ?? '#00BCD4', 1, 'dashed');
+            const l = addStyledLine(0, 'lower', kc.lower, ind.tertiaryColor ?? ind.color, 1);
+            if (u) created.push(u);
+            if (m) created.push(m);
+            if (l) created.push(l);
+            attachFills(u ?? m ?? l, [{ kind: 'plot', data1: kc.upper, data2: kc.lower, color: 'rgba(33, 150, 243, 0.08)' }]);
           } else if (ind.type === 'DC') {
             const dc = calculateDonchianChannels(candles, ind.params.period ?? 20);
-            created.push(
-              addLine(0, dc.upper, ind.color, 1),
-              addLine(0, dc.middle, ind.secondaryColor ?? '#787B86', 1, LineStyle.Dashed),
-              addLine(0, dc.lower, ind.tertiaryColor ?? '#F23645', 1)
-            );
+            const u = addStyledLine(0, 'upper', dc.upper, ind.color, 1);
+            const m = addStyledLine(0, 'middle', dc.middle, ind.secondaryColor ?? '#787B86', 1, 'dashed');
+            const l = addStyledLine(0, 'lower', dc.lower, ind.tertiaryColor ?? '#F23645', 1);
+            if (u) created.push(u);
+            if (m) created.push(m);
+            if (l) created.push(l);
+            attachFills(u ?? m ?? l, [{ kind: 'plot', data1: dc.upper, data2: dc.lower, color: 'rgba(8, 153, 129, 0.06)' }]);
           } else if (ind.type === 'ENV') {
-            const env = calculateEnvelopes(
-              candles,
-              ind.params.period ?? 20,
-              ind.params.percent ?? 2.5
-            );
-            created.push(
-              addLine(0, env.upper, ind.color, 1),
-              addLine(0, env.middle, ind.secondaryColor ?? '#FF9800', 1, LineStyle.Dashed),
-              addLine(0, env.lower, ind.tertiaryColor ?? ind.color, 1)
-            );
+            const env = calculateEnvelopes(srcCandles, ind.params.period ?? 20, ind.params.percent ?? 2.5);
+            const u = addStyledLine(0, 'upper', env.upper, ind.color, 1);
+            const m = addStyledLine(0, 'middle', env.middle, ind.secondaryColor ?? '#FF9800', 1, 'dashed');
+            const l = addStyledLine(0, 'lower', env.lower, ind.tertiaryColor ?? ind.color, 1);
+            if (u) created.push(u);
+            if (m) created.push(m);
+            if (l) created.push(l);
+            attachFills(u ?? m ?? l, [{ kind: 'plot', data1: env.upper, data2: env.lower, color: 'rgba(41, 98, 255, 0.06)' }]);
           } else if (ind.type === 'ICHIMOKU') {
-            const ich = calculateIchimoku(
-              candles,
-              ind.params.conv ?? 9,
-              ind.params.base ?? 26,
-              ind.params.spanB ?? 52,
-              ind.params.displacement ?? 26
-            );
-            created.push(
-              addLine(0, ich.tenkan, '#2962FF', 1),
-              addLine(0, ich.kijun, '#F23645', 1),
-              addLine(0, ich.spanA, 'rgba(8, 153, 129, 0.85)', 1),
-              addLine(0, ich.spanB, 'rgba(242, 54, 69, 0.85)', 1),
-              addLine(0, ich.chikou, '#9C27B0', 1)
-            );
+            const ich = calculateIchimoku(candles, ind.params.conv ?? 9, ind.params.base ?? 26, ind.params.spanB ?? 52, ind.params.displacement ?? 26);
+            const s1 = addStyledLine(0, 'tenkan', ich.tenkan, '#2962FF', 1);
+            const s2 = addStyledLine(0, 'kijun', ich.kijun, '#F23645', 1);
+            const s3 = addStyledLine(0, 'spanA', ich.spanA, 'rgba(8, 153, 129, 0.85)', 1);
+            const s4 = addStyledLine(0, 'spanB', ich.spanB, 'rgba(242, 54, 69, 0.85)', 1);
+            const s5 = addStyledLine(0, 'chikou', ich.chikou, '#9C27B0', 1);
+            for (const x of [s1, s2, s3, s4, s5]) if (x) created.push(x);
+            attachFills(s3 ?? s4, [{ kind: 'plot', data1: ich.spanA, data2: ich.spanB, color: 'rgba(8, 153, 129, 0.10)' }]);
           } else if (ind.type === 'PSAR') {
-            created.push(
-              addLine(
-                0,
-                calculateParabolicSAR(
-                  candles,
-                  ind.params.start ?? 0.02,
-                  ind.params.increment ?? 0.02,
-                  ind.params.max ?? 0.2
-                ),
-                ind.color,
-                1,
-                LineStyle.Solid,
-                false,
-                LineType.Simple,
-                true
-              )
-            );
+            const s = addStyledLine(0, 'main', calculateParabolicSAR(candles, ind.params.start ?? 0.02, ind.params.increment ?? 0.02, ind.params.max ?? 0.2), ind.color, 1, 'solid', 'circles');
+            if (s) created.push(s);
           } else if (ind.type === 'SUPERTREND') {
-            const st = calculateSuperTrend(
-              candles,
-              ind.params.atrPeriod ?? 10,
-              ind.params.mult ?? 3
-            );
-            created.push(addLine(0, st.line, ind.color, 2));
-          } else if (ind.type === 'VWAP') {
-            created.push(addLine(0, calculateVWAP(candles), ind.color, 1));
+            const st = calculateSuperTrend(candles, ind.params.atrPeriod ?? 10, ind.params.mult ?? 3);
+            const s = addStyledLine(0, 'main', st.line, ind.color, 2);
+            if (s) created.push(s);
           } else if (ind.type === 'PIVOTS') {
             const pv = calculatePivotPoints(candles);
-            created.push(
-              addLine(0, pv.p, '#FF9800', 1, LineStyle.Solid, false, LineType.WithSteps),
-              addLine(0, pv.r1, '#F23645', 1, LineStyle.Dashed, false, LineType.WithSteps),
-              addLine(0, pv.r2, '#EF5350', 1, LineStyle.Dotted, false, LineType.WithSteps),
-              addLine(0, pv.s1, '#089981', 1, LineStyle.Dashed, false, LineType.WithSteps),
-              addLine(0, pv.s2, '#26A69A', 1, LineStyle.Dotted, false, LineType.WithSteps)
-            );
+            for (const [k, d, c, st] of [
+              ['p', pv.p, '#FF9800', 'solid'],
+              ['r1', pv.r1, '#F23645', 'dashed'],
+              ['r2', pv.r2, '#EF5350', 'dotted'],
+              ['s1', pv.s1, '#089981', 'dashed'],
+              ['s2', pv.s2, '#26A69A', 'dotted'],
+            ] as const) {
+              const s = addStyledLine(0, k, d, c, 1, st, 'stepline');
+              if (s) created.push(s);
+            }
           } else if (ind.type === 'ATH_ATL') {
             const hl = calculateRollingHighLow(candles, ind.params.period ?? 50);
-            created.push(
-              addLine(0, hl.high, ind.color, 1, LineStyle.Solid, false, LineType.WithSteps),
-              addLine(0, hl.mid, ind.tertiaryColor ?? '#787B86', 1, LineStyle.Dotted),
-              addLine(0, hl.low, ind.secondaryColor ?? '#F23645', 1, LineStyle.Solid, false, LineType.WithSteps)
-            );
+            const s1 = addStyledLine(0, 'high', hl.high, ind.color, 1, 'solid', 'stepline');
+            const s2 = addStyledLine(0, 'mid', hl.mid, ind.tertiaryColor ?? '#787B86', 1, 'dotted');
+            const s3 = addStyledLine(0, 'low', hl.low, ind.secondaryColor ?? '#F23645', 1, 'solid', 'stepline');
+            for (const x of [s1, s2, s3]) if (x) created.push(x);
           } else if (ind.type === 'LINREG') {
-            const lr = calculateLinearRegression(
-              candles,
-              ind.params.period ?? 50,
-              ind.params.mult ?? 2
-            );
-            created.push(
-              addLine(0, lr.middle, ind.color, 1),
-              addLine(0, lr.upper, ind.secondaryColor ?? '#2962FF', 1, LineStyle.Dashed),
-              addLine(0, lr.lower, ind.secondaryColor ?? '#2962FF', 1, LineStyle.Dashed)
-            );
+            const lr = calculateLinearRegression(srcCandles, ind.params.period ?? 50, ind.params.mult ?? 2);
+            const s1 = addStyledLine(0, 'middle', lr.middle, ind.color, 1);
+            const s2 = addStyledLine(0, 'upper', lr.upper, ind.secondaryColor ?? '#2962FF', 1, 'dashed');
+            const s3 = addStyledLine(0, 'lower', lr.lower, ind.secondaryColor ?? '#2962FF', 1, 'dashed');
+            for (const x of [s1, s2, s3]) if (x) created.push(x);
+            attachFills(s2 ?? s1, [{ kind: 'plot', data1: lr.upper, data2: lr.lower, color: 'rgba(41, 98, 255, 0.06)' }]);
           } else if (ind.type === 'VOLUME') {
-            const s = addHist(
+            const s = addStyledHist(
               0,
+              'main',
               candles.map((c) => ({
                 time: c.time,
                 value: c.volume,
-                color:
-                  c.close >= c.open
-                    ? 'rgba(8, 153, 129, 0.42)'
-                    : 'rgba(242, 54, 69, 0.42)',
+                color: c.close >= c.open ? 'rgba(8, 153, 129, 0.42)' : 'rgba(242, 54, 69, 0.42)',
               })),
-              { priceScaleId: 'volume-scale', priceFormat: { type: 'volume' } }
+              { priceScaleId: 'volume-scale', priceFormat: { type: 'volume' }, lastValueVisible: false }
             );
-            s.priceScale().applyOptions({
-              scaleMargins: { top: 0.82, bottom: 0 },
-              visible: false,
-            });
-            created.push(s);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 }, visible: false });
+              created.push(s);
+            }
           } else if (ind.type === 'VOL_24H') {
-            const s = addHist(0, calculate24hVolume(candles), {
+            const s = addStyledHist(0, 'main', calculate24hVolume(candles), {
               priceScaleId: 'vol24h-scale',
               priceFormat: { type: 'volume' },
+              lastValueVisible: false,
             });
-            s.priceScale().applyOptions({
-              scaleMargins: { top: 0.82, bottom: 0 },
-              visible: false,
-            });
-            created.push(s);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 }, visible: false });
+              created.push(s);
+            }
           } else if (ind.type === 'VRVP') {
             const lv = calculateVisibleVolumeProfileLevels(candles, ind.params.rows ?? 24);
             if (lv && mainSeries) {
-              addHLine(mainSeries, lv.poc, ind.color || '#F23645', LineStyle.Solid, 'POC', true);
-              addHLine(mainSeries, lv.vah, ind.secondaryColor ?? '#2962FF', LineStyle.Dashed, 'VAH', true);
-              addHLine(mainSeries, lv.val, ind.secondaryColor ?? '#2962FF', LineStyle.Dashed, 'VAL', true);
+              addHLine(mainSeries, lv.poc, ind.color || '#F23645', LineStyle.Solid, 'POC', true, true);
+              addHLine(mainSeries, lv.vah, ind.secondaryColor ?? '#2962FF', LineStyle.Dashed, 'VAH', true, true);
+              addHLine(mainSeries, lv.val, ind.secondaryColor ?? '#2962FF', LineStyle.Dashed, 'VAL', true, true);
             }
           }
 
-          // ---- Oscillators (Sub-panes) ----
+          // ---- Oscillators (Sub-panes with TradingView fills & clean right axis) ----
           else if (ind.type === 'RSI') {
             const pIdx = nextOscPane++;
-            const s = addLine(pIdx, calculateRSI(candles, ind.params.period ?? 14), ind.color, 2, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(s, 70, 'rgba(120, 123, 134, 0.6)');
-            addHLine(s, 30, 'rgba(120, 123, 134, 0.6)');
-            created.push(s);
+            const pts = calculateRSI(srcCandles, ind.params.period ?? 14);
+            const s = addStyledLine(pIdx, 'main', pts, ind.color, 1, 'solid', 'line', 2);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              addHLine(s, 70, 'rgba(120, 123, 134, 0.55)', LineStyle.Dashed);
+              addHLine(s, 50, 'rgba(120, 123, 134, 0.30)', LineStyle.Dotted);
+              addHLine(s, 30, 'rgba(120, 123, 134, 0.55)', LineStyle.Dashed);
+              const midPts = pts.map((p) => ({ time: p.time, value: 50 }));
+              attachFills(s, [
+                { kind: 'hline', price1: 70, price2: 30, color: 'rgba(126, 87, 194, 0.10)' },
+                { kind: 'gradient', data1: pts, data2: midPts, topValue: 100, bottomValue: 70, topColor: 'rgba(8, 153, 129, 0.65)', bottomColor: 'rgba(8, 153, 129, 0.00)' },
+                { kind: 'gradient', data1: pts, data2: midPts, topValue: 30, bottomValue: 0, topColor: 'rgba(242, 54, 69, 0.00)', bottomColor: 'rgba(242, 54, 69, 0.65)' },
+              ]);
+              created.push(s);
+            }
+            maybeAddSmoothing(pIdx, pts, 2, s);
             paneFactors.push({ idx: pIdx, factor: 0.26 });
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
           } else if (ind.type === 'MACD') {
             const pIdx = nextOscPane++;
-            const macdData = calculateMACD(
-              candles,
-              ind.params.fast ?? 12,
-              ind.params.slow ?? 26,
-              ind.params.signal ?? 9
-            );
-            const hist = addHist(pIdx, macdData.histogram);
-            hist.priceScale().applyOptions({ scaleMargins: { top: 0.16, bottom: 0.14 } });
-            created.push(
-              hist,
-              addLine(pIdx, macdData.macd, ind.color, 1, LineStyle.Solid, true),
-              addLine(pIdx, macdData.signal, ind.secondaryColor ?? '#FF6D00', 1, LineStyle.Solid, true)
-            );
+            const macdData = calculateMACD(srcCandles, ind.params.fast ?? 12, ind.params.slow ?? 26, ind.params.signal ?? 9);
+            const hist = addStyledHist(pIdx, 'histogram', macdData.histogram, { lastValueVisible: false, legendColor: '#26A69A', prec: 2 });
+            const ml = addStyledLine(pIdx, 'macd', macdData.macd, ind.color, 1);
+            const sl = addStyledLine(pIdx, 'signal', macdData.signal, ind.secondaryColor ?? '#FF6D00', 1);
+            if (hist) {
+              hist.priceScale().applyOptions({ scaleMargins: { top: 0.16, bottom: 0.14 } });
+              created.push(hist);
+            }
+            if (ml) created.push(ml);
+            if (sl) created.push(sl);
             paneFactors.push({ idx: pIdx, factor: 0.26 });
-          } else if (ind.type === 'STOCH') {
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
+          } else if (ind.type === 'STOCH' || ind.type === 'STOCH_RSI') {
             const pIdx = nextOscPane++;
-            const st = calculateStochastic(
-              candles,
-              ind.params.kPeriod ?? 14,
-              ind.params.smoothK ?? 1,
-              ind.params.dPeriod ?? 3
-            );
-            const kLine = addLine(pIdx, st.k, ind.color, 1, LineStyle.Solid, true);
-            kLine.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(kLine, 80, 'rgba(120, 123, 134, 0.6)');
-            addHLine(kLine, 20, 'rgba(120, 123, 134, 0.6)');
-            created.push(kLine, addLine(pIdx, st.d, ind.secondaryColor ?? '#FF6D00', 1, LineStyle.Solid, true));
+            const st =
+              ind.type === 'STOCH'
+                ? calculateStochastic(candles, ind.params.kPeriod ?? 14, ind.params.smoothK ?? 1, ind.params.dPeriod ?? 3)
+                : calculateStochRSI(candles, ind.params.rsiPeriod ?? 14, ind.params.stochPeriod ?? 14, ind.params.kSmooth ?? 3, ind.params.dSmooth ?? 3);
+            const kLine = addStyledLine(pIdx, 'k', st.k, ind.color, 1, 'solid', 'line', 2);
+            const dLine = addStyledLine(pIdx, 'd', st.d, ind.secondaryColor ?? '#FF6D00', 1, 'solid', 'line', 2);
+            if (kLine) {
+              kLine.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              addHLine(kLine, 80, 'rgba(120, 123, 134, 0.55)');
+              addHLine(kLine, 20, 'rgba(120, 123, 134, 0.55)');
+              attachFills(kLine, [{ kind: 'hline', price1: 80, price2: 20, color: 'rgba(41, 98, 255, 0.08)' }]);
+              created.push(kLine);
+            }
+            if (dLine) created.push(dLine);
             paneFactors.push({ idx: pIdx, factor: 0.25 });
-          } else if (ind.type === 'STOCH_RSI') {
-            const pIdx = nextOscPane++;
-            const sr = calculateStochRSI(
-              candles,
-              ind.params.rsiPeriod ?? 14,
-              ind.params.stochPeriod ?? 14,
-              ind.params.kSmooth ?? 3,
-              ind.params.dSmooth ?? 3
-            );
-            const kLine = addLine(pIdx, sr.k, ind.color, 1, LineStyle.Solid, true);
-            kLine.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(kLine, 80, 'rgba(120, 123, 134, 0.6)');
-            addHLine(kLine, 20, 'rgba(120, 123, 134, 0.6)');
-            created.push(kLine, addLine(pIdx, sr.d, ind.secondaryColor ?? '#FF6D00', 1, LineStyle.Solid, true));
-            paneFactors.push({ idx: pIdx, factor: 0.25 });
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
           } else if (ind.type === 'ATR') {
             const pIdx = nextOscPane++;
-            const s = addLine(pIdx, calculateATR(candles, ind.params.period ?? 14), ind.color, 2, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            created.push(s);
+            const s = addStyledLine(pIdx, 'main', calculateATR(candles, ind.params.period ?? 14), ind.color, 1, 'solid', 'line', defaultPricePrec);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              created.push(s);
+            }
             paneFactors.push({ idx: pIdx, factor: 0.23 });
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
           } else if (ind.type === 'ADX') {
             const pIdx = nextOscPane++;
             const adx = calculateADX(candles, ind.params.period ?? 14);
-            const s = addLine(pIdx, adx.adx, ind.color, 2, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(s, 25, 'rgba(120, 123, 134, 0.5)');
-            created.push(
-              s,
-              addLine(pIdx, adx.plusDI, ind.secondaryColor ?? '#089981', 1),
-              addLine(pIdx, adx.minusDI, ind.tertiaryColor ?? '#FF9800', 1)
-            );
+            const s = addStyledLine(pIdx, 'adx', adx.adx, ind.color, 1, 'solid', 'line', 2);
+            const pd = addStyledLine(pIdx, 'plusDI', adx.plusDI, ind.secondaryColor ?? '#089981', 1, 'solid', 'line', 2);
+            const md = addStyledLine(pIdx, 'minusDI', adx.minusDI, ind.tertiaryColor ?? '#FF9800', 1, 'solid', 'line', 2);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              addHLine(s, 25, 'rgba(120, 123, 134, 0.45)');
+              created.push(s);
+            }
+            if (pd) created.push(pd);
+            if (md) created.push(md);
             paneFactors.push({ idx: pIdx, factor: 0.25 });
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
           } else if (ind.type === 'CCI') {
             const pIdx = nextOscPane++;
-            const s = addLine(pIdx, calculateCCI(candles, ind.params.period ?? 20), ind.color, 1, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(s, 100, 'rgba(120, 123, 134, 0.6)');
-            addHLine(s, -100, 'rgba(120, 123, 134, 0.6)');
-            created.push(s);
+            const s = addStyledLine(pIdx, 'main', calculateCCI(candles, ind.params.period ?? 20), ind.color, 1, 'solid', 'line', 2);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              addHLine(s, 100, 'rgba(120, 123, 134, 0.55)');
+              addHLine(s, -100, 'rgba(120, 123, 134, 0.55)');
+              attachFills(s, [{ kind: 'hline', price1: 100, price2: -100, color: 'rgba(41, 98, 255, 0.08)' }]);
+              created.push(s);
+            }
             paneFactors.push({ idx: pIdx, factor: 0.25 });
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
           } else if (ind.type === 'MFI') {
             const pIdx = nextOscPane++;
-            const s = addLine(pIdx, calculateMFI(candles, ind.params.period ?? 14), ind.color, 2, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(s, 80, 'rgba(120, 123, 134, 0.6)');
-            addHLine(s, 20, 'rgba(120, 123, 134, 0.6)');
-            created.push(s);
+            const s = addStyledLine(pIdx, 'main', calculateMFI(candles, ind.params.period ?? 14), ind.color, 1, 'solid', 'line', 2);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              addHLine(s, 80, 'rgba(120, 123, 134, 0.55)');
+              addHLine(s, 20, 'rgba(120, 123, 134, 0.55)');
+              attachFills(s, [{ kind: 'hline', price1: 80, price2: 20, color: 'rgba(126, 87, 194, 0.09)' }]);
+              created.push(s);
+            }
             paneFactors.push({ idx: pIdx, factor: 0.25 });
-          } else if (ind.type === 'OBV') {
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
+          } else if (ind.type === 'OBV' || ind.type === 'ADL') {
             const pIdx = nextOscPane++;
-            const s = addLine(pIdx, calculateOBV(candles), ind.color, 1, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            created.push(s);
+            const pts = ind.type === 'OBV' ? calculateOBV(candles) : calculateADL(candles);
+            const s = addStyledLine(pIdx, 'main', pts, ind.color, 1, 'solid', 'line', 0);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              created.push(s);
+            }
             paneFactors.push({ idx: pIdx, factor: 0.23 });
-          } else if (ind.type === 'ADL') {
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
+          } else if (ind.type === 'CMF' || ind.type === 'AO') {
             const pIdx = nextOscPane++;
-            const s = addLine(pIdx, calculateADL(candles), ind.color, 1, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            created.push(s);
-            paneFactors.push({ idx: pIdx, factor: 0.23 });
-          } else if (ind.type === 'CMF') {
-            const pIdx = nextOscPane++;
-            const s = addHist(pIdx, calculateCMF(candles, ind.params.period ?? 20), {
-              lastValueVisible: true,
-            });
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(s, 0, 'rgba(120, 123, 134, 0.6)');
-            created.push(s);
-            paneFactors.push({ idx: pIdx, factor: 0.23 });
+            const pts = ind.type === 'CMF' ? calculateCMF(candles, ind.params.period ?? 20) : calculateAwesomeOscillator(candles);
+            const s = addStyledHist(pIdx, 'main', pts, { legendColor: ind.color, prec: ind.type === 'CMF' ? 3 : 2 });
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.16, bottom: 0.14 } });
+              addHLine(s, 0, 'rgba(120, 123, 134, 0.55)');
+              created.push(s);
+            }
+            paneFactors.push({ idx: pIdx, factor: 0.24 });
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
           } else if (ind.type === 'WILLR') {
             const pIdx = nextOscPane++;
-            const s = addLine(pIdx, calculateWilliamsR(candles, ind.params.period ?? 14), ind.color, 1, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(s, -20, 'rgba(120, 123, 134, 0.6)');
-            addHLine(s, -80, 'rgba(120, 123, 134, 0.6)');
-            created.push(s);
+            const s = addStyledLine(pIdx, 'main', calculateWilliamsR(candles, ind.params.period ?? 14), ind.color, 1, 'solid', 'line', 2);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              addHLine(s, -20, 'rgba(120, 123, 134, 0.55)');
+              addHLine(s, -80, 'rgba(120, 123, 134, 0.55)');
+              attachFills(s, [{ kind: 'hline', price1: -20, price2: -80, color: 'rgba(41, 98, 255, 0.08)' }]);
+              created.push(s);
+            }
             paneFactors.push({ idx: pIdx, factor: 0.24 });
-          } else if (ind.type === 'ROC') {
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
+          } else if (ind.type === 'ROC' || ind.type === 'MOM') {
             const pIdx = nextOscPane++;
-            const s = addLine(pIdx, calculateROC(candles, ind.params.period ?? 9), ind.color, 1, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(s, 0, 'rgba(120, 123, 134, 0.6)');
-            created.push(s);
+            const pts = ind.type === 'ROC' ? calculateROC(srcCandles, ind.params.period ?? 9) : calculateMomentum(srcCandles, ind.params.period ?? 10);
+            const s = addStyledLine(pIdx, 'main', pts, ind.color, 1, 'solid', 'line', 2);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              addHLine(s, 0, 'rgba(120, 123, 134, 0.55)');
+              created.push(s);
+            }
             paneFactors.push({ idx: pIdx, factor: 0.23 });
-          } else if (ind.type === 'MOM') {
-            const pIdx = nextOscPane++;
-            const s = addLine(pIdx, calculateMomentum(candles, ind.params.period ?? 10), ind.color, 1, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(s, 0, 'rgba(120, 123, 134, 0.6)');
-            created.push(s);
-            paneFactors.push({ idx: pIdx, factor: 0.23 });
-          } else if (ind.type === 'AO') {
-            const pIdx = nextOscPane++;
-            const s = addHist(pIdx, calculateAwesomeOscillator(candles), {
-              lastValueVisible: true,
-            });
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.16, bottom: 0.14 } });
-            addHLine(s, 0, 'rgba(120, 123, 134, 0.6)');
-            created.push(s);
-            paneFactors.push({ idx: pIdx, factor: 0.24 });
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
           } else if (ind.type === 'TSI') {
             const pIdx = nextOscPane++;
-            const tsi = calculateTSI(
-              candles,
-              ind.params.long ?? 25,
-              ind.params.short ?? 13,
-              ind.params.signal ?? 13
-            );
-            const s = addLine(pIdx, tsi.tsi, ind.color, 1, LineStyle.Solid, true);
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(s, 0, 'rgba(120, 123, 134, 0.6)');
-            created.push(s, addLine(pIdx, tsi.signal, ind.secondaryColor ?? '#FF6D00', 1));
+            const tsi = calculateTSI(srcCandles, ind.params.long ?? 25, ind.params.short ?? 13, ind.params.signal ?? 13);
+            const s = addStyledLine(pIdx, 'tsi', tsi.tsi, ind.color, 1, 'solid', 'line', 2);
+            const sig = addStyledLine(pIdx, 'signal', tsi.signal, ind.secondaryColor ?? '#FF6D00', 1, 'solid', 'line', 2);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              addHLine(s, 0, 'rgba(120, 123, 134, 0.55)');
+              created.push(s);
+            }
+            if (sig) created.push(sig);
             paneFactors.push({ idx: pIdx, factor: 0.24 });
-          } else if (ind.type === 'BB_PCT_B') {
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
+          } else if (ind.type === 'BB_PCT_B' || ind.type === 'BBW') {
             const pIdx = nextOscPane++;
-            const s = addLine(
-              pIdx,
-              calculateBollingerPctB(candles, ind.params.period ?? 20, ind.params.stdDev ?? 2),
-              ind.color,
-              1,
-              LineStyle.Solid,
-              true
-            );
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            addHLine(s, 1, 'rgba(120, 123, 134, 0.6)');
-            addHLine(s, 0, 'rgba(120, 123, 134, 0.6)');
-            created.push(s);
+            const pts =
+              ind.type === 'BB_PCT_B'
+                ? calculateBollingerPctB(srcCandles, ind.params.period ?? 20, ind.params.stdDev ?? 2)
+                : calculateBollingerWidth(srcCandles, ind.params.period ?? 20, ind.params.stdDev ?? 2);
+            const s = addStyledLine(pIdx, 'main', pts, ind.color, 1, 'solid', 'line', 2);
+            if (s) {
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              if (ind.type === 'BB_PCT_B') {
+                addHLine(s, 1, 'rgba(120, 123, 134, 0.55)');
+                addHLine(s, 0, 'rgba(120, 123, 134, 0.55)');
+              }
+              created.push(s);
+            }
             paneFactors.push({ idx: pIdx, factor: 0.24 });
-          } else if (ind.type === 'BBW') {
-            const pIdx = nextOscPane++;
-            const s = addLine(
-              pIdx,
-              calculateBollingerWidth(candles, ind.params.period ?? 20, ind.params.stdDev ?? 2),
-              ind.color,
-              1,
-              LineStyle.Solid,
-              true
-            );
-            s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
-            created.push(s);
-            paneFactors.push({ idx: pIdx, factor: 0.23 });
+            subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
           }
 
           // ---- Strategies ----
@@ -1089,36 +1267,18 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               ind.type === 'STRAT_MA_CROSS'
                 ? calculateStrategyMACross(candles, ind.params.fast ?? 9, ind.params.slow ?? 21)
                 : ind.type === 'STRAT_RSI'
-                ? calculateStrategyRSI(
-                    candles,
-                    ind.params.period ?? 14,
-                    ind.params.oversold ?? 30,
-                    ind.params.overbought ?? 70
-                  )
+                ? calculateStrategyRSI(candles, ind.params.period ?? 14, ind.params.oversold ?? 30, ind.params.overbought ?? 70)
                 : ind.type === 'STRAT_SUPERTREND'
-                ? calculateStrategySuperTrend(
-                    candles,
-                    ind.params.atrPeriod ?? 10,
-                    ind.params.mult ?? 3
-                  )
+                ? calculateStrategySuperTrend(candles, ind.params.atrPeriod ?? 10, ind.params.mult ?? 3)
                 : calculateStrategyBB(candles, ind.params.period ?? 20, ind.params.stdDev ?? 2);
 
             if (out.lines) {
-              for (const ln of out.lines) {
-                created.push(
-                  addLine(
-                    0,
-                    ln.data,
-                    ln.color,
-                    ind.type === 'STRAT_SUPERTREND' ? 2 : 1,
-                    ln.lineStyle === 'dashed' ? LineStyle.Dashed : LineStyle.Solid
-                  )
-                );
-              }
+              out.lines.forEach((ln, li) => {
+                const s = addStyledLine(0, li === 0 ? 'main' : `line_${li}`, ln.data, ln.color, ind.type === 'STRAT_SUPERTREND' ? 2 : 1, ln.lineStyle ?? 'solid');
+                if (s) created.push(s);
+              });
             }
-            for (const m of out.markers) {
-              mainMarkers.push({ ...m, time: m.time as Time });
-            }
+            for (const m of out.markers) mainMarkers.push({ ...m, time: m.time as Time });
           }
 
           // ---- Candlestick Patterns ----
@@ -1139,67 +1299,40 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 : ind.type === 'PAT_STAR'
                 ? 'star'
                 : 'all';
-            const pats = detectCandlestickPatterns(candles, mode);
-            for (const m of pats) {
+            for (const m of detectCandlestickPatterns(candles, mode)) {
               mainMarkers.push({ ...m, time: m.time as Time });
             }
           }
 
-          // ---- Custom / Community Pine Script ----
+          // ---- Custom / Community Pine Script (with real fills & precision!) ----
           else if (ind.type === 'PINE' && ind.pineCode) {
             const res = executePineScript(ind.pineCode, candles, ind.pineInputs);
             if (!res.ok) continue;
             const pIdx = res.overlay ? 0 : nextOscPane++;
+            const pinePrec = customPrec ?? res.precision ?? (pIdx > 0 ? 2 : defaultPricePrec);
             let firstSeries: ISeriesApi<SeriesType> | null = null;
 
-            for (const pl of res.plots) {
-              if (pl.data.length === 0) continue;
-              let s: ISeriesApi<SeriesType>;
-              if (pl.style === 'histogram' || pl.style === 'columns') {
-                s = addHist(
-                  pIdx,
-                  pl.data.map((d) => ({
-                    time: d.time,
-                    value: d.value,
-                    color: d.color || pl.color,
-                  })),
-                  { lastValueVisible: pIdx > 0 }
-                );
-              } else if (pl.style === 'area') {
-                const area = chart.addSeries(
-                  AreaSeries,
-                  {
-                    lineColor: pl.color,
-                    topColor: 'rgba(41, 98, 255, 0.25)',
-                    bottomColor: 'rgba(41, 98, 255, 0.02)',
-                    lineWidth: Math.max(1, Math.min(4, pl.lineWidth)) as 1 | 2 | 3 | 4,
-                    priceLineVisible: false,
-                    lastValueVisible: pIdx > 0,
-                  },
-                  pIdx
-                );
-                area.setData(sanitizeLineData(pl.data).map(({ time, value }) => ({ time, value })));
-                s = area;
-              } else {
-                s = addLine(
-                  pIdx,
-                  pl.data,
-                  pl.color,
-                  pl.lineWidth,
-                  LineStyle.Solid,
-                  pIdx > 0,
-                  pl.style === 'stepline' ? LineType.WithSteps : LineType.Simple,
-                  pl.style === 'circles' || pl.style === 'cross'
-                );
-              }
-              if (!firstSeries) {
-                firstSeries = s;
-                if (pIdx > 0) {
-                  s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+            res.plots.forEach((pl, pi) => {
+              if (pl.data.length === 0) return;
+              const slotKey = `plot_${pi}`;
+              const defType = (pl.style === 'cross' ? 'circles' : pl.style) as
+                | 'line'
+                | 'stepline'
+                | 'area'
+                | 'columns'
+                | 'histogram'
+                | 'circles';
+              const s = addStyledLine(pIdx, slotKey, pl.data, pl.color, pl.lineWidth, 'solid', defType, pinePrec);
+              if (s) {
+                if (!firstSeries) {
+                  firstSeries = s;
+                  if (pIdx > 0) {
+                    s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+                  }
                 }
+                created.push(s);
               }
-              created.push(s);
-            }
+            });
 
             const hlineTarget = pIdx === 0 ? mainSeries : firstSeries;
             if (hlineTarget) {
@@ -1210,14 +1343,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     : hl.lineStyle === 'dotted'
                     ? LineStyle.Dotted
                     : LineStyle.Dashed;
-                addHLine(hlineTarget, hl.price, hl.color, ls, hl.title, pIdx === 0);
+                addHLine(hlineTarget, hl.price, hl.color, ls, hl.title, pIdx === 0, false);
               }
+              attachFills(hlineTarget, res.fills);
             }
 
             if (pIdx === 0) {
-              for (const m of res.markers) {
-                mainMarkers.push({ ...m, time: m.time as Time });
-              }
+              for (const m of res.markers) mainMarkers.push({ ...m, time: m.time as Time });
             } else {
               if (firstSeries && res.markers.length > 0) {
                 const sorted = [...res.markers]
@@ -1226,13 +1358,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 subMarkersPluginsRef.current.push(createSeriesMarkers(firstSeries, sorted));
               }
               paneFactors.push({ idx: pIdx, factor: 0.26 });
+              subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
             }
           }
 
+          if (valTracks.length > 0) indicatorValuesRef.current.set(ind.id, valTracks);
           indicatorSeriesRef.current.set(ind.id, created);
         }
 
-        // Apply collected overlay markers (strategies, patterns, overlay Pine scripts)
+        // Apply collected overlay markers
         if (mainSeries) {
           mainMarkers.sort((a, b) => Number(a.time) - Number(b.time));
           if (mainMarkers.length > 0) {
@@ -1255,9 +1389,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             panes[pf.idx]?.setStretchFactor(pf.factor);
           }
         }
-        window.requestAnimationFrame(measurePane0);
+        setSubPaneInds(subPaneMapping);
+        setIndicatorMetaVersion((v) => v + 1);
+        window.requestAnimationFrame(() => {
+          measurePane0();
+          paintOhlcDom(lastCandleRef.current);
+        });
       },
-      [measurePane0]
+      [measurePane0, paintOhlcDom]
     );
 
     // Initialize chart instance once
@@ -1403,6 +1542,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         setChartInstance(null);
         setSeriesInstance(null);
         indicatorSeriesRef.current.clear();
+        fillPrimitivesRef.current = [];
+        indicatorValuesRef.current.clear();
         indicatorPriceLinesRef.current = [];
         markersPluginRef.current = null;
         subMarkersPluginsRef.current = [];
@@ -1741,6 +1882,226 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const changeText = `${isUp ? '+' : ''}${formatPrice(changeVal, pane.symbol)} (${isUp ? '+' : ''}${changePct.toFixed(2)}%)`;
     const livePrice = lastCandle?.close ?? liveTickerPrice ?? 0;
 
+    const subPaneIdSet = new Set(subPaneInds.map((sp) => sp.indicatorId));
+    const mainLegendIndicators = pane.indicators.filter((ind) => !subPaneIdSet.has(ind.id));
+
+    const renderIndicatorChip = (ind: IndicatorConfig) => {
+      void indicatorMetaVersion;
+      const parts = getIndicatorLegendParts(ind);
+      const tracks = indicatorValuesRef.current.get(ind.id) ?? [];
+      const isMoreOpen = openMoreIndId === ind.id;
+      const isHiddenTf = !isIndicatorVisibleOnInterval(ind, pane.interval);
+      const dim = !ind.visible || isHiddenTf;
+      const actionBtnCls =
+        'flex h-[26px] w-[26px] items-center justify-center rounded-md transition-colors hover:bg-[var(--tv-bg-hover)]';
+
+      return (
+        <div
+          key={ind.id}
+          className={`group/ind relative flex w-fit items-center gap-2 rounded-lg px-2 py-0.5 text-[12.5px] transition-colors ${
+            isMoreOpen
+              ? 'border border-[var(--tv-border-strong)] bg-[var(--tv-bg-elevated)]'
+              : 'border border-transparent hover:border-[var(--tv-border-strong)] hover:bg-[var(--tv-bg-elevated)]'
+          }`}
+          style={{
+            backgroundColor: isMoreOpen
+              ? theme === 'dark'
+                ? 'rgba(12, 15, 22, 0.94)'
+                : 'rgba(255, 255, 255, 0.96)'
+              : theme === 'dark'
+              ? 'rgba(19, 23, 34, 0.72)'
+              : 'rgba(255, 255, 255, 0.78)',
+          }}
+          data-testid={`indicator-chip-${ind.type}`}
+        >
+          <div className="flex items-center gap-1.5">
+            <span
+              className="font-medium"
+              style={{
+                color: dim ? 'var(--tv-text-muted)' : 'var(--tv-text-bright)',
+              }}
+            >
+              {parts.title}
+            </span>
+            {parts.inputs && (
+              <span
+                className="text-[12px]"
+                style={{
+                  color: dim ? 'var(--tv-text-muted)' : 'var(--tv-text-secondary)',
+                }}
+              >
+                {parts.inputs}
+              </span>
+            )}
+          </div>
+
+          {ind.type === 'VOLUME' && shown && !dim && ind.showStatusLineValues !== false && (
+            <span
+              ref={volRef}
+              className="tabular-nums text-[12px] font-medium"
+              style={{
+                color: shown.close >= shown.open ? 'var(--tv-up)' : 'var(--tv-down)',
+              }}
+            >
+              {formatVolume(shown.volume)}
+            </span>
+          )}
+
+          {ind.type !== 'VOLUME' &&
+            !dim &&
+            ind.showStatusLineValues !== false &&
+            tracks.length > 0 && (
+              <div className="flex items-center gap-2 tabular-nums text-[12.5px] font-medium">
+                {tracks.map((tr) => (
+                  <span
+                    key={tr.domKey}
+                    ref={(el) => {
+                      if (el) legendValueDomRefs.current.set(tr.domKey, el);
+                      else legendValueDomRefs.current.delete(tr.domKey);
+                    }}
+                    style={{ color: tr.color }}
+                  >
+                    {Number.isFinite(tr.lastValue) ? tr.lastValue.toFixed(tr.precision) : ''}
+                  </span>
+                ))}
+              </div>
+            )}
+
+          {isHiddenTf && (
+            <span
+              className="rounded px-1 text-[10px]"
+              style={{
+                backgroundColor: 'var(--tv-bg-hover)',
+                color: 'var(--tv-text-muted)',
+              }}
+              title="Hidden on this timeframe by Visibility settings"
+            >
+              TF hidden
+            </span>
+          )}
+
+          {/* Large TradingView-style action icons on hover */}
+          <div
+            className={`items-center gap-0.5 pl-1 ${
+              isMoreOpen ? 'flex' : 'hidden group-hover/ind:flex'
+            }`}
+            style={{ color: 'var(--tv-text-bright)' }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={actionBtnCls}
+              onClick={() => toggleIndicatorVisibility(pane.id, ind.id)}
+              title={ind.visible ? 'Hide' : 'Show'}
+            >
+              {ind.visible ? <Eye size={16} strokeWidth={1.75} /> : <EyeOff size={16} strokeWidth={1.75} />}
+            </button>
+            <button
+              type="button"
+              className={actionBtnCls}
+              onClick={() => setEditingIndicator({ paneId: pane.id, indicatorId: ind.id })}
+              title="Settings"
+              data-testid={`indicator-settings-btn-${ind.type}`}
+            >
+              <Settings size={16} strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              className={actionBtnCls}
+              onClick={() => {
+                if (ind.type === 'PINE' && ind.pineCode) {
+                  openPineEditor({
+                    scriptId: ind.pineScriptId?.startsWith('community:')
+                      ? null
+                      : (ind.pineScriptId ?? null),
+                    name: ind.pineName || 'Pine Script',
+                    code: ind.pineCode,
+                  });
+                } else {
+                  openPineEditor({
+                    scriptId: null,
+                    name: `${parts.title} (Copy)`,
+                    code: getBuiltinIndicatorPinePreview(ind),
+                  });
+                }
+              }}
+              title="Source code (Pine Editor)"
+            >
+              <Code2 size={16} strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              className={actionBtnCls}
+              onClick={() => removeIndicator(pane.id, ind.id)}
+              title="Remove"
+            >
+              <Trash2 size={16} strokeWidth={1.75} />
+            </button>
+            <div className="relative">
+              <button
+                type="button"
+                className={actionBtnCls}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenMoreIndId(isMoreOpen ? null : ind.id);
+                }}
+                title="More"
+              >
+                <MoreHorizontal size={16} strokeWidth={1.75} />
+              </button>
+              {isMoreOpen && (
+                <div
+                  className="tv-modal-enter absolute left-0 top-[30px] z-50 w-[168px] rounded-lg py-1 text-[12.5px]"
+                  style={{
+                    backgroundColor: 'var(--tv-bg-elevated)',
+                    border: '1px solid var(--tv-border-strong)',
+                    boxShadow: 'var(--tv-shadow)',
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+                    onClick={() => {
+                      duplicateIndicator(pane.id, ind.id);
+                      setOpenMoreIndId(null);
+                    }}
+                  >
+                    <Copy size={14} />
+                    Duplicate
+                  </button>
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+                    onClick={() => {
+                      resetIndicatorSettings(pane.id, ind.id);
+                      setOpenMoreIndId(null);
+                    }}
+                  >
+                    <RotateCcw size={14} />
+                    Reset settings
+                  </button>
+                  <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+                  <button
+                    type="button"
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-down-bg)]"
+                    style={{ color: 'var(--tv-down)' }}
+                    onClick={() => {
+                      removeIndicator(pane.id, ind.id);
+                      setOpenMoreIndId(null);
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    };
+
     return (
       <div
         className="relative flex h-full w-full flex-col overflow-hidden"
@@ -1755,6 +2116,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }}
         onMouseDown={() => {
           if (!isActive) setActivePaneId(pane.id);
+          if (openMoreIndId !== null) setOpenMoreIndId(null);
           const st = useTradeStore.getState();
           if (st.activeTool === 'cursor' && st.selectedDrawingId !== null) {
             st.setSelectedDrawingId(null);
@@ -1766,6 +2128,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         <div
           className="relative min-h-0 flex-1 overflow-hidden"
           onMouseLeave={() => scheduleOhlcPaint(lastCandleRef.current)}
+          onPointerUp={() => window.requestAnimationFrame(measurePane0)}
         >
           <div ref={containerRef} className="h-full w-full" />
 
@@ -1932,84 +2295,30 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               </div>
             )}
 
-            {/* Indicator chips */}
-            {pane.indicators.length > 0 && (
+            {/* Overlay Indicator chips (Pane 0) + any hidden oscillators */}
+            {mainLegendIndicators.length > 0 && (
               <div className="pointer-events-auto flex flex-col gap-0.5 pt-0.5">
-                {pane.indicators.map((ind) => (
-                  <div
-                    key={ind.id}
-                    className="group flex w-fit items-center gap-1.5 rounded px-1.5 py-0.5 text-[11.5px] transition-colors hover:bg-[var(--tv-bg-elevated)]"
-                    style={{
-                      backgroundColor:
-                        theme === 'dark' ? 'rgba(19, 23, 34, 0.68)' : 'rgba(255, 255, 255, 0.72)',
-                    }}
-                  >
-                    <span
-                      className="font-medium"
-                      style={{
-                        color: ind.visible ? 'var(--tv-text-primary)' : 'var(--tv-text-muted)',
-                      }}
-                    >
-                      {getIndicatorLabel(ind)}
-                    </span>
-                    {ind.type === 'VOLUME' && shown && (
-                      <span
-                        ref={volRef}
-                        className="tabular-nums"
-                        style={{
-                          color: shown.close >= shown.open ? 'var(--tv-up)' : 'var(--tv-down)',
-                        }}
-                      >
-                        {formatVolume(shown.volume)}
-                      </span>
-                    )}
-                    <div className="hidden items-center gap-0.5 group-hover:flex">
-                      <button
-                        className="rounded p-0.5 hover:bg-[var(--tv-bg-hover)]"
-                        onClick={() => toggleIndicatorVisibility(pane.id, ind.id)}
-                        title={ind.visible ? 'Hide' : 'Show'}
-                      >
-                        {ind.visible ? <Eye size={12} /> : <EyeOff size={12} />}
-                      </button>
-                      {ind.type === 'PINE' && ind.pineCode && (
-                        <button
-                          className="rounded p-0.5 hover:bg-[var(--tv-bg-hover)]"
-                          onClick={() =>
-                            openPineEditor({
-                              scriptId: ind.pineScriptId?.startsWith('community:')
-                                ? null
-                                : (ind.pineScriptId ?? null),
-                              name: ind.pineName || 'Pine Script',
-                              code: ind.pineCode,
-                            })
-                          }
-                          title="Source code (Pine Editor)"
-                        >
-                          <Code2 size={12} />
-                        </button>
-                      )}
-                      <button
-                        className="rounded p-0.5 hover:bg-[var(--tv-bg-hover)]"
-                        onClick={() =>
-                          setEditingIndicator({ paneId: pane.id, indicatorId: ind.id })
-                        }
-                        title="Settings"
-                      >
-                        <Settings2 size={12} />
-                      </button>
-                      <button
-                        className="rounded p-0.5 hover:bg-[var(--tv-bg-hover)]"
-                        onClick={() => removeIndicator(pane.id, ind.id)}
-                        title="Remove"
-                      >
-                        <X size={12} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                {mainLegendIndicators.map(renderIndicatorChip)}
               </div>
             )}
           </div>
+
+          {/* Sub-Pane Floating Indicator Legends (positioned inside each oscillator pane!) */}
+          {subPaneInds.map((sp) => {
+            const ind = pane.indicators.find((i) => i.id === sp.indicatorId);
+            if (!ind) return null;
+            const top = paneTops[sp.paneIndex];
+            if (top === undefined || top <= 0) return null;
+            return (
+              <div
+                key={`sub-legend-${ind.id}`}
+                className="pointer-events-auto absolute left-2.5 z-20"
+                style={{ top: `${top + 6}px` }}
+              >
+                {renderIndicatorChip(ind)}
+              </div>
+            );
+          })}
 
           {prevClose !== null && isDemoMode && (
             <div

@@ -171,14 +171,44 @@ function createDefaultWatchlist(symbols: string[] = DEFAULT_WATCHLIST): Watchlis
   };
 }
 
+function clonePlotStyles(
+  ps: IndicatorConfig['plotStyles']
+): IndicatorConfig['plotStyles'] {
+  if (!ps) return undefined;
+  const out: NonNullable<IndicatorConfig['plotStyles']> = {};
+  for (const [k, v] of Object.entries(ps)) out[k] = { ...v };
+  return out;
+}
+
+function cloneIndicatorVisibility(
+  vis: IndicatorConfig['visibility']
+): IndicatorConfig['visibility'] {
+  if (!vis) return undefined;
+  return {
+    seconds: { ...vis.seconds },
+    minutes: { ...vis.minutes },
+    hours: { ...vis.hours },
+    days: { ...vis.days },
+    weeks: { ...vis.weeks },
+    months: { ...vis.months },
+  };
+}
+
+function cloneIndicator(ind: IndicatorConfig): IndicatorConfig {
+  return {
+    ...ind,
+    params: { ...ind.params },
+    smoothing: ind.smoothing ? { ...ind.smoothing } : undefined,
+    plotStyles: clonePlotStyles(ind.plotStyles),
+    visibility: cloneIndicatorVisibility(ind.visibility),
+    pineInputs: ind.pineInputs ? { ...ind.pineInputs } : undefined,
+  };
+}
+
 function clonePanes(panes: ChartPaneConfig[]): ChartPaneConfig[] {
   return panes.map((p) => ({
     ...p,
-    indicators: p.indicators.map((ind) => ({
-      ...ind,
-      params: { ...ind.params },
-      pineInputs: ind.pineInputs ? { ...ind.pineInputs } : undefined,
-    })),
+    indicators: p.indicators.map(cloneIndicator),
   }));
 }
 
@@ -458,6 +488,8 @@ interface TradeStore {
   updateIndicator: (paneId: string, indicatorId: string, patch: Partial<IndicatorConfig>) => void;
   removeIndicator: (paneId: string, indicatorId: string) => void;
   toggleIndicatorVisibility: (paneId: string, indicatorId: string) => void;
+  duplicateIndicator: (paneId: string, indicatorId: string) => void;
+  resetIndicatorSettings: (paneId: string, indicatorId: string) => void;
   clearPaneIndicators: (paneId: string) => void;
 
   toggleFavoriteIndicator: (key: string) => void;
@@ -1220,6 +1252,56 @@ export const useTradeStore = create<TradeStore>()(
                   }
                 : p
             ),
+          })
+        ),
+      duplicateIndicator: (paneId, indicatorId) =>
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) => {
+              if (p.id !== paneId) return p;
+              const idx = p.indicators.findIndex((i) => i.id === indicatorId);
+              if (idx < 0) return p;
+              const orig = p.indicators[idx];
+              const copy: IndicatorConfig = {
+                ...cloneIndicator(orig),
+                id: `${orig.type}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              };
+              const next = [...p.indicators];
+              next.splice(idx + 1, 0, copy);
+              return { ...p, indicators: next };
+            }),
+          })
+        ),
+      resetIndicatorSettings: (paneId, indicatorId) =>
+        set((s) =>
+          withLayoutSync(s, {
+            panes: s.panes.map((p) => {
+              if (p.id !== paneId) return p;
+              return {
+                ...p,
+                indicators: p.indicators.map((i) => {
+                  if (i.id !== indicatorId) return i;
+                  if (i.type === 'PINE') {
+                    return {
+                      ...i,
+                      pineInputs: {},
+                      plotStyles: undefined,
+                      precision: 'default',
+                      showPriceScaleLabels: undefined,
+                      showStatusLineValues: true,
+                      showStatusLineInputs: true,
+                      visibility: undefined,
+                    };
+                  }
+                  const fresh = createIndicatorConfig(i.type);
+                  return {
+                    ...fresh,
+                    id: i.id,
+                    visible: i.visible,
+                  };
+                }),
+              };
+            }),
           })
         ),
       clearPaneIndicators: (paneId) =>

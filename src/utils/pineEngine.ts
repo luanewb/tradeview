@@ -19,7 +19,29 @@ export interface PineInputDef {
   maxval?: number;
   step?: number;
   options?: string[];
+  group?: string;
+  tooltip?: string;
 }
+
+export type PineFillOutput =
+  | { kind: 'hline'; price1: number; price2: number; color: string; title?: string }
+  | {
+      kind: 'plot';
+      data1: { time: number; value: number }[];
+      data2: { time: number; value: number }[];
+      color: string;
+      title?: string;
+    }
+  | {
+      kind: 'gradient';
+      data1: { time: number; value: number }[];
+      data2: { time: number; value: number }[];
+      topValue: number;
+      bottomValue: number;
+      topColor: string;
+      bottomColor: string;
+      title?: string;
+    };
 
 export interface PinePlotOutput {
   title: string;
@@ -57,6 +79,8 @@ export interface PineExecutionResult {
   plots: PinePlotOutput[];
   hlines: PineHlineOutput[];
   markers: PineMarkerOutput[];
+  fills: PineFillOutput[];
+  precision?: number;
   strategySummary?: { trades: number; wins: number; netPct: number };
 }
 
@@ -858,18 +882,21 @@ export function parsePineHeader(code: string): {
   shortTitle: string;
   overlay: boolean;
   isStrategy: boolean;
+  precision?: number;
   inputs: PineInputDef[];
 } {
   let title = 'Pine Script';
   let shortTitle = '';
   let overlay = true;
   let isStrategy = false;
+  let precision: number | undefined;
   const inputs: PineInputDef[] = [];
 
   try {
     const lines = buildLogicalLines(code);
     const { stmts } = parseStatements(lines, 0, 0);
 
+    const strConsts: Record<string, string> = {};
     const evalLiteral = (e: Expr | undefined): Val => {
       if (!e) return null;
       if (e.kind === 'num') return e.val;
@@ -882,6 +909,7 @@ export function parsePineHeader(code: string): {
         return typeof inner === 'number' ? -inner : null;
       }
       if (e.kind === 'ident') {
+        if (e.name in strConsts) return strConsts[e.name];
         if (e.name.startsWith('color.')) {
           return NAMED_COLORS[e.name.slice(6)] ?? '#2962FF';
         }
@@ -910,7 +938,14 @@ export function parsePineHeader(code: string): {
           } else {
             overlay = false;
           }
+          const precVal = evalLiteral(s.expr.namedArgs.precision);
+          if (typeof precVal === 'number' && Number.isFinite(precVal)) {
+            precision = Math.max(0, Math.min(8, Math.round(precVal)));
+          }
         }
+      }
+      if (s.kind === 'assign' && s.expr.kind === 'str') {
+        strConsts[s.target] = s.expr.val;
       }
       if (s.kind === 'assign' && s.expr.kind === 'call') {
         const def = extractInputDef(s.target, s.expr, evalLiteral);
@@ -921,7 +956,7 @@ export function parsePineHeader(code: string): {
     // Return best-effort defaults
   }
 
-  return { title, shortTitle: shortTitle || title, overlay, isStrategy, inputs };
+  return { title, shortTitle: shortTitle || title, overlay, isStrategy, precision, inputs };
 }
 
 function extractInputDef(
@@ -936,6 +971,11 @@ function extractInputDef(
   const titleExpr = call.namedArgs.title ?? call.posArgs[1];
   const defVal = evalLiteral(defExpr);
   const titleStr = typeof evalLiteral(titleExpr) === 'string' ? String(evalLiteral(titleExpr)) : id;
+  const groupRaw = evalLiteral(call.namedArgs.group);
+  const group = typeof groupRaw === 'string' && groupRaw.trim() ? groupRaw.trim() : undefined;
+  const tooltipRaw = evalLiteral(call.namedArgs.tooltip);
+  const tooltip = typeof tooltipRaw === 'string' && tooltipRaw.trim() ? tooltipRaw.trim() : undefined;
+  const extra = { ...(group ? { group } : {}), ...(tooltip ? { tooltip } : {}) };
 
   if (n === 'input.int') {
     return {
@@ -946,6 +986,7 @@ function extractInputDef(
       minval: typeof evalLiteral(call.namedArgs.minval) === 'number' ? Number(evalLiteral(call.namedArgs.minval)) : undefined,
       maxval: typeof evalLiteral(call.namedArgs.maxval) === 'number' ? Number(evalLiteral(call.namedArgs.maxval)) : undefined,
       step: typeof evalLiteral(call.namedArgs.step) === 'number' ? Number(evalLiteral(call.namedArgs.step)) : 1,
+      ...extra,
     };
   }
   if (n === 'input.float') {
@@ -957,6 +998,7 @@ function extractInputDef(
       minval: typeof evalLiteral(call.namedArgs.minval) === 'number' ? Number(evalLiteral(call.namedArgs.minval)) : undefined,
       maxval: typeof evalLiteral(call.namedArgs.maxval) === 'number' ? Number(evalLiteral(call.namedArgs.maxval)) : undefined,
       step: typeof evalLiteral(call.namedArgs.step) === 'number' ? Number(evalLiteral(call.namedArgs.step)) : 0.1,
+      ...extra,
     };
   }
   if (n === 'input.bool') {
@@ -965,6 +1007,7 @@ function extractInputDef(
       title: titleStr,
       type: 'bool',
       defaultValue: typeof defVal === 'boolean' ? defVal : true,
+      ...extra,
     };
   }
   if (n === 'input.source') {
@@ -975,6 +1018,7 @@ function extractInputDef(
       type: 'source',
       defaultValue: ['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4'].includes(srcName) ? srcName : 'close',
       options: ['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4'],
+      ...extra,
     };
   }
   if (n === 'input.color') {
@@ -983,6 +1027,7 @@ function extractInputDef(
       title: titleStr,
       type: 'color',
       defaultValue: typeof defVal === 'string' ? defVal : '#2962FF',
+      ...extra,
     };
   }
   if (n === 'input.string') {
@@ -993,6 +1038,7 @@ function extractInputDef(
       type: 'string',
       defaultValue: typeof defVal === 'string' ? defVal : '',
       options: Array.isArray(opts) ? opts.map((x) => String(x)) : undefined,
+      ...extra,
     };
   }
   // Legacy input()
@@ -1209,10 +1255,14 @@ export function executePineScript(
   const plots: PinePlotOutput[] = [];
   const hlines: PineHlineOutput[] = [];
   const markers: PineMarkerOutput[] = [];
+  const fills: PineFillOutput[] = [];
+  const plotHandles = new Map<string, { time: number; value: number }[]>();
+  const hlineHandles = new Map<string, number>();
   let title = 'Pine Script';
   let shortTitle = '';
   let isStrategy = false;
   let overlay = false;
+  let precision: number | undefined;
 
   const emptyErr = (error: string, errorLine?: number): PineExecutionResult => ({
     ok: false,
@@ -1226,6 +1276,8 @@ export function executePineScript(
     plots,
     hlines,
     markers,
+    fills,
+    precision,
   });
 
   try {
@@ -1368,6 +1420,10 @@ export function executePineScript(
         if (typeof stv === 'string' && stv.trim()) shortTitle = stv.trim();
         const ov = call.namedArgs.overlay !== undefined ? ev(call.namedArgs.overlay) : false;
         overlay = toBool(ov);
+        if (call.namedArgs.precision !== undefined) {
+          const pv = toNum(ev(call.namedArgs.precision));
+          if (Number.isFinite(pv)) precision = Math.max(0, Math.min(8, Math.round(pv)));
+        }
         return null;
       }
 
@@ -1806,19 +1862,33 @@ export function executePineScript(
         return false;
       };
 
-      // Output: plot(...)
+      // Output: plot(...) — always registers a handle for fill() even if hidden
       if (name === 'plot') {
+        const seriesVal = evalExpr(call.posArgs[0] ?? call.namedArgs.series, null);
+        const vals = asNumArray(seriesVal, N);
+        const offExpr = call.namedArgs.offset;
+        const offRaw = offExpr ? evalExpr(offExpr, null) : 0;
+        const off = Math.round(toNum(isArraySeries(offRaw) ? offRaw[offRaw.length - 1] : offRaw) || 0);
+
+        const rawPoints: { time: number; value: number }[] = [];
+        for (let i = 0; i < N; i++) {
+          const tIdx = i + off;
+          if (tIdx < 0 || tIdx >= N) continue;
+          if (!Number.isFinite(vals[i])) continue;
+          rawPoints.push({ time: times[tIdx], value: vals[i] });
+        }
+        const handleId = `__pine_plot_${plotHandles.size}`;
+        plotHandles.set(handleId, rawPoints);
+
         const dispExpr = call.namedArgs.display;
         const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 'display.all';
-        if (dispRaw === 'display.none') return null;
-        if (isArraySeries(dispRaw) && dispRaw.every((d) => d === 'display.none')) return null;
+        if (dispRaw === 'display.none') return handleId;
+        if (isArraySeries(dispRaw) && dispRaw.every((d) => d === 'display.none')) return handleId;
 
         const cExpr = call.namedArgs.color ?? call.posArgs[2];
         const cRaw = cExpr ? evalExpr(cExpr, null) : '#2962FF';
-        if (cExpr && !isArraySeries(cRaw) && isTransparentColor(cRaw)) return null;
+        if (cExpr && !isArraySeries(cRaw) && isTransparentColor(cRaw)) return handleId;
 
-        const seriesVal = evalExpr(call.posArgs[0] ?? call.namedArgs.series, null);
-        const vals = asNumArray(seriesVal, N);
         const tVal = call.namedArgs.title ?? call.posArgs[1];
         const titleStr = typeof (tVal ? evalExpr(tVal, null) : undefined) === 'string'
           ? String(evalExpr(tVal!, null))
@@ -1826,14 +1896,11 @@ export function executePineScript(
         const cArr = isArraySeries(cRaw) ? cRaw : new Array<Val>(N).fill(cRaw);
         const dispArr = isArraySeries(dispRaw) ? dispRaw : new Array<Val>(N).fill(dispRaw);
         const lwExpr = call.namedArgs.linewidth ?? call.posArgs[3];
-        const lwRaw = lwExpr ? evalExpr(lwExpr, null) : 2;
-        const lw = Math.max(1, Math.min(4, Math.round(toNum(isArraySeries(lwRaw) ? lwRaw[lwRaw.length - 1] : lwRaw) || 2)));
+        const lwRaw = lwExpr ? evalExpr(lwExpr, null) : 1;
+        const lw = Math.max(1, Math.min(4, Math.round(toNum(isArraySeries(lwRaw) ? lwRaw[lwRaw.length - 1] : lwRaw) || 1)));
         const stExpr = call.namedArgs.style ?? call.posArgs[4];
         const stRaw = stExpr ? String(evalExpr(stExpr, null) ?? '') : '';
         const style: PinePlotOutput['style'] = PLOT_STYLE_MAP[stRaw] ?? 'line';
-        const offExpr = call.namedArgs.offset;
-        const offRaw = offExpr ? evalExpr(offExpr, null) : 0;
-        const off = Math.round(toNum(isArraySeries(offRaw) ? offRaw[offRaw.length - 1] : offRaw) || 0);
 
         const data: PinePlotOutput['data'] = [];
         let lastColor = '#2962FF';
@@ -1857,14 +1924,16 @@ export function executePineScript(
             data,
           });
         }
-        return null;
+        return handleId;
       }
 
-      // Output: hline(...)
+      // Output: hline(...) — registers handle for fill()
       if (name === 'hline') {
         const pVal = arg(0, 'price');
         const price = toNum(isArraySeries(pVal) ? pVal[pVal.length - 1] : pVal);
         if (Number.isFinite(price)) {
+          const handleId = `__pine_hline_${hlineHandles.size}`;
+          hlineHandles.set(handleId, price);
           const tStr = String(arg(1, 'title') ?? '');
           const cStr = String(arg(2, 'color') ?? '#787B86');
           const stRaw = String(arg(3, 'linestyle') ?? 'hline.style_dashed');
@@ -1876,6 +1945,89 @@ export function executePineScript(
             lineStyle: HLINE_STYLE_MAP[stRaw] ?? 'dashed',
             lineWidth: lw,
           });
+          return handleId;
+        }
+        return null;
+      }
+
+      // Output: fill(hline1|plot1, hline2|plot2, ...)
+      if (name === 'fill') {
+        const dispExpr = call.namedArgs.display;
+        const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 'display.all';
+        if (dispRaw === 'display.none') return null;
+        if (isArraySeries(dispRaw) && dispRaw.every((d) => d === 'display.none')) return null;
+
+        const h1 = String(evalExpr(call.posArgs[0] ?? call.namedArgs.hline1 ?? call.namedArgs.plot1, null) ?? '');
+        const h2 = String(evalExpr(call.posArgs[1] ?? call.namedArgs.hline2 ?? call.namedArgs.plot2, null) ?? '');
+        const tExpr = call.namedArgs.title;
+        const fTitle = tExpr ? String(evalExpr(tExpr, null) ?? '') : undefined;
+
+        const pickSolidColor = (cVal: Val): string | null => {
+          if (isArraySeries(cVal)) {
+            for (let k = cVal.length - 1; k >= 0; k--) {
+              if (!isTransparentColor(cVal[k])) return String(cVal[k]);
+            }
+            return null;
+          }
+          return isTransparentColor(cVal) ? null : String(cVal);
+        };
+
+        if (hlineHandles.has(h1) && hlineHandles.has(h2)) {
+          const cExpr = call.namedArgs.color ?? call.posArgs[2];
+          const color = pickSolidColor(cExpr ? evalExpr(cExpr, null) : 'rgba(41, 98, 255, 0.10)');
+          if (color) {
+            fills.push({
+              kind: 'hline',
+              price1: hlineHandles.get(h1)!,
+              price2: hlineHandles.get(h2)!,
+              color,
+              title: fTitle,
+            });
+          }
+          return null;
+        }
+
+        if (plotHandles.has(h1) && plotHandles.has(h2)) {
+          const isGradient =
+            call.namedArgs.top_color !== undefined ||
+            call.namedArgs.bottom_color !== undefined ||
+            call.posArgs.length >= 4;
+          const d1 = plotHandles.get(h1)!;
+          const d2 = plotHandles.get(h2)!;
+          if (isGradient) {
+            const tvExpr = call.namedArgs.top_value ?? call.posArgs[2];
+            const bvExpr = call.namedArgs.bottom_value ?? call.posArgs[3];
+            const tcExpr = call.namedArgs.top_color ?? call.posArgs[4];
+            const bcExpr = call.namedArgs.bottom_color ?? call.posArgs[5];
+            const topValue = toNum(tvExpr ? evalExpr(tvExpr, null) : NaN);
+            const bottomValue = toNum(bvExpr ? evalExpr(bvExpr, null) : NaN);
+            const topColor = String(tcExpr ? (evalExpr(tcExpr, null) ?? 'rgba(8, 153, 129, 0.45)') : 'rgba(8, 153, 129, 0.45)');
+            const bottomColor = String(bcExpr ? (evalExpr(bcExpr, null) ?? 'rgba(8, 153, 129, 0.00)') : 'rgba(8, 153, 129, 0.00)');
+            if (Number.isFinite(topValue) && Number.isFinite(bottomValue) && d1.length > 0 && d2.length > 0) {
+              fills.push({
+                kind: 'gradient',
+                data1: d1,
+                data2: d2,
+                topValue,
+                bottomValue,
+                topColor,
+                bottomColor,
+                title: fTitle,
+              });
+            }
+          } else {
+            const cExpr = call.namedArgs.color ?? call.posArgs[2];
+            const color = pickSolidColor(cExpr ? evalExpr(cExpr, null) : 'rgba(41, 98, 255, 0.10)');
+            if (color && d1.length > 0 && d2.length > 0) {
+              fills.push({
+                kind: 'plot',
+                data1: d1,
+                data2: d2,
+                color,
+                title: fTitle,
+              });
+            }
+          }
         }
         return null;
       }
@@ -1976,7 +2128,7 @@ export function executePineScript(
 
       // Gracefully ignore unsupported visual/alert functions
       if (
-        ['fill', 'bgcolor', 'barcolor', 'alertcondition', 'alert', 'strategy.exit', 'hline', 'max_bars_back', 'label.new', 'line.new'].includes(name) ||
+        ['bgcolor', 'barcolor', 'alertcondition', 'alert', 'strategy.exit', 'hline', 'max_bars_back', 'label.new', 'line.new'].includes(name) ||
         name.startsWith('table.') ||
         name.startsWith('box.') ||
         name.startsWith('label.') ||
@@ -2394,6 +2546,8 @@ export function executePineScript(
       plots,
       hlines,
       markers,
+      fills,
+      precision,
       strategySummary,
     };
   } catch (err) {
