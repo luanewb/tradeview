@@ -15,7 +15,7 @@ import uvicorn
 BRIDGE_HOST = os.getenv("MT5_BRIDGE_HOST", "127.0.0.1")
 BRIDGE_PORT = int(os.getenv("MT5_BRIDGE_PORT", "8765"))
 
-app = FastAPI(title="TradeView MT5 Local Bridge", version="1.0.26")
+app = FastAPI(title="TradeView MT5 Local Bridge", version="1.0.27")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -216,30 +216,31 @@ def get_broker_utc_offset_locked() -> int:
     probe_names: list[str] = []
     for preferred in ("BTCUSD", "ETHUSD", "XAUUSD", "EURUSD"):
         if preferred in by_upper:
-            probe_names.append(by_upper[preferred]["name"])
+            sym_name = by_upper[preferred]["name"]
+            if preferred in ("BTCUSD", "ETHUSD"):
+                _select_symbol_locked(sym_name)
+            probe_names.append(sym_name)
     for entry in _catalog_cache["symbols"]:
         if entry["visible"] and entry["name"] not in probe_names:
             probe_names.append(entry["name"])
             if len(probe_names) >= 24:
                 break
 
-    best_diff: float | None = None
-    best_raw_diff: float = 0.0
+    best_tick_time: float | None = None
     now_utc = time.time()
 
     for sym_name in probe_names:
         tick = mt5.symbol_info_tick(sym_name)
         if tick is None or not getattr(tick, "time", 0):
             continue
-        raw_diff = float(tick.time) - now_utc
-        if abs(raw_diff) >= 18 * 3600:
+        t_sec = float(tick.time)
+        if abs(t_sec - now_utc) >= 18 * 3600:
             continue
-        if best_diff is None or abs(raw_diff) < abs(best_diff):
-            best_diff = raw_diff
-            best_raw_diff = raw_diff
+        if best_tick_time is None or t_sec > best_tick_time:
+            best_tick_time = t_sec
 
-    if best_diff is not None:
-        offset = int(round(best_raw_diff / 900.0) * 900)
+    if best_tick_time is not None:
+        offset = int(round((best_tick_time - now_utc) / 900.0) * 900)
         _offset_cache["offset"] = offset
         _offset_cache["ts"] = now
         _offset_cache["has_value"] = True
