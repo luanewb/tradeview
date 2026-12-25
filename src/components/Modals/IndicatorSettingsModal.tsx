@@ -272,7 +272,10 @@ export const IndicatorSettingsModal: React.FC = () => {
     }
     if (isPine && indicator.pineCode) {
       const candles = getSymbolCandles(pane.symbol, pane.interval)?.candles ?? [];
-      const res = executePineScript(indicator.pineCode, candles, pineInputs);
+      const res = executePineScript(indicator.pineCode, candles, pineInputs, undefined, {
+        symbol: pane.symbol,
+        interval: pane.interval,
+      });
       if (!res.ok) {
         return {
           plotSlots: [],

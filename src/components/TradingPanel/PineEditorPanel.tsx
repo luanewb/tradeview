@@ -33,6 +33,8 @@ const PINE_KEYWORDS = new Set([
   'switch',
   'for',
   'while',
+  'import',
+  'as',
   'and',
   'or',
   'not',
@@ -150,7 +152,12 @@ function highlightPineLine(line: string, isDark: boolean): string {
         word.startsWith('str.') ||
         word.startsWith('currency.') ||
         word.startsWith('size.') ||
-        word.startsWith('table.')
+        word.startsWith('table.') ||
+        word.startsWith('timeframe.') ||
+        word.startsWith('syminfo.') ||
+        word.startsWith('request.') ||
+        word.startsWith('runtime.') ||
+        word.startsWith('array.')
       ) {
         out += `<span style="color:${cFunc}">${escapeHtml(word)}</span>`;
       } else if (word.startsWith('color.')) {
@@ -260,7 +267,10 @@ export const PineEditorPanel: React.FC = () => {
 
   const handleAddToChart = () => {
     const candles = getSymbolCandles(activePane.symbol, activePane.interval)?.candles ?? [];
-    const result = executePineScript(pineDraftCode, candles);
+    const result = executePineScript(pineDraftCode, candles, undefined, undefined, {
+      symbol: activePane.symbol,
+      interval: activePane.interval,
+    });
     if (!result.ok) {
       setLastCompiledIsStrategy(false);
       setStatus({

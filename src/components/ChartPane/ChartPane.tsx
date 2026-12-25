@@ -189,6 +189,7 @@ interface IndicatorValueTrack {
   byTime: Map<number, number>;
   lastValue: number;
   precision: number;
+  isVolumeFormat?: boolean;
   sparse?: boolean;
   hasValueAtLastBar?: boolean;
 }
@@ -367,10 +368,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         for (const tr of tracks) {
           const el = legendValueDomRefs.current.get(tr.domKey);
           if (!el) continue;
+          const fmt = (v: number) => (tr.isVolumeFormat ? formatVolume(v) : v.toFixed(tr.precision));
           if (tr.sparse) {
             const v = tr.byTime.get(c.time);
             if (v !== undefined && Number.isFinite(v)) {
-              el.textContent = v.toFixed(tr.precision);
+              el.textContent = fmt(v);
               el.style.color = tr.color;
             } else {
               el.textContent = '∅';
@@ -380,7 +382,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
           const v = tr.byTime.get(c.time) ?? tr.lastValue;
           if (Number.isFinite(v)) {
-            el.textContent = v.toFixed(tr.precision);
+            el.textContent = fmt(v);
             el.style.color = tr.color;
           }
         }
@@ -841,7 +843,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             pts: { time: number; value: number }[],
             color: string,
             prec: number,
-            opts?: { sparse?: boolean; hasValueAtLastBar?: boolean }
+            opts?: { sparse?: boolean; hasValueAtLastBar?: boolean; isVolumeFormat?: boolean }
           ) => {
             if (pts.length === 0) return;
             const byTime = new Map<number, number>();
@@ -856,6 +858,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               byTime,
               lastValue: last,
               precision: prec,
+              isVolumeFormat: opts?.isVolumeFormat,
               sparse: opts?.sparse,
               hasValueAtLastBar: opts?.hasValueAtLastBar,
             });
@@ -870,7 +873,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             defaultStyle: 'solid' | 'dashed' | 'dotted' = 'solid',
             defaultPlotType: 'line' | 'stepline' | 'area' | 'columns' | 'histogram' | 'circles' = 'line',
             precOverride?: number,
-            lineBreak?: boolean
+            lineBreak?: boolean,
+            isVolumeFormat?: boolean
           ): ISeriesApi<SeriesType> | null => {
             const sc = ind.plotStyles?.[slotKey];
             if (sc?.visible === false) return null;
@@ -882,6 +886,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             const pType = sc?.plotType ?? defaultPlotType;
             const prec = customPrec ?? precOverride ?? (pIdx > 0 ? 2 : defaultPricePrec);
             const lvv = showScaleBadge(pIdx);
+            const seriesPriceFormat = isVolumeFormat
+              ? ({ type: 'volume' } as const)
+              : makePriceFormat(prec);
 
             let s: ISeriesApi<SeriesType>;
             if (pType === 'histogram' || pType === 'columns') {
@@ -891,7 +898,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   color,
                   priceLineVisible: false,
                   lastValueVisible: lvv,
-                  priceFormat: makePriceFormat(prec),
+                  priceFormat: seriesPriceFormat,
                 },
                 pIdx
               );
@@ -914,7 +921,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   lineWidth: lw,
                   priceLineVisible: false,
                   lastValueVisible: lvv,
-                  priceFormat: makePriceFormat(prec),
+                  priceFormat: seriesPriceFormat,
                 },
                 pIdx
               );
@@ -938,7 +945,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     priceLineVisible: false,
                     lastValueVisible: lvv && hasValueAtLastBar,
                     crosshairMarkerVisible: false,
-                    priceFormat: makePriceFormat(prec),
+                    priceFormat: seriesPriceFormat,
                   },
                   pIdx
                 );
@@ -973,7 +980,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 } catch {
                   // ignore
                 }
-                trackValues(slotKey, pts, color, prec, { sparse: true, hasValueAtLastBar });
+                trackValues(slotKey, pts, color, prec, { sparse: true, hasValueAtLastBar, isVolumeFormat });
                 return lns;
               }
               const dotsOnly = pType === 'circles';
@@ -990,14 +997,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   priceLineVisible: false,
                   lastValueVisible: lvv,
                   crosshairMarkerVisible: !dotsOnly,
-                  priceFormat: makePriceFormat(prec),
+                  priceFormat: seriesPriceFormat,
                 },
                 pIdx
               );
               lns.setData(clean);
               s = lns;
             }
-            trackValues(slotKey, pts, color, prec);
+            trackValues(slotKey, pts, color, prec, { isVolumeFormat });
             return s;
           };
 
@@ -1431,10 +1438,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
           // ---- Custom / Community Pine Script (with real fills & precision!) ----
           else if (ind.type === 'PINE' && ind.pineCode) {
-            const res = executePineScript(ind.pineCode, candles, ind.pineInputs);
+            const res = executePineScript(ind.pineCode, candles, ind.pineInputs, undefined, {
+              symbol: symbolRef.current,
+              interval: paneIntervalRef.current,
+            });
             if (!res.ok) continue;
             const pIdx = res.overlay ? 0 : nextOscPane++;
             const pinePrec = customPrec ?? res.precision ?? (pIdx > 0 ? 2 : defaultPricePrec);
+            const isVolFmt = res.format === 'volume';
             let firstSeries: ISeriesApi<SeriesType> | null = null;
 
             res.plots.forEach((pl, pi) => {
@@ -1456,7 +1467,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 'solid',
                 defType,
                 pinePrec,
-                pl.lineBreak
+                pl.lineBreak,
+                isVolFmt
               );
               if (s) {
                 if (!firstSeries) {
@@ -2181,7 +2193,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     {tr.sparse && !tr.hasValueAtLastBar
                       ? '∅'
                       : Number.isFinite(tr.lastValue)
-                      ? tr.lastValue.toFixed(tr.precision)
+                      ? tr.isVolumeFormat
+                        ? formatVolume(tr.lastValue)
+                        : tr.lastValue.toFixed(tr.precision)
                       : ''}
                   </span>
                 ))}

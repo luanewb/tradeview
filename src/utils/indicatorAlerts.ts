@@ -228,7 +228,8 @@ function buildBuiltinStrategyEvents(
 
 export function computeIndicatorEvaluation(
   ind: IndicatorConfig,
-  candles: Candle[]
+  candles: Candle[],
+  context?: { symbol?: string; interval?: string }
 ): IndicatorEvaluation {
   const plots: AlertPlotOption[] = [];
   const plotMaps = new Map<string, Map<number, number>>();
@@ -251,7 +252,7 @@ export function computeIndicatorEvaluation(
   };
 
   if (ind.type === 'PINE' && ind.pineCode) {
-    const res = executePineScript(ind.pineCode, candles, ind.pineInputs);
+    const res = executePineScript(ind.pineCode, candles, ind.pineInputs, undefined, context);
     if (res.ok) {
       res.plots.forEach((pl, idx) => {
         pushPlot(`plot_${idx}`, pl.title || `Plot ${idx + 1}`, pl.data);
@@ -851,7 +852,10 @@ export function evaluateIndicatorAlertOnCandles(
   const minAllowedBarTime = alert.lastTriggeredBarTime ?? 0;
   if (evalBar.time < minAllowedBarTime) return [];
 
-  const evalRes = computeIndicatorEvaluation(alert.indicatorSnapshot, candles);
+  const evalRes = computeIndicatorEvaluation(alert.indicatorSnapshot, candles, {
+    symbol: alert.symbol,
+    interval: alert.interval,
+  });
   const mode = alert.indicatorMode ?? 'plot_condition';
   const plotValues = evalRes.plots.map((pl) => evalRes.plotMaps.get(pl.key)?.get(evalBar.time) ?? NaN);
   const plotByTitle: Record<string, number> = {};

@@ -148,6 +148,11 @@ export interface PineStrategyEvent {
   marketPositionSize: number;
 }
 
+export interface PineExecutionContext {
+  symbol?: string;
+  interval?: string;
+}
+
 export interface PineExecutionResult {
   ok: boolean;
   error?: string;
@@ -156,6 +161,7 @@ export interface PineExecutionResult {
   shortTitle: string;
   isStrategy: boolean;
   overlay: boolean;
+  format?: 'price' | 'volume' | 'percent';
   inputs: PineInputDef[];
   plots: PinePlotOutput[];
   hlines: PineHlineOutput[];
@@ -354,7 +360,7 @@ function tokenizeLine(src: string, line: number): Tok[] {
       continue;
     }
     const two = src.slice(i, i + 2);
-    if ([':=', '=>', '==', '!=', '<=', '>='].includes(two)) {
+    if ([':=', '=>', '==', '!=', '<=', '>=', '+=', '-=', '*=', '/=', '%='].includes(two)) {
       toks.push({ type: 'op', val: two, line });
       i += 2;
       continue;
@@ -666,7 +672,16 @@ class ExprParser {
 // ============================================================
 
 type Stmt =
+  | { kind: 'import'; owner: string; library: string; version: number; alias: string; line: number }
   | { kind: 'assign'; isVar: boolean; isReassign: boolean; target: string; expr: Expr; line: number }
+  | {
+      kind: 'assignBlock';
+      isVar: boolean;
+      isReassign: boolean;
+      target: string;
+      block: Extract<Stmt, { kind: 'if' | 'switch' }>;
+      line: number;
+    }
   | { kind: 'tupleAssign'; targets: string[]; expr: Expr; line: number }
   | { kind: 'funcDef'; name: string; params: string[]; body: Stmt[]; line: number }
   | { kind: 'expr'; expr: Expr; line: number }
@@ -769,9 +784,70 @@ const TYPE_KEYWORDS = new Set([
   'map',
 ]);
 
+const COMPOUND_ASSIGN_OPS = new Set(['+=', '-=', '*=', '/=', '%=']);
+
 function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: number): { stmts: Stmt[]; nextIdx: number } {
   const stmts: Stmt[] = [];
   let idx = startIdx;
+
+  const parseSwitchBlock = (swToks: Tok[], baseIndent: number, lineNum: number): Extract<Stmt, { kind: 'switch' }> => {
+    const subject = swToks.length > 1 ? new ExprParser(swToks.slice(1), lineNum).parseFull() : null;
+    const cases: { match: Expr | null; body: Stmt[]; line: number }[] = [];
+    idx++;
+    while (idx < lines.length && lines[idx].indent > baseIndent) {
+      const cLine = lines[idx];
+      const cToks = cLine.toks;
+      const cArrow = cToks.findIndex((t) => t.type === 'op' && t.val === '=>');
+      if (cArrow === -1) {
+        throw new PineError("Expected '=>' in switch case", cLine.line);
+      }
+      const match = cArrow > 0 ? new ExprParser(cToks.slice(0, cArrow), cLine.line).parseFull() : null;
+      const after = cToks.slice(cArrow + 1);
+      idx++;
+      let body: Stmt[];
+      if (after.length > 0) {
+        body = [{ kind: 'expr', expr: new ExprParser(after, cLine.line).parseFull(), line: cLine.line }];
+      } else {
+        const childIndent = idx < lines.length && lines[idx].indent > cLine.indent ? lines[idx].indent : cLine.indent + 1;
+        const res = parseStatements(lines, idx, childIndent);
+        body = res.stmts;
+        idx = res.nextIdx;
+      }
+      cases.push({ match, body, line: cLine.line });
+    }
+    return { kind: 'switch', subject, cases, line: lineNum };
+  };
+
+  const parseIfBlock = (ifToks: Tok[], baseIndent: number, lineNum: number): Extract<Stmt, { kind: 'if' }> => {
+    const branches: { cond: Expr | null; body: Stmt[]; line: number }[] = [];
+    const condExpr = new ExprParser(ifToks.slice(1), lineNum).parseFull();
+    idx++;
+    const childIndent = idx < lines.length && lines[idx].indent > baseIndent ? lines[idx].indent : baseIndent + 1;
+    const bodyRes = parseStatements(lines, idx, childIndent);
+    idx = bodyRes.nextIdx;
+    branches.push({ cond: condExpr, body: bodyRes.stmts, line: lineNum });
+
+    while (
+      idx < lines.length &&
+      (lines[idx].indent === baseIndent || lines[idx].indent > baseIndent) &&
+      lines[idx].toks[0]?.type === 'ident' &&
+      lines[idx].toks[0]?.val === 'else'
+    ) {
+      const elLine = lines[idx];
+      if (elLine.indent !== baseIndent) break;
+      const elToks = elLine.toks;
+      idx++;
+      let cond: Expr | null = null;
+      if (elToks[1]?.type === 'ident' && elToks[1]?.val === 'if') {
+        cond = new ExprParser(elToks.slice(2), elLine.line).parseFull();
+      }
+      const elChildIndent = idx < lines.length && lines[idx].indent > elLine.indent ? lines[idx].indent : elLine.indent + 1;
+      const elBody = parseStatements(lines, idx, elChildIndent);
+      idx = elBody.nextIdx;
+      branches.push({ cond, body: elBody.stmts, line: elLine.line });
+    }
+    return { kind: 'if', branches, line: lineNum };
+  };
 
   while (idx < lines.length) {
     const ln = lines[idx];
@@ -780,60 +856,56 @@ function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: numb
     const toks = ln.toks;
     const first = toks[0];
 
+    // import <owner>/<library>/<version> [as <alias>]
+    if (first.type === 'ident' && first.val === 'import') {
+      const ownerTok = toks[1];
+      const slash1 = toks[2];
+      const libTok = toks[3];
+      const slash2 = toks[4];
+      const verTok = toks[5];
+      if (
+        !ownerTok ||
+        ownerTok.type !== 'ident' ||
+        !slash1 ||
+        slash1.type !== 'op' ||
+        slash1.val !== '/' ||
+        !libTok ||
+        libTok.type !== 'ident' ||
+        !slash2 ||
+        slash2.type !== 'op' ||
+        slash2.val !== '/' ||
+        !verTok ||
+        verTok.type !== 'num'
+      ) {
+        throw new PineError('Invalid import syntax. Expected: import owner/library/version [as alias]', ln.line);
+      }
+      let alias = libTok.val;
+      if (toks[6]?.type === 'ident' && toks[6].val === 'as' && toks[7]?.type === 'ident') {
+        alias = toks[7].val;
+      } else if (toks[6] !== undefined) {
+        throw new PineError(`Unexpected token '${toks[6].val}' in import statement`, toks[6].line);
+      }
+      stmts.push({
+        kind: 'import',
+        owner: ownerTok.val,
+        library: libTok.val,
+        version: Number(verTok.val),
+        alias,
+        line: ln.line,
+      });
+      idx++;
+      continue;
+    }
+
     // switch [subject]
     if (first.type === 'ident' && first.val === 'switch') {
-      const subject = toks.length > 1 ? new ExprParser(toks.slice(1), ln.line).parseFull() : null;
-      const cases: { match: Expr | null; body: Stmt[]; line: number }[] = [];
-      idx++;
-      while (idx < lines.length && lines[idx].indent > ln.indent) {
-        const cLine = lines[idx];
-        const cToks = cLine.toks;
-        const cArrow = cToks.findIndex((t) => t.type === 'op' && t.val === '=>');
-        if (cArrow === -1) {
-          throw new PineError("Expected '=>' in switch case", cLine.line);
-        }
-        const match = cArrow > 0 ? new ExprParser(cToks.slice(0, cArrow), cLine.line).parseFull() : null;
-        const after = cToks.slice(cArrow + 1);
-        idx++;
-        let body: Stmt[];
-        if (after.length > 0) {
-          body = [{ kind: 'expr', expr: new ExprParser(after, cLine.line).parseFull(), line: cLine.line }];
-        } else {
-          const childIndent = idx < lines.length && lines[idx].indent > cLine.indent ? lines[idx].indent : cLine.indent + 1;
-          const res = parseStatements(lines, idx, childIndent);
-          body = res.stmts;
-          idx = res.nextIdx;
-        }
-        cases.push({ match, body, line: cLine.line });
-      }
-      stmts.push({ kind: 'switch', subject, cases, line: ln.line });
+      stmts.push(parseSwitchBlock(toks, ln.indent, ln.line));
       continue;
     }
 
     // if / else if / else
     if (first.type === 'ident' && first.val === 'if') {
-      const branches: { cond: Expr | null; body: Stmt[]; line: number }[] = [];
-      const condExpr = new ExprParser(toks.slice(1), ln.line).parseFull();
-      idx++;
-      const childIndent = idx < lines.length && lines[idx].indent > ln.indent ? lines[idx].indent : ln.indent + 1;
-      const bodyRes = parseStatements(lines, idx, childIndent);
-      idx = bodyRes.nextIdx;
-      branches.push({ cond: condExpr, body: bodyRes.stmts, line: ln.line });
-
-      while (idx < lines.length && lines[idx].indent === ln.indent && lines[idx].toks[0]?.type === 'ident' && lines[idx].toks[0]?.val === 'else') {
-        const elLine = lines[idx];
-        const elToks = elLine.toks;
-        idx++;
-        let cond: Expr | null = null;
-        if (elToks[1]?.type === 'ident' && elToks[1]?.val === 'if') {
-          cond = new ExprParser(elToks.slice(2), elLine.line).parseFull();
-        }
-        const elChildIndent = idx < lines.length && lines[idx].indent > elLine.indent ? lines[idx].indent : elLine.indent + 1;
-        const elBody = parseStatements(lines, idx, elChildIndent);
-        idx = elBody.nextIdx;
-        branches.push({ cond, body: elBody.stmts, line: elLine.line });
-      }
-      stmts.push({ kind: 'if', branches, line: ln.line });
+      stmts.push(parseIfBlock(toks, ln.indent, ln.line));
       continue;
     }
 
@@ -894,7 +966,7 @@ function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: numb
       continue;
     }
 
-    // Variable declaration / reassignment: [var] [type...] name =|:= expr
+    // Variable declaration / reassignment: [var] [type...] name =|:=|+=|-=|*=|/=|%= expr|switch|if
     let offset = 0;
     let isVar = false;
     if (toks[offset]?.type === 'ident' && (toks[offset].val === 'var' || toks[offset].val === 'varip')) {
@@ -904,14 +976,43 @@ function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: numb
     while (toks[offset]?.type === 'ident' && TYPE_KEYWORDS.has(toks[offset].val) && toks[offset + 1]?.type === 'ident') {
       offset++;
     }
+    const assignTok = toks[offset + 1];
     if (
       toks[offset]?.type === 'ident' &&
-      toks[offset + 1]?.type === 'op' &&
-      (toks[offset + 1].val === '=' || toks[offset + 1].val === ':=')
+      assignTok?.type === 'op' &&
+      (assignTok.val === '=' || assignTok.val === ':=' || COMPOUND_ASSIGN_OPS.has(assignTok.val))
     ) {
       const target = toks[offset].val;
-      const isReassign = toks[offset + 1].val === ':=';
-      const expr = new ExprParser(toks.slice(offset + 2), ln.line).parseFull();
+      if (COMPOUND_ASSIGN_OPS.has(assignTok.val)) {
+        const rhsExpr = new ExprParser(toks.slice(offset + 2), ln.line).parseFull();
+        stmts.push({
+          kind: 'assign',
+          isVar: false,
+          isReassign: true,
+          target,
+          expr: {
+            kind: 'binary',
+            op: assignTok.val[0],
+            left: { kind: 'ident', name: target, line: ln.line },
+            right: rhsExpr,
+            line: ln.line,
+          },
+          line: ln.line,
+        });
+        idx++;
+        continue;
+      }
+      const isReassign = assignTok.val === ':=';
+      const rhsToks = toks.slice(offset + 2);
+      if (rhsToks[0]?.type === 'ident' && (rhsToks[0].val === 'switch' || rhsToks[0].val === 'if')) {
+        const block =
+          rhsToks[0].val === 'switch'
+            ? parseSwitchBlock(rhsToks, ln.indent, ln.line)
+            : parseIfBlock(rhsToks, ln.indent, ln.line);
+        stmts.push({ kind: 'assignBlock', isVar, isReassign, target, block, line: ln.line });
+        continue;
+      }
+      const expr = new ExprParser(rhsToks, ln.line).parseFull();
       stmts.push({ kind: 'assign', isVar, isReassign, target, expr, line: ln.line });
       idx++;
       continue;
@@ -927,13 +1028,392 @@ function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: numb
 }
 
 // ============================================================
-// Value helpers
+// Value helpers & Pine runtime objects
 // ============================================================
 
-type Val = number | string | boolean | null | Val[];
+interface PineRollingTimeWindow {
+  __pineType: 'rollingTimeWindow';
+  src: number[];
+  timesMs: number[];
+  durationMs: number;
+  cond?: boolean[];
+}
+
+interface PineRollingBarsWindow {
+  __pineType: 'rollingBarsWindow';
+  src: number[];
+  length: number;
+  cond?: boolean[];
+}
+
+interface PineArrayObj {
+  __pineType: 'array';
+  items: Val[];
+}
+
+type PineObj = PineRollingTimeWindow | PineRollingBarsWindow | PineArrayObj;
+type Val = number | string | boolean | null | Val[] | PineObj;
+
+function isPineObj(v: unknown): v is PineObj {
+  return typeof v === 'object' && v !== null && '__pineType' in v;
+}
 
 function isArraySeries(v: unknown): v is Val[] {
   return Array.isArray(v);
+}
+
+function calcStats(vals: number[], method: string): number {
+  const n = vals.length;
+  if (method === 'size') return n;
+  if (n === 0) return method === 'sum' ? 0 : NaN;
+  if (method === 'first') return vals[0];
+  if (method === 'last') return vals[n - 1];
+  if (method === 'sum') {
+    let s = 0;
+    for (let i = 0; i < n; i++) s += vals[i];
+    return s;
+  }
+  if (method === 'avg') {
+    let s = 0;
+    for (let i = 0; i < n; i++) s += vals[i];
+    return s / n;
+  }
+  if (method === 'max') {
+    let m = -Infinity;
+    for (let i = 0; i < n; i++) if (vals[i] > m) m = vals[i];
+    return m;
+  }
+  if (method === 'min') {
+    let m = Infinity;
+    for (let i = 0; i < n; i++) if (vals[i] < m) m = vals[i];
+    return m;
+  }
+  if (method === 'stdev') {
+    let s = 0;
+    for (let i = 0; i < n; i++) s += vals[i];
+    const mean = s / n;
+    let v = 0;
+    for (let i = 0; i < n; i++) {
+      const d = vals[i] - mean;
+      v += d * d;
+    }
+    return Math.sqrt(v / n);
+  }
+  if (method === 'median') {
+    const sorted = [...vals].sort((a, b) => a - b);
+    const mid = Math.floor(n / 2);
+    return n % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+  return NaN;
+}
+
+function evalRollingMethod(obj: PineRollingTimeWindow | PineRollingBarsWindow, method: string, barIdx: number | null): Val {
+  const N = obj.src.length;
+  const supported = new Set(['sum', 'avg', 'size', 'max', 'min', 'first', 'last', 'stdev', 'median']);
+  if (!supported.has(method)) return null;
+
+  if (obj.__pineType === 'rollingTimeWindow') {
+    const { src, timesMs, durationMs, cond } = obj;
+    if (barIdx !== null) {
+      const endT = timesMs[barIdx];
+      const vals: number[] = [];
+      for (let j = barIdx; j >= 0; j--) {
+        if (endT - timesMs[j] >= durationMs) break;
+        if (cond && !cond[j]) continue;
+        if (Number.isFinite(src[j])) vals.push(src[j]);
+      }
+      vals.reverse();
+      return calcStats(vals, method);
+    }
+    const out = new Array<number>(N).fill(method === 'sum' || method === 'size' ? 0 : NaN);
+    if (method === 'sum') {
+      let start = 0;
+      let sum = 0;
+      for (let i = 0; i < N; i++) {
+        const active = !cond || Boolean(cond[i]);
+        if (active && Number.isFinite(src[i])) sum += src[i];
+        const curT = timesMs[i];
+        while (start < i && curT - timesMs[start] >= durationMs) {
+          const sActive = !cond || Boolean(cond[start]);
+          if (sActive && Number.isFinite(src[start])) sum -= src[start];
+          start++;
+        }
+        out[i] = sum;
+      }
+      return out;
+    }
+    let start = 0;
+    for (let i = 0; i < N; i++) {
+      const curT = timesMs[i];
+      while (start < i && curT - timesMs[start] >= durationMs) start++;
+      const vals: number[] = [];
+      for (let j = start; j <= i; j++) {
+        if (cond && !cond[j]) continue;
+        if (Number.isFinite(src[j])) vals.push(src[j]);
+      }
+      out[i] = calcStats(vals, method);
+    }
+    return out;
+  }
+
+  // rollingBarsWindow
+  const { src, length, cond } = obj;
+  const maxLen = Math.max(0, Math.floor(length));
+  if (barIdx !== null) {
+    const vals: number[] = [];
+    for (let j = barIdx; j >= 0 && vals.length < maxLen; j--) {
+      if (cond && !cond[j]) continue;
+      if (Number.isFinite(src[j])) vals.push(src[j]);
+    }
+    vals.reverse();
+    return calcStats(vals, method);
+  }
+  const out = new Array<number>(N).fill(method === 'sum' || method === 'size' ? 0 : NaN);
+  const windowVals: number[] = [];
+  for (let i = 0; i < N; i++) {
+    const active = !cond || Boolean(cond[i]);
+    if (active && Number.isFinite(src[i])) {
+      windowVals.push(src[i]);
+      if (windowVals.length > maxLen) windowVals.shift();
+    }
+    out[i] = calcStats(windowVals, method);
+  }
+  return out;
+}
+
+interface ParsedTimeframeInfo {
+  period: string;
+  multiplier: number;
+  seconds: number;
+  isseconds: boolean;
+  isminutes: boolean;
+  isintraday: boolean;
+  isdaily: boolean;
+  isweekly: boolean;
+  ismonthly: boolean;
+  isdwm: boolean;
+}
+
+function parseIntervalInfo(interval: string | undefined, candles: Candle[]): ParsedTimeframeInfo {
+  const mkSeconds = (sec: number): ParsedTimeframeInfo => {
+    const s = Math.max(1, Math.round(sec));
+    if (s < 60) {
+      return {
+        period: `${s}S`,
+        multiplier: s,
+        seconds: s,
+        isseconds: true,
+        isminutes: false,
+        isintraday: true,
+        isdaily: false,
+        isweekly: false,
+        ismonthly: false,
+        isdwm: false,
+      };
+    }
+    if (s < 86400) {
+      const mins = Math.max(1, Math.round(s / 60));
+      return {
+        period: String(mins),
+        multiplier: mins,
+        seconds: mins * 60,
+        isseconds: false,
+        isminutes: true,
+        isintraday: true,
+        isdaily: false,
+        isweekly: false,
+        ismonthly: false,
+        isdwm: false,
+      };
+    }
+    if (s < 86400 * 7) {
+      const days = Math.max(1, Math.round(s / 86400));
+      return {
+        period: days === 1 ? 'D' : `${days}D`,
+        multiplier: days,
+        seconds: days * 86400,
+        isseconds: false,
+        isminutes: false,
+        isintraday: false,
+        isdaily: true,
+        isweekly: false,
+        ismonthly: false,
+        isdwm: true,
+      };
+    }
+    if (s < 86400 * 28) {
+      const weeks = Math.max(1, Math.round(s / (86400 * 7)));
+      return {
+        period: weeks === 1 ? 'W' : `${weeks}W`,
+        multiplier: weeks,
+        seconds: weeks * 86400 * 7,
+        isseconds: false,
+        isminutes: false,
+        isintraday: false,
+        isdaily: false,
+        isweekly: true,
+        ismonthly: false,
+        isdwm: true,
+      };
+    }
+    const months = Math.max(1, Math.round(s / (86400 * 30)));
+    return {
+      period: months === 1 ? 'M' : `${months}M`,
+      multiplier: months,
+      seconds: months * 86400 * 30,
+      isseconds: false,
+      isminutes: false,
+      isintraday: false,
+      isdaily: false,
+      isweekly: false,
+      ismonthly: true,
+      isdwm: true,
+    };
+  };
+
+  if (interval && interval.trim()) {
+    const raw = interval.trim();
+    const m = raw.match(/^(\d*)([smhHdDwWM])$/);
+    if (m) {
+      const mult = m[1] ? parseInt(m[1], 10) : 1;
+      const unit = m[2];
+      if (unit === 's' || unit === 'S') return mkSeconds(mult);
+      if (unit === 'm') return mkSeconds(mult * 60);
+      if (unit === 'h' || unit === 'H') return mkSeconds(mult * 3600);
+      if (unit === 'd' || unit === 'D') return mkSeconds(mult * 86400);
+      if (unit === 'w' || unit === 'W') return mkSeconds(mult * 86400 * 7);
+      if (unit === 'M') return mkSeconds(mult * 86400 * 30);
+    }
+    if (/^\d+$/.test(raw)) {
+      return mkSeconds(parseInt(raw, 10) * 60);
+    }
+  }
+
+  if (candles.length >= 2) {
+    const deltas: number[] = [];
+    const limit = Math.min(candles.length - 1, 50);
+    for (let i = 1; i <= limit; i++) {
+      const d = candles[i].time - candles[i - 1].time;
+      if (d > 0) deltas.push(d);
+    }
+    if (deltas.length > 0) {
+      deltas.sort((a, b) => a - b);
+      const med = deltas[Math.floor(deltas.length / 2)];
+      return mkSeconds(med);
+    }
+  }
+
+  return mkSeconds(3600);
+}
+
+const KNOWN_FOREX_PAIRS = new Set([
+  'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD',
+  'EURJPY', 'GBPJPY', 'EURGBP', 'AUDJPY', 'CADJPY', 'CHFJPY', 'NZDJPY',
+  'EURAUD', 'EURCAD', 'EURCHF', 'EURNZD', 'GBPAUD', 'GBPCAD', 'GBPCHF', 'GBPNZD',
+  'AUDCAD', 'AUDCHF', 'AUDNZD', 'CADCHF', 'NZDCAD', 'NZDCHF',
+]);
+
+const KNOWN_COMMODITIES = new Set([
+  'XAUUSD', 'XAGUSD', 'GC1!', 'USOIL', 'UKOIL', 'XPTUSD', 'XPDUSD', 'COPPER', 'NGAS', 'RBOB',
+]);
+
+function parseSyminfo(symbol: string | undefined, candles: Candle[]) {
+  const raw = (symbol || '').trim().toUpperCase();
+  let prefix = '';
+  let ticker = raw;
+  const colonIdx = raw.indexOf(':');
+  if (colonIdx !== -1) {
+    prefix = raw.slice(0, colonIdx);
+    ticker = raw.slice(colonIdx + 1);
+  }
+
+  let type = 'crypto';
+  let volumetype = 'base';
+  let currency = 'USDT';
+  let basecurrency = 'BTC';
+
+  if (!ticker) {
+    ticker = 'BTCUSDT';
+    prefix = prefix || 'BINANCE';
+  } else if (KNOWN_COMMODITIES.has(ticker)) {
+    type = 'commodity';
+    volumetype = 'base';
+    prefix = prefix || 'COMEX';
+    currency = 'USD';
+    basecurrency = ticker.replace(/USD$|1!$/, '') || ticker;
+  } else if (KNOWN_FOREX_PAIRS.has(ticker)) {
+    type = 'forex';
+    volumetype = 'tick';
+    prefix = prefix || 'FX';
+    basecurrency = ticker.slice(0, 3);
+    currency = ticker.slice(3, 6);
+  } else {
+    const cryptoQuotes = ['USDT', 'USDC', 'BUSD', 'FDUSD', 'TUSD', 'BTC', 'ETH', 'BNB'];
+    const matchedQuote = cryptoQuotes.find((q) => ticker.length > q.length && ticker.endsWith(q));
+    if (matchedQuote) {
+      type = 'crypto';
+      volumetype = 'base';
+      prefix = prefix || 'BINANCE';
+      currency = matchedQuote;
+      basecurrency = ticker.slice(0, -matchedQuote.length);
+    } else {
+      type = 'stock';
+      volumetype = 'base';
+      prefix = prefix || 'NASDAQ';
+      currency = 'USD';
+      basecurrency = ticker;
+    }
+  }
+
+  const lastPrice = candles.length > 0 ? candles[candles.length - 1].close : 100;
+  const mintick =
+    type === 'forex'
+      ? currency === 'JPY' ? 0.001 : 0.00001
+      : lastPrice >= 1000 ? 0.01 : lastPrice >= 1 ? 0.001 : 0.000001;
+
+  return {
+    tickerid: `${prefix}:${ticker}`,
+    ticker,
+    prefix,
+    root: ticker,
+    type,
+    volumetype,
+    currency,
+    basecurrency,
+    mintick,
+    pointvalue: 1,
+  };
+}
+
+const USD_RATES: Record<string, number> = {
+  USD: 1,
+  EUR: 0.92,
+  GBP: 0.79,
+  CAD: 1.36,
+  JPY: 150,
+  HKD: 7.8,
+  CNY: 7.25,
+  NZD: 1.65,
+  RUB: 90,
+  AUD: 1.52,
+  CHF: 0.88,
+  VND: 25400,
+};
+
+const USD_STABLECOINS = new Set(['USD', 'USDT', 'USDC', 'BUSD', 'FDUSD', 'TUSD', 'DAI']);
+
+function currencyRate(fromRaw: string, toRaw: string): number {
+  const from = fromRaw.trim().toUpperCase().replace(/^CURRENCY\./, '');
+  const to = toRaw.trim().toUpperCase().replace(/^CURRENCY\./, '');
+  if (!to || to === 'NONE' || from === to) return 1;
+  if (USD_STABLECOINS.has(from) && USD_STABLECOINS.has(to)) return 1;
+  const normFrom = USD_STABLECOINS.has(from) ? 'USD' : from;
+  const normTo = USD_STABLECOINS.has(to) ? 'USD' : to;
+  if (normFrom === normTo) return 1;
+  const fromRate = USD_RATES[normFrom];
+  const toRate = USD_RATES[normTo];
+  if (fromRate && toRate) return toRate / fromRate;
+  return 1;
 }
 
 function toNum(v: Val): number {
@@ -992,6 +1472,7 @@ export function parsePineHeader(code: string): {
   overlay: boolean;
   isStrategy: boolean;
   precision?: number;
+  format?: 'price' | 'volume' | 'percent';
   inputs: PineInputDef[];
   alertConditions: PineAlertConditionMeta[];
   hasAlertCalls: boolean;
@@ -1002,6 +1483,7 @@ export function parsePineHeader(code: string): {
   let overlay = true;
   let isStrategy = false;
   let precision: number | undefined;
+  let format: 'price' | 'volume' | 'percent' | undefined;
   const inputs: PineInputDef[] = [];
   const alertConditions: PineAlertConditionMeta[] = [];
   let hasAlertCalls = false;
@@ -1106,8 +1588,13 @@ export function parsePineHeader(code: string): {
             if (typeof precVal === 'number' && Number.isFinite(precVal)) {
               precision = Math.max(0, Math.min(8, Math.round(precVal)));
             }
+            const fmtVal = evalLiteral(s.expr.namedArgs.format);
+            if (fmtVal === 'format.volume') format = 'volume';
+            else if (fmtVal === 'format.percent') format = 'percent';
+            else if (fmtVal === 'format.price') format = 'price';
           }
         }
+        if (s.kind === 'import') continue;
         if (isTop && s.kind === 'assign' && s.expr.kind === 'str') {
           strConsts[s.target] = s.expr.val;
         }
@@ -1117,6 +1604,8 @@ export function parsePineHeader(code: string): {
         }
         if (s.kind === 'expr' || s.kind === 'assign' || s.kind === 'tupleAssign') {
           scanExprForAlerts(s.expr);
+        } else if (s.kind === 'assignBlock') {
+          scanStmts([s.block], false);
         } else if (s.kind === 'if') {
           s.branches.forEach((b) => {
             scanExprForAlerts(b.cond ?? undefined);
@@ -1143,6 +1632,7 @@ export function parsePineHeader(code: string): {
     overlay,
     isStrategy,
     precision,
+    format,
     inputs,
     alertConditions,
     hasAlertCalls,
@@ -1443,7 +1933,8 @@ export function executePineScript(
   code: string,
   candles: Candle[],
   inputOverrides?: Record<string, number | boolean | string>,
-  strategyOverrides?: StrategyBacktestOptions
+  strategyOverrides?: StrategyBacktestOptions,
+  context?: PineExecutionContext
 ): PineExecutionResult {
   const inputs: PineInputDef[] = [];
   const plots: PinePlotOutput[] = [];
@@ -1477,6 +1968,7 @@ export function executePineScript(
   let isStrategy = false;
   let overlay = false;
   let precision: number | undefined;
+  let format: 'price' | 'volume' | 'percent' | undefined;
 
   const emptyErr = (error: string, errorLine?: number): PineExecutionResult => ({
     ok: false,
@@ -1486,6 +1978,7 @@ export function executePineScript(
     shortTitle: shortTitle || title,
     isStrategy,
     overlay,
+    format,
     inputs,
     plots,
     hlines,
@@ -1521,6 +2014,9 @@ export function executePineScript(
     const ohlc4 = candles.map((c) => (c.open + c.high + c.low + c.close) / 4);
     const hlcc4 = candles.map((c) => (c.high + c.low + 2 * c.close) / 4);
 
+    const tfInfo = parseIntervalInfo(context?.interval, candles);
+    const symInfo = parseSyminfo(context?.symbol, candles);
+
     const env: Record<string, Val> = {
       open: opens,
       high: highs,
@@ -1540,8 +2036,28 @@ export function executePineScript(
       'barstate.isconfirmed': candles.map(() => true),
       'barstate.isnew': candles.map(() => true),
       'barstate.islastconfirmedhistory': candles.map((_, i) => i === N - 1),
+      'timeframe.period': tfInfo.period,
+      'timeframe.multiplier': tfInfo.multiplier,
+      'timeframe.isseconds': tfInfo.isseconds,
+      'timeframe.isminutes': tfInfo.isminutes,
+      'timeframe.isintraday': tfInfo.isintraday,
+      'timeframe.isdaily': tfInfo.isdaily,
+      'timeframe.isweekly': tfInfo.isweekly,
+      'timeframe.ismonthly': tfInfo.ismonthly,
+      'timeframe.isdwm': tfInfo.isdwm,
+      'syminfo.tickerid': symInfo.tickerid,
+      'syminfo.ticker': symInfo.ticker,
+      'syminfo.prefix': symInfo.prefix,
+      'syminfo.root': symInfo.root,
+      'syminfo.type': symInfo.type,
+      'syminfo.volumetype': symInfo.volumetype,
+      'syminfo.currency': symInfo.currency,
+      'syminfo.basecurrency': symInfo.basecurrency,
+      'syminfo.mintick': symInfo.mintick,
+      'syminfo.pointvalue': symInfo.pointvalue,
     };
 
+    const importedLibs: Record<string, string> = {};
     const userFuncs: Record<string, { params: string[]; body: Stmt[] }> = {};
     const stratTrades: { entry: number; exit: number; dir: 1 | -1 }[] = [];
     const stratRawTrades: RawStrategyTrade[] = [];
@@ -1774,6 +2290,12 @@ export function executePineScript(
           const pv = toNum(ev(call.namedArgs.precision));
           if (Number.isFinite(pv)) precision = Math.max(0, Math.min(8, Math.round(pv)));
         }
+        if (call.namedArgs.format !== undefined) {
+          const fv = String(ev(call.namedArgs.format) ?? '');
+          if (fv === 'format.volume') format = 'volume';
+          else if (fv === 'format.percent') format = 'percent';
+          else if (fv === 'format.price') format = 'price';
+        }
         if (isStrategy) {
           if (call.namedArgs.initial_capital !== undefined && strategyOverrides?.initialCapital === undefined) {
             const ic = toNum(ev(call.namedArgs.initial_capital));
@@ -1821,6 +2343,7 @@ export function executePineScript(
             return typeof x === 'number' ? -x : null;
           }
           if (e.kind === 'ident') {
+            if (e.name in env && typeof env[e.name] === 'string') return env[e.name];
             if (e.name.startsWith('color.')) return NAMED_COLORS[e.name.slice(6)] ?? '#2962FF';
             return e.name;
           }
@@ -2995,6 +3518,165 @@ export function executePineScript(
         return null;
       }
 
+      // runtime.error
+      if (name === 'runtime.error') {
+        const msgVal = arg(0, 'message');
+        const msg = isArraySeries(msgVal) ? msgVal[barIdx ?? msgVal.length - 1] : msgVal;
+        throw new PineError(String(msg ?? 'Runtime error'), call.line);
+      }
+
+      // timeframe.in_seconds
+      if (name === 'timeframe.in_seconds') {
+        const tfArg = arg(0, 'timeframe');
+        const tfStr = isArraySeries(tfArg) ? tfArg[barIdx ?? tfArg.length - 1] : tfArg;
+        if (typeof tfStr === 'string' && tfStr.trim()) {
+          return parseIntervalInfo(tfStr, []).seconds;
+        }
+        return tfInfo.seconds;
+      }
+
+      // request.currency_rate(from, to)
+      if (name === 'request.currency_rate') {
+        const fromV = arg(0, 'from');
+        const toV = arg(1, 'to');
+        const fromS = String((isArraySeries(fromV) ? fromV[barIdx ?? fromV.length - 1] : fromV) ?? '');
+        const toS = String((isArraySeries(toV) ? toV[barIdx ?? toV.length - 1] : toV) ?? '');
+        return currencyRate(fromS, toS);
+      }
+
+      // request.security(symbol, timeframe, expression, ...)
+      if (name === 'request.security') {
+        if (call.posArgs[0]) ev(call.posArgs[0]);
+        if (call.posArgs[1]) ev(call.posArgs[1]);
+        const exprArg = call.namedArgs.expression ?? call.posArgs[2];
+        if (!exprArg) return null;
+        return evalExpr(exprArg, barIdx);
+      }
+
+      // Imported library calls & object method calls
+      const dotIdx = name.indexOf('.');
+      if (dotIdx > 0) {
+        const prefix = name.slice(0, dotIdx);
+        const method = name.slice(dotIdx + 1);
+        if (prefix in importedLibs) {
+          const libId = importedLibs[prefix];
+          if (libId === 'PineCoders/getSeries') {
+            if (method === 'rollOnTimeWhen') {
+              const srcFull = evalExpr(call.namedArgs.source ?? call.posArgs[0], null);
+              const durVal = evalExpr(call.namedArgs.duration ?? call.posArgs[1], barIdx);
+              const durMs = toNum(isArraySeries(durVal) ? durVal[barIdx ?? durVal.length - 1] : durVal);
+              const condExpr = call.namedArgs.condition ?? call.posArgs[2];
+              const condArr = condExpr ? asBoolArray(evalExpr(condExpr, null), N) : undefined;
+              return {
+                __pineType: 'rollingTimeWindow',
+                src: asNumArray(srcFull, N),
+                timesMs,
+                durationMs: Number.isFinite(durMs) && durMs > 0 ? durMs : 86400000,
+                cond: condArr,
+              };
+            }
+            if (method === 'rollOnBarsWhen') {
+              const srcFull = evalExpr(call.namedArgs.source ?? call.posArgs[0], null);
+              const lenVal = evalExpr(call.namedArgs.length ?? call.posArgs[1], barIdx);
+              const length = Math.max(1, Math.round(toNum(isArraySeries(lenVal) ? lenVal[barIdx ?? lenVal.length - 1] : lenVal) || 1));
+              const condExpr = call.namedArgs.condition ?? call.posArgs[2];
+              const condArr = condExpr ? asBoolArray(evalExpr(condExpr, null), N) : undefined;
+              return {
+                __pineType: 'rollingBarsWindow',
+                src: asNumArray(srcFull, N),
+                length,
+                cond: condArr,
+              };
+            }
+          }
+        }
+        if (prefix in env) {
+          const targetObj = env[prefix];
+          if (isPineObj(targetObj)) {
+            if (targetObj.__pineType === 'rollingTimeWindow' || targetObj.__pineType === 'rollingBarsWindow') {
+              return evalRollingMethod(targetObj, method, barIdx);
+            }
+            if (targetObj.__pineType === 'array') {
+              const items = targetObj.items;
+              const numItems = () => items.map((x) => toNum(x)).filter((n) => Number.isFinite(n));
+              if (method === 'sum' || method === 'avg' || method === 'max' || method === 'min' || method === 'stdev' || method === 'median') {
+                return calcStats(numItems(), method);
+              }
+              if (method === 'size') return items.length;
+              if (method === 'first') return items.length > 0 ? items[0] : null;
+              if (method === 'last') return items.length > 0 ? items[items.length - 1] : null;
+              if (method === 'get') {
+                const i = Math.round(toNum(arg(0, 'index')));
+                return i >= 0 && i < items.length ? items[i] : null;
+              }
+              if (method === 'set') {
+                const i = Math.round(toNum(arg(0, 'index')));
+                const v = arg(1, 'value');
+                if (i >= 0 && i < items.length) items[i] = v;
+                return null;
+              }
+              if (method === 'push') {
+                items.push(arg(0, 'value'));
+                return null;
+              }
+              if (method === 'pop') return items.pop() ?? null;
+              if (method === 'shift') return items.shift() ?? null;
+              if (method === 'clear') {
+                items.length = 0;
+                return null;
+              }
+            }
+          }
+        }
+      }
+
+      // array.* namespace helpers
+      if (name.startsWith('array.')) {
+        const afn = name.slice(6);
+        if (afn === 'new_float' || afn === 'new_int' || afn === 'new_bool' || afn === 'new_string' || afn === 'new') {
+          const sz = Math.max(0, Math.round(toNum(arg(0, 'size') ?? 0) || 0));
+          const init = arg(1, 'initial_value');
+          const fillVal = init === undefined ? (afn === 'new_bool' ? false : afn === 'new_string' ? '' : null) : init;
+          return { __pineType: 'array', items: new Array<Val>(sz).fill(fillVal) };
+        }
+        const arrVal = arg(0, 'id');
+        if (isPineObj(arrVal)) {
+          if (arrVal.__pineType === 'rollingTimeWindow' || arrVal.__pineType === 'rollingBarsWindow') {
+            return evalRollingMethod(arrVal, afn, barIdx);
+          }
+          if (arrVal.__pineType === 'array') {
+            const items = arrVal.items;
+            const numItems = () => items.map((x) => toNum(x)).filter((n) => Number.isFinite(n));
+            if (afn === 'sum' || afn === 'avg' || afn === 'max' || afn === 'min' || afn === 'stdev' || afn === 'median') {
+              return calcStats(numItems(), afn);
+            }
+            if (afn === 'size') return items.length;
+            if (afn === 'first') return items.length > 0 ? items[0] : null;
+            if (afn === 'last') return items.length > 0 ? items[items.length - 1] : null;
+            if (afn === 'get') {
+              const i = Math.round(toNum(arg(1, 'index')));
+              return i >= 0 && i < items.length ? items[i] : null;
+            }
+            if (afn === 'set') {
+              const i = Math.round(toNum(arg(1, 'index')));
+              const v = arg(2, 'value');
+              if (i >= 0 && i < items.length) items[i] = v;
+              return null;
+            }
+            if (afn === 'push') {
+              items.push(arg(1, 'value'));
+              return null;
+            }
+            if (afn === 'pop') return items.pop() ?? null;
+            if (afn === 'shift') return items.shift() ?? null;
+            if (afn === 'clear') {
+              items.length = 0;
+              return null;
+            }
+          }
+        }
+      }
+
       // Gracefully ignore unsupported visual functions
       if (
         ['bgcolor', 'barcolor', 'hline', 'max_bars_back', 'label.new', 'line.new'].includes(name) ||
@@ -3115,6 +3797,8 @@ export function executePineScript(
       for (const s of list) {
         if (s.kind === 'assign' || s.kind === 'tupleAssign' || s.kind === 'expr') {
           if (exprHasStrategyOps(s.expr)) return true;
+        } else if (s.kind === 'assignBlock') {
+          if (stmtHasStrategyOps([s.block])) return true;
         } else if (s.kind === 'if') {
           for (const br of s.branches) {
             if (br.cond && exprHasStrategyOps(br.cond)) return true;
@@ -3134,6 +3818,7 @@ export function executePineScript(
     const isStatefulStmt = (s: Stmt): boolean => {
       if (s.kind === 'if') return true;
       if (s.kind === 'assign' && (s.isVar || s.isReassign)) return true;
+      if (s.kind === 'assignBlock' && (s.isVar || s.isReassign)) return true;
       return false;
     };
 
@@ -3160,7 +3845,7 @@ export function executePineScript(
       if (s.kind === 'assign' || s.kind === 'tupleAssign' || s.kind === 'expr') {
         return exprReadsAny(s.expr, names);
       }
-      if (s.kind === 'if' || s.kind === 'switch') return true;
+      if (s.kind === 'if' || s.kind === 'switch' || s.kind === 'assignBlock') return true;
       return false;
     };
 
@@ -3168,7 +3853,10 @@ export function executePineScript(
     const collectAssignedNames = (list: Stmt[], set: Set<string>) => {
       for (const s of list) {
         if (s.kind === 'assign') set.add(s.target);
-        else if (s.kind === 'tupleAssign') s.targets.forEach((t) => set.add(t));
+        else if (s.kind === 'assignBlock') {
+          set.add(s.target);
+          collectAssignedNames([s.block], set);
+        } else if (s.kind === 'tupleAssign') s.targets.forEach((t) => set.add(t));
         else if (s.kind === 'if') s.branches.forEach((b) => collectAssignedNames(b.body, set));
         else if (s.kind === 'switch') s.cases.forEach((c) => collectAssignedNames(c.body, set));
       }
@@ -3179,7 +3867,10 @@ export function executePineScript(
     const scanMutated = (list: Stmt[]) => {
       for (const s of list) {
         if (s.kind === 'assign' && s.isReassign) mutatedNames.add(s.target);
-        else if (s.kind === 'if') s.branches.forEach((b) => scanMutated(b.body));
+        else if (s.kind === 'assignBlock') {
+          if (s.isReassign) mutatedNames.add(s.target);
+          scanMutated([s.block]);
+        } else if (s.kind === 'if') s.branches.forEach((b) => scanMutated(b.body));
         else if (s.kind === 'switch') s.cases.forEach((c) => scanMutated(c.body));
       }
     };
@@ -3198,12 +3889,25 @@ export function executePineScript(
     const evalStmtList = (list: Stmt[], barIdx: number | null): Val => {
       let lastVal: Val = null;
       for (const s of list) {
+        if (s.kind === 'import') {
+          importedLibs[s.alias] = `${s.owner}/${s.library}`;
+          continue;
+        }
         if (s.kind === 'funcDef') {
           userFuncs[s.name] = { params: s.params, body: s.body };
           continue;
         }
         if (s.kind === 'assign') {
           const val = evalExpr(s.expr, barIdx, s.target);
+          if (barIdx !== null) {
+            if (!isArraySeries(env[s.target])) env[s.target] = new Array<Val>(N).fill(null);
+            (env[s.target] as Val[])[barIdx] = val;
+          } else {
+            env[s.target] = val;
+          }
+          lastVal = val;
+        } else if (s.kind === 'assignBlock') {
+          const val = evalStmtList([s.block], barIdx);
           if (barIdx !== null) {
             if (!isArraySeries(env[s.target])) env[s.target] = new Array<Val>(N).fill(null);
             (env[s.target] as Val[])[barIdx] = val;
@@ -3262,16 +3966,40 @@ export function executePineScript(
             }
           } else {
             if (barIdx === null) {
-              const out = new Array<Val>(N).fill(null);
-              for (let i = 0; i < N; i++) {
-                for (const c of s.cases) {
-                  if (c.match === null || toBool(evalExpr(c.match, i))) {
-                    out[i] = evalStmtList(c.body, i);
+              const caseConds: { inv: boolean; val: boolean }[] = [];
+              let allInvariant = true;
+              for (const c of s.cases) {
+                if (c.match === null) {
+                  caseConds.push({ inv: true, val: true });
+                } else {
+                  const mv = evalExpr(c.match, null);
+                  if (isInvariantVal(mv)) {
+                    caseConds.push({ inv: true, val: toBool(isArraySeries(mv) ? mv[0] : mv) });
+                  } else {
+                    allInvariant = false;
                     break;
                   }
                 }
               }
-              lastVal = out;
+              if (allInvariant) {
+                const matchIdx = caseConds.findIndex((b) => b.val);
+                if (matchIdx >= 0) {
+                  lastVal = evalStmtList(s.cases[matchIdx].body, null);
+                } else {
+                  lastVal = null;
+                }
+              } else {
+                const out = new Array<Val>(N).fill(null);
+                for (let i = 0; i < N; i++) {
+                  for (const c of s.cases) {
+                    if (c.match === null || toBool(evalExpr(c.match, i))) {
+                      out[i] = evalStmtList(c.body, i);
+                      break;
+                    }
+                  }
+                }
+                lastVal = out;
+              }
             } else {
               for (const c of s.cases) {
                 if (c.match === null || toBool(evalExpr(c.match, barIdx))) {
@@ -3287,7 +4015,7 @@ export function executePineScript(
     };
 
     const execStmtBar = (s: Stmt, i: number) => {
-      if (s.kind === 'funcDef') return;
+      if (s.kind === 'funcDef' || s.kind === 'import') return;
       if (s.kind === 'assign') {
         if (!isArraySeries(env[s.target])) env[s.target] = new Array<Val>(N).fill(null);
         const arr = env[s.target] as Val[];
@@ -3297,6 +4025,11 @@ export function executePineScript(
         } else {
           arr[i] = evalExpr(s.expr, i, s.target);
         }
+      } else if (s.kind === 'assignBlock') {
+        if (!isArraySeries(env[s.target])) env[s.target] = new Array<Val>(N).fill(null);
+        const arr = env[s.target] as Val[];
+        if (s.isVar && i > 0) arr[i] = arr[i - 1];
+        else arr[i] = evalStmtList([s.block], i);
       } else if (s.kind === 'tupleAssign') {
         const res = evalExpr(s.expr, i);
         if (Array.isArray(res)) {
@@ -3325,6 +4058,11 @@ export function executePineScript(
       let idx = 0;
       while (idx < list.length) {
         const s = list[idx];
+        if (s.kind === 'import') {
+          importedLibs[s.alias] = `${s.owner}/${s.library}`;
+          idx++;
+          continue;
+        }
         if (s.kind === 'funcDef') {
           userFuncs[s.name] = { params: s.params, body: s.body };
           idx++;
@@ -3484,6 +4222,9 @@ export function executePineScript(
         if (s.kind === 'assign') {
           const val = evalExpr(s.expr, null, s.target);
           env[s.target] = val;
+        } else if (s.kind === 'assignBlock') {
+          const val = evalStmtList([s.block], null);
+          env[s.target] = val;
         } else if (s.kind === 'tupleAssign') {
           const res = evalExpr(s.expr, null);
           if (Array.isArray(res)) {
@@ -3551,6 +4292,7 @@ export function executePineScript(
       shortTitle: shortTitle || title,
       isStrategy,
       overlay,
+      format,
       inputs,
       plots,
       hlines,

@@ -320,7 +320,11 @@ export const StrategyTesterPanel: React.FC = () => {
         selectedStrat.ind.pineCode,
         candles,
         selectedStrat.ind.pineInputs,
-        overrides
+        overrides,
+        {
+          symbol: activePane.symbol,
+          interval: activePane.interval,
+        }
       );
       if (!res.ok) return { report: null, error: res.error };
       return { report: res.strategyReport ?? null };
