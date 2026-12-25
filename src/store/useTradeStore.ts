@@ -14,6 +14,7 @@ import { getLayoutIdFromUrl } from '../utils/layoutShare';
 import type {
   AlertLogEntry,
   AlertNotification,
+  AlertPopupItem,
   AlertsPanelTab,
   BottomPanelTab,
   Candle,
@@ -436,6 +437,7 @@ interface TradeStore {
   alerts: PriceAlert[];
   alertLogs: AlertLogEntry[];
   highlightedAlertLogIds: string[];
+  alertPopups: AlertPopupItem[];
   notifications: AlertNotification[];
   telegramConfig: TelegramConfig;
 
@@ -606,6 +608,9 @@ interface TradeStore {
     candles: Candle[],
     isBarClose: boolean
   ) => void;
+  pushAlertPopup: (item: Omit<AlertPopupItem, 'id'>) => void;
+  dismissAlertPopup: (id: string) => void;
+  clearAlertPopups: () => void;
   pushNotification: (title: string, body: string, type?: AlertNotification['type']) => void;
   dismissNotification: (id: string) => void;
   clearNotifications: () => void;
@@ -692,6 +697,7 @@ export const useTradeStore = create<TradeStore>()(
       alerts: [],
       alertLogs: [],
       highlightedAlertLogIds: [],
+      alertPopups: [],
       notifications: [],
       telegramConfig: { botToken: '', chatId: '', enabled: false },
 
@@ -2256,11 +2262,17 @@ export const useTradeStore = create<TradeStore>()(
               playChime('alert');
             }
             if (notif?.toast !== false) {
-              get().pushNotification(
-                alert.name ? `${alert.name} · ${upperSym}` : `${title} · ${upperSym}`,
-                trig.resolvedMessage,
-                'alert'
-              );
+              get().pushAlertPopup({
+                alertId: alert.id,
+                title: alert.name?.trim() || title,
+                symbol: upperSym,
+                interval: alert.interval ?? interval,
+                conditionSummary: trig.conditionSummary,
+                triggerPrice: trig.triggerPrice,
+                message: trig.resolvedMessage,
+                triggeredAt: now,
+                sourceKind: alert.sourceKind,
+              });
             }
             if (notif?.browser) {
               sendBrowserNotification(
@@ -2298,6 +2310,15 @@ export const useTradeStore = create<TradeStore>()(
           }
         }
       },
+      pushAlertPopup: (item) => {
+        const id = `apop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        set((s) => ({
+          alertPopups: [{ ...item, id }, ...s.alertPopups].slice(0, 20),
+        }));
+      },
+      dismissAlertPopup: (id) =>
+        set((s) => ({ alertPopups: s.alertPopups.filter((p) => p.id !== id) })),
+      clearAlertPopups: () => set({ alertPopups: [] }),
       pushNotification: (title, body, type = 'info') => {
         const id = `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         set((s) => ({
@@ -2508,11 +2529,17 @@ export const useTradeStore = create<TradeStore>()(
                 playChime('alert');
               }
               if (notif?.toast !== false) {
-                get().pushNotification(
-                  alert.name ? `${alert.name} · ${symbol}` : `Alert triggered · ${symbol}`,
+                get().pushAlertPopup({
+                  alertId: alert.id,
+                  title: alert.name?.trim() || getAlertDisplayTitle(alert),
+                  symbol,
+                  interval: alert.interval,
+                  conditionSummary,
+                  triggerPrice: price,
                   message,
-                  'alert'
-                );
+                  triggeredAt: now,
+                  sourceKind: 'price',
+                });
               }
               if (notif?.browser) {
                 sendBrowserNotification(

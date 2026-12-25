@@ -449,6 +449,19 @@ export interface AlertNotification {
   time: number;
 }
 
+export interface AlertPopupItem {
+  id: string;
+  alertId: string;
+  title: string;
+  symbol: string;
+  interval?: Interval;
+  conditionSummary?: string;
+  triggerPrice?: number;
+  message: string;
+  triggeredAt: number;
+  sourceKind?: AlertSourceKind;
+}
+
 export type OrderSide = 'buy' | 'sell';
 export type OrderType = 'market' | 'limit';
 

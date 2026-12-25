@@ -1,13 +1,19 @@
 import React from 'react';
 import { Bell, CheckCircle2, Info, X } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { useTradeStore } from '../../store/useTradeStore';
 
 export const ToastContainer: React.FC = () => {
-  const { notifications, dismissNotification } = useTradeStore();
+  const { notifications, dismissNotification } = useTradeStore(
+    useShallow((s) => ({
+      notifications: s.notifications,
+      dismissNotification: s.dismissNotification,
+    }))
+  );
   if (notifications.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed bottom-12 left-[62px] z-50 flex flex-col gap-2">
+    <div className="pointer-events-none fixed bottom-12 left-[62px] z-[100] flex flex-col gap-2">
       {notifications.map((n) => (
         <div
           key={n.id}

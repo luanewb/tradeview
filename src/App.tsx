@@ -9,6 +9,7 @@ import { TabTitleSync } from './components/Common/TabTitleSync';
 import { DrawingToolbar } from './components/DrawingToolbar/DrawingToolbar';
 import { FavoritesToolbar } from './components/DrawingToolbar/FavoritesToolbar';
 import { AlertModal } from './components/Modals/AlertModal';
+import { AlertPopupModal } from './components/Modals/AlertPopupModal';
 import { ApiSettingsModal } from './components/Modals/ApiSettingsModal';
 import { DrawingSettingsModal } from './components/Modals/DrawingSettingsModal';
 import { IndicatorsModal } from './components/Modals/IndicatorsModal';
@@ -29,6 +30,7 @@ import type { Candle, Interval } from './types/trading';
 import { getSymbolCandles, setSymbolCandles } from './utils/activeCandlesRegistry';
 import { isIndicatorOrStrategyAlert } from './utils/alerts';
 import { decodeLayoutFromHash, syncLayoutIdInUrl } from './utils/layoutShare';
+import { initAudioUnlock } from './utils/sound';
 
 export const App: React.FC = () => {
   const {
@@ -106,6 +108,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // Unlock Web Audio on first user interaction so alert chimes always play
+  useEffect(() => initAudioUnlock(), []);
 
   // Bootstrap initial 24h tickers + live multi-market ticker streams + preload exchange catalog
   useEffect(() => {
@@ -271,6 +276,7 @@ export const App: React.FC = () => {
         setLayoutManagerOpen(false);
         setApiSettingsModalOpen(false);
         useTradeStore.getState().closeAlertModal();
+        useTradeStore.getState().clearAlertPopups();
         useTradeStore.getState().setSelectedDrawingId(null);
         return;
       }
@@ -472,6 +478,7 @@ export const App: React.FC = () => {
       <WatchlistManagerModal />
       <LayoutManagerModal />
       <ApiSettingsModal />
+      <AlertPopupModal />
       <ToastContainer />
     </div>
   );

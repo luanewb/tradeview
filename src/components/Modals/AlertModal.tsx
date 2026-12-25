@@ -46,6 +46,7 @@ import {
   isStrategyIndicator,
 } from '../../utils/indicatorAlerts';
 import { formatPrice, formatPricePlain } from '../../utils/indicators';
+import { playChime } from '../../utils/sound';
 import { AlertClockIcon } from '../icons/TvIcons';
 
 function toLocalDateTimeInput(ms: number): string {
@@ -100,6 +101,7 @@ export const AlertModal: React.FC = () => {
     addAlert,
     updateAlert,
     deleteAlert,
+    pushAlertPopup,
   } = useTradeStore(
     useShallow((s) => ({
       alertModalOpen: s.alertModalOpen,
@@ -115,6 +117,7 @@ export const AlertModal: React.FC = () => {
       addAlert: s.addAlert,
       updateAlert: s.updateAlert,
       deleteAlert: s.deleteAlert,
+      pushAlertPopup: s.pushAlertPopup,
     }))
   );
 
@@ -339,7 +342,7 @@ export const AlertModal: React.FC = () => {
     setActive(true);
     setNotifToast(true);
     setNotifSound(true);
-    setNotifBrowser(getBrowserNotificationPermission() === 'granted' && false);
+    setNotifBrowser(getBrowserNotificationPermission() === 'granted');
     setNotifTelegram(Boolean(tg.botToken.trim() && tg.chatId.trim()));
     setRhsKind('value');
     setRhsPlotChoice('');
@@ -1330,44 +1333,70 @@ export const AlertModal: React.FC = () => {
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              {/* Toast Popup */}
-              <label
-                className="flex cursor-pointer items-center justify-between rounded-md px-3 py-2.5"
+              {/* Popup */}
+              <div
+                className="flex items-center justify-between gap-2 rounded-md px-3 py-2.5"
                 style={{
                   backgroundColor: 'var(--tv-bg-panel)',
                   border: '1px solid var(--tv-border)',
                 }}
               >
-                <div className="flex items-center gap-2.5">
-                  <Bell size={15} style={{ color: 'var(--tv-text-secondary)' }} />
-                  <div>
+                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                  <Bell size={15} className="shrink-0" style={{ color: 'var(--tv-text-secondary)' }} />
+                  <div className="min-w-0">
                     <div className="font-medium" style={{ color: 'var(--tv-text-bright)' }}>
-                      Show toast popup
+                      Show popup
                     </div>
                     <div className="text-[11px]" style={{ color: 'var(--tv-text-muted)' }}>
-                      Display alert banner inside TradeView
+                      Display alert popup inside TradeView until dismissed
                     </div>
                   </div>
+                </label>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    className="rounded px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--tv-bg-hover)]"
+                    style={{
+                      color: 'var(--tv-accent)',
+                      border: '1px solid var(--tv-border-strong)',
+                    }}
+                    onClick={() =>
+                      pushAlertPopup({
+                        alertId: 'test',
+                        title: 'TradeView Test Alert',
+                        symbol,
+                        interval,
+                        conditionSummary: 'Popup test',
+                        triggerPrice: livePrice ?? 0,
+                        message: 'Alert popup is working!',
+                        triggeredAt: Date.now(),
+                        sourceKind: 'price',
+                      })
+                    }
+                    data-testid="alert-test-popup-btn"
+                  >
+                    Test
+                  </button>
+                  <input
+                    type="checkbox"
+                    checked={notifToast}
+                    onChange={(e) => setNotifToast(e.target.checked)}
+                    className="h-4 w-4 cursor-pointer accent-[#2962FF]"
+                  />
                 </div>
-                <input
-                  type="checkbox"
-                  checked={notifToast}
-                  onChange={(e) => setNotifToast(e.target.checked)}
-                  className="h-4 w-4 accent-[#2962FF]"
-                />
-              </label>
+              </div>
 
               {/* Sound */}
-              <label
-                className="flex cursor-pointer items-center justify-between rounded-md px-3 py-2.5"
+              <div
+                className="flex items-center justify-between gap-2 rounded-md px-3 py-2.5"
                 style={{
                   backgroundColor: 'var(--tv-bg-panel)',
                   border: '1px solid var(--tv-border)',
                 }}
               >
-                <div className="flex items-center gap-2.5">
-                  <Volume2 size={15} style={{ color: 'var(--tv-text-secondary)' }} />
-                  <div>
+                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                  <Volume2 size={15} className="shrink-0" style={{ color: 'var(--tv-text-secondary)' }} />
+                  <div className="min-w-0">
                     <div className="font-medium" style={{ color: 'var(--tv-text-bright)' }}>
                       Play sound
                     </div>
@@ -1375,14 +1404,28 @@ export const AlertModal: React.FC = () => {
                       Play chime when alert fires
                     </div>
                   </div>
+                </label>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    className="rounded px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--tv-bg-hover)]"
+                    style={{
+                      color: 'var(--tv-accent)',
+                      border: '1px solid var(--tv-border-strong)',
+                    }}
+                    onClick={() => playChime('alert')}
+                    data-testid="alert-test-sound-btn"
+                  >
+                    Test
+                  </button>
+                  <input
+                    type="checkbox"
+                    checked={notifSound}
+                    onChange={(e) => setNotifSound(e.target.checked)}
+                    className="h-4 w-4 cursor-pointer accent-[#2962FF]"
+                  />
                 </div>
-                <input
-                  type="checkbox"
-                  checked={notifSound}
-                  onChange={(e) => setNotifSound(e.target.checked)}
-                  className="h-4 w-4 accent-[#2962FF]"
-                />
-              </label>
+              </div>
 
               {/* Browser Desktop Notification */}
               <div
