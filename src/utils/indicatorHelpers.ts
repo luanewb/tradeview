@@ -1,3 +1,4 @@
+import { BUILTIN_24H_VOLUME_PINE_CODE } from '../constants/pineTemplates';
 import type {
   Candle,
   IndicatorConfig,
@@ -295,8 +296,15 @@ export function getBuiltinPlotSlots(ind: IndicatorConfig): BuiltinPlotSlot[] {
         { key: 'low', label: 'Rolling Low', defaultColor: ind.secondaryColor ?? '#F23645', defaultWidth: 1, defaultPlotType: 'stepline' }
       );
       break;
-    case 'VOLUME':
     case 'VOL_24H':
+      slots.push({
+        key: 'plot_0',
+        label: '24H Volume',
+        defaultColor: ind.color || '#2962FF',
+        defaultPlotType: 'columns',
+      });
+      break;
+    case 'VOLUME':
     case 'CMF':
     case 'AO':
       slots.push({
@@ -373,6 +381,8 @@ export function getBuiltinIndicatorPinePreview(ind: IndicatorConfig): string {
       return `//@version=5\nindicator("CCI")\nlen = input.int(${p.period ?? 20}, title="Length")\nplot(ta.cci(hlc3, len), "CCI", color=${ind.color})\nu = hline(100, color=#787B86)\nl = hline(-100, color=#787B86)\nfill(u, l, color=color.rgb(41, 98, 255, 92))\n`;
     case 'MFI':
       return `//@version=5\nindicator("Money Flow Index", shorttitle="MFI", precision=2)\nlen = input.int(${p.period ?? 14}, title="Length")\nplot(ta.mfi(hlc3, len), "MFI", color=${ind.color})\nu = hline(80, color=#787B86)\nl = hline(20, color=#787B86)\nfill(u, l, color=color.rgb(126, 87, 194, 90))\n`;
+    case 'VOL_24H':
+      return BUILTIN_24H_VOLUME_PINE_CODE;
     default:
       return `//@version=5\nindicator("${ind.type}", overlay=true)\nplot(ta.ema(close, ${p.period ?? 20}), "${ind.type}", color=${ind.color})\n`;
   }

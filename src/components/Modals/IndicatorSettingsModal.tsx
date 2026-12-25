@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Info, X } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
+import { BUILTIN_24H_VOLUME_PINE_CODE } from '../../constants/pineTemplates';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
   IndicatorGraphicObjectsConfig,
@@ -191,12 +192,18 @@ export const IndicatorSettingsModal: React.FC = () => {
     (i) => i.id === editingIndicator?.indicatorId
   );
 
-  const isPine = indicator?.type === 'PINE';
+  const effectivePineCode =
+    indicator?.type === 'PINE'
+      ? indicator.pineCode
+      : indicator?.type === 'VOL_24H'
+      ? BUILTIN_24H_VOLUME_PINE_CODE
+      : undefined;
+  const isPine = Boolean(effectivePineCode);
 
   const pineMeta = useMemo(() => {
-    if (!isPine || !indicator?.pineCode) return null;
-    return parsePineHeader(indicator.pineCode);
-  }, [isPine, indicator?.pineCode]);
+    if (!effectivePineCode) return null;
+    return parsePineHeader(effectivePineCode);
+  }, [effectivePineCode]);
 
   useEffect(() => {
     if (!indicator) return;
@@ -235,8 +242,14 @@ export const IndicatorSettingsModal: React.FC = () => {
         : getDefaultIndicatorVisibility()
     );
 
-    if (indicator.type === 'PINE' && indicator.pineCode) {
-      const meta = parsePineHeader(indicator.pineCode);
+    const code =
+      indicator.type === 'PINE'
+        ? indicator.pineCode
+        : indicator.type === 'VOL_24H'
+        ? BUILTIN_24H_VOLUME_PINE_CODE
+        : undefined;
+    if (code) {
+      const meta = parsePineHeader(code);
       const initial: Record<string, number | boolean | string> = {};
       for (const inp of meta.inputs) {
         initial[inp.id] =
@@ -270,9 +283,9 @@ export const IndicatorSettingsModal: React.FC = () => {
         isStrategy: false,
       };
     }
-    if (isPine && indicator.pineCode) {
+    if (isPine && effectivePineCode) {
       const candles = getSymbolCandles(pane.symbol, pane.interval)?.candles ?? [];
-      const res = executePineScript(indicator.pineCode, candles, pineInputs, undefined, {
+      const res = executePineScript(effectivePineCode, candles, pineInputs, undefined, {
         symbol: pane.symbol,
         interval: pane.interval,
       });
@@ -281,7 +294,7 @@ export const IndicatorSettingsModal: React.FC = () => {
           plotSlots: [],
           shapeSlots: [],
           fillSlots: [],
-          hasTables: /\btable\.new\b/.test(indicator.pineCode),
+          hasTables: /\btable\.new\b/.test(effectivePineCode),
           isStrategy: Boolean(pineMeta?.isStrategy),
         };
       }
@@ -306,7 +319,7 @@ export const IndicatorSettingsModal: React.FC = () => {
           label: f.title || `Fill ${idx + 1}`,
           defaultColor: f.kind === 'gradient' ? f.topColor : f.color,
         })),
-        hasTables: res.tables.length > 0 || /\btable\.new\b/.test(indicator.pineCode),
+        hasTables: res.tables.length > 0 || /\btable\.new\b/.test(effectivePineCode),
         isStrategy: res.isStrategy,
       };
     }
@@ -323,15 +336,16 @@ export const IndicatorSettingsModal: React.FC = () => {
       hasTables: false,
       isStrategy: indicator.type.startsWith('STRAT_'),
     };
-  }, [indicator, pane, isPine, pineInputs, pineMeta?.isStrategy, params, source, offset, smoothing]);
+  }, [indicator, pane, isPine, effectivePineCode, pineInputs, pineMeta?.isStrategy, params, source, offset, smoothing]);
   const styleSlots = styleModel.plotSlots;
 
   if (!editingIndicator || !pane || !indicator) return null;
 
-  const meta = !isPine ? INDICATOR_CATALOG.find((m) => m.type === indicator.type) : undefined;
-  const title = isPine
-    ? indicator.pineName || pineMeta?.title || 'Pine Script'
-    : meta?.shortName ?? meta?.name ?? indicator.type;
+  const meta = indicator.type !== 'PINE' ? INDICATOR_CATALOG.find((m) => m.type === indicator.type) : undefined;
+  const title =
+    indicator.type === 'PINE'
+      ? indicator.pineName || pineMeta?.title || 'Pine Script'
+      : meta?.name ?? pineMeta?.title ?? indicator.type;
 
   const updatePlotStyle = (key: string, patch: Partial<IndicatorPlotStyleConfig>) => {
     setPlotStyles((prev) => ({

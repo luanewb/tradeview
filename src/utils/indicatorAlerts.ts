@@ -1,5 +1,6 @@
 import { INDICATOR_CATALOG, isOscillatorIndicator } from '../constants/defaults';
 import { getSymbolInfo } from '../constants/markets';
+import { BUILTIN_24H_VOLUME_PINE_CODE } from '../constants/pineTemplates';
 import type {
   AlertCondition,
   Candle,
@@ -15,7 +16,6 @@ import {
   supportsIndicatorSmoothing,
 } from './indicatorHelpers';
 import {
-  calculate24hVolume,
   calculateADL,
   calculateADX,
   calculateALMA,
@@ -467,7 +467,18 @@ export function computeIndicatorEvaluation(
       break;
     }
     case 'VOL_24H': {
-      pushPlot('main', '24h Volume', calculate24hVolume(candles));
+      const res = executePineScript(
+        BUILTIN_24H_VOLUME_PINE_CODE,
+        candles,
+        ind.pineInputs,
+        undefined,
+        context
+      );
+      if (res.ok) {
+        res.plots.forEach((pl, idx) => {
+          pushPlot(`plot_${idx}`, pl.title || '24H Volume', pl.data);
+        });
+      }
       break;
     }
     case 'RSI': {

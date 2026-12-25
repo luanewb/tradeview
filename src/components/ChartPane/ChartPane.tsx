@@ -41,6 +41,7 @@ import {
   isOscillatorIndicator,
 } from '../../constants/defaults';
 import { getSymbolInfo } from '../../constants/markets';
+import { BUILTIN_24H_VOLUME_PINE_CODE } from '../../constants/pineTemplates';
 import { fetchKlines, klineWS } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
@@ -55,7 +56,6 @@ import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
 import { getAlertConditionMeta, isIndicatorOrStrategyAlert } from '../../utils/alerts';
 import { AlertClockIcon } from '../icons/TvIcons';
 import {
-  calculate24hVolume,
   calculateADL,
   calculateADX,
   calculateALMA,
@@ -172,6 +172,10 @@ function getIndicatorLegendParts(ind: IndicatorConfig): { title: string; inputs:
   const meta = INDICATOR_CATALOG.find((c) => c.type === ind.type);
   const title = meta?.shortName ?? ind.type;
   if (ind.showStatusLineInputs === false) return { title, inputs: '' };
+  if (ind.type === 'VOL_24H') {
+    const src = String(ind.pineInputs?.price ?? 'close');
+    return { title, inputs: src };
+  }
   const parts = Object.values(ind.params).map(String);
   if (supportsIndicatorSource(ind.type)) parts.push(ind.source ?? 'close');
   return { title, inputs: parts.join(' ') };
@@ -1184,14 +1188,43 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               created.push(s);
             }
           } else if (ind.type === 'VOL_24H') {
-            const s = addStyledHist(0, 'main', calculate24hVolume(candles), {
-              priceScaleId: 'vol24h-scale',
-              priceFormat: { type: 'volume' },
-              lastValueVisible: false,
-            });
-            if (s) {
-              s.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 }, visible: false });
-              created.push(s);
+            const pIdx = nextOscPane++;
+            const res = executePineScript(
+              BUILTIN_24H_VOLUME_PINE_CODE,
+              candles,
+              ind.pineInputs,
+              undefined,
+              {
+                symbol: symbolRef.current,
+                interval: paneIntervalRef.current,
+              }
+            );
+            if (res.ok) {
+              let firstSeries: ISeriesApi<SeriesType> | null = null;
+              res.plots.forEach((pl, pi) => {
+                if (pl.data.length === 0) return;
+                const s = addStyledLine(
+                  pIdx,
+                  `plot_${pi}`,
+                  pl.data,
+                  ind.color || pl.color,
+                  pl.lineWidth,
+                  'solid',
+                  'columns',
+                  2,
+                  pl.lineBreak,
+                  true
+                );
+                if (s) {
+                  if (!firstSeries) {
+                    firstSeries = s;
+                    s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0 } });
+                  }
+                  created.push(s);
+                }
+              });
+              paneFactors.push({ idx: pIdx, factor: 0.24 });
+              subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
             }
           } else if (ind.type === 'VRVP') {
             const lv = calculateVisibleVolumeProfileLevels(candles, ind.params.rows ?? 24);
