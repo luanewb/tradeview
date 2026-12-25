@@ -318,17 +318,31 @@ type Expr =
 class ExprParser {
   private toks: Tok[];
   private pos = 0;
+  private fallbackLine: number;
 
-  constructor(toks: Tok[]) {
+  constructor(toks: Tok[], fallbackLine = 1) {
     this.toks = toks;
+    this.fallbackLine = fallbackLine;
   }
 
   private peek(): Tok {
-    return this.toks[this.pos] ?? { type: 'eof', val: '', line: this.toks[this.toks.length - 1]?.line ?? 1 };
+    return (
+      this.toks[this.pos] ?? {
+        type: 'eof',
+        val: '',
+        line: this.toks[this.toks.length - 1]?.line ?? this.fallbackLine,
+      }
+    );
   }
 
   private next(): Tok {
-    return this.toks[this.pos++] ?? { type: 'eof', val: '', line: this.toks[this.toks.length - 1]?.line ?? 1 };
+    return (
+      this.toks[this.pos++] ?? {
+        type: 'eof',
+        val: '',
+        line: this.toks[this.toks.length - 1]?.line ?? this.fallbackLine,
+      }
+    );
   }
 
   parseFull(): Expr {
@@ -541,11 +555,17 @@ class ExprParser {
 type Stmt =
   | { kind: 'assign'; isVar: boolean; isReassign: boolean; target: string; expr: Expr; line: number }
   | { kind: 'tupleAssign'; targets: string[]; expr: Expr; line: number }
-  | { kind: 'funcDef'; name: string; params: string[]; body: Expr; line: number }
+  | { kind: 'funcDef'; name: string; params: string[]; body: Stmt[]; line: number }
   | { kind: 'expr'; expr: Expr; line: number }
   | {
       kind: 'if';
       branches: { cond: Expr | null; body: Stmt[]; line: number }[];
+      line: number;
+    }
+  | {
+      kind: 'switch';
+      subject: Expr | null;
+      cases: { match: Expr | null; body: Stmt[]; line: number }[];
       line: number;
     };
 
@@ -614,7 +634,7 @@ function buildLogicalLines(code: string): LogicalLine[] {
   return result;
 }
 
-const TYPE_KEYWORDS = new Set(['int', 'float', 'bool', 'string', 'color', 'series']);
+const TYPE_KEYWORDS = new Set(['int', 'float', 'bool', 'string', 'color', 'series', 'simple', 'const', 'input']);
 
 function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: number): { stmts: Stmt[]; nextIdx: number } {
   const stmts: Stmt[] = [];
@@ -627,10 +647,40 @@ function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: numb
     const toks = ln.toks;
     const first = toks[0];
 
+    // switch [subject]
+    if (first.type === 'ident' && first.val === 'switch') {
+      const subject = toks.length > 1 ? new ExprParser(toks.slice(1), ln.line).parseFull() : null;
+      const cases: { match: Expr | null; body: Stmt[]; line: number }[] = [];
+      idx++;
+      while (idx < lines.length && lines[idx].indent > ln.indent) {
+        const cLine = lines[idx];
+        const cToks = cLine.toks;
+        const cArrow = cToks.findIndex((t) => t.type === 'op' && t.val === '=>');
+        if (cArrow === -1) {
+          throw new PineError("Expected '=>' in switch case", cLine.line);
+        }
+        const match = cArrow > 0 ? new ExprParser(cToks.slice(0, cArrow), cLine.line).parseFull() : null;
+        const after = cToks.slice(cArrow + 1);
+        idx++;
+        let body: Stmt[];
+        if (after.length > 0) {
+          body = [{ kind: 'expr', expr: new ExprParser(after, cLine.line).parseFull(), line: cLine.line }];
+        } else {
+          const childIndent = idx < lines.length && lines[idx].indent > cLine.indent ? lines[idx].indent : cLine.indent + 1;
+          const res = parseStatements(lines, idx, childIndent);
+          body = res.stmts;
+          idx = res.nextIdx;
+        }
+        cases.push({ match, body, line: cLine.line });
+      }
+      stmts.push({ kind: 'switch', subject, cases, line: ln.line });
+      continue;
+    }
+
     // if / else if / else
     if (first.type === 'ident' && first.val === 'if') {
       const branches: { cond: Expr | null; body: Stmt[]; line: number }[] = [];
-      const condExpr = new ExprParser(toks.slice(1)).parseFull();
+      const condExpr = new ExprParser(toks.slice(1), ln.line).parseFull();
       idx++;
       const childIndent = idx < lines.length && lines[idx].indent > ln.indent ? lines[idx].indent : ln.indent + 1;
       const bodyRes = parseStatements(lines, idx, childIndent);
@@ -643,7 +693,7 @@ function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: numb
         idx++;
         let cond: Expr | null = null;
         if (elToks[1]?.type === 'ident' && elToks[1]?.val === 'if') {
-          cond = new ExprParser(elToks.slice(2)).parseFull();
+          cond = new ExprParser(elToks.slice(2), elLine.line).parseFull();
         }
         const elChildIndent = idx < lines.length && lines[idx].indent > elLine.indent ? lines[idx].indent : elLine.indent + 1;
         const elBody = parseStatements(lines, idx, elChildIndent);
@@ -668,16 +718,20 @@ function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: numb
         for (let k = 1; k < closeIdx; k++) {
           if (toks[k].type === 'ident') targets.push(toks[k].val);
         }
-        const expr = new ExprParser(toks.slice(closeIdx + 2)).parseFull();
+        const expr = new ExprParser(toks.slice(closeIdx + 2), ln.line).parseFull();
         stmts.push({ kind: 'tupleAssign', targets, expr, line: ln.line });
         idx++;
         continue;
       }
     }
 
-    // Single-line user function: foo(a, b) => expr
+    // Single-line or multi-line user function: foo(a, b) => [expr | block]
     const arrowIdx = toks.findIndex((t) => t.type === 'op' && t.val === '=>');
-    if (arrowIdx > 0 && first.type === 'ident' && toks[1]?.type === 'lparen') {
+    const hasAssignBeforeArrow =
+      arrowIdx > 0 && toks.slice(0, arrowIdx).some((t) => t.type === 'op' && (t.val === '=' || t.val === ':='));
+    const hasRparenBeforeArrow =
+      arrowIdx > 0 && toks.slice(0, arrowIdx).some((t) => t.type === 'rparen');
+    if (arrowIdx > 0 && !hasAssignBeforeArrow && hasRparenBeforeArrow && first.type === 'ident' && toks[1]?.type === 'lparen') {
       const name = first.val;
       const params: string[] = [];
       for (let k = 2; k < arrowIdx; k++) {
@@ -686,9 +740,24 @@ function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: numb
           params.push(toks[k].val);
         }
       }
-      const body = new ExprParser(toks.slice(arrowIdx + 1)).parseFull();
-      stmts.push({ kind: 'funcDef', name, params, body, line: ln.line });
-      idx++;
+      const afterArrow = toks.slice(arrowIdx + 1);
+      if (afterArrow.length > 0) {
+        const bodyExpr = new ExprParser(afterArrow, ln.line).parseFull();
+        stmts.push({
+          kind: 'funcDef',
+          name,
+          params,
+          body: [{ kind: 'expr', expr: bodyExpr, line: ln.line }],
+          line: ln.line,
+        });
+        idx++;
+      } else {
+        idx++;
+        const childIndent = idx < lines.length && lines[idx].indent > ln.indent ? lines[idx].indent : ln.indent + 1;
+        const bodyRes = parseStatements(lines, idx, childIndent);
+        stmts.push({ kind: 'funcDef', name, params, body: bodyRes.stmts, line: ln.line });
+        idx = bodyRes.nextIdx;
+      }
       continue;
     }
 
@@ -709,14 +778,14 @@ function parseStatements(lines: LogicalLine[], startIdx: number, minIndent: numb
     ) {
       const target = toks[offset].val;
       const isReassign = toks[offset + 1].val === ':=';
-      const expr = new ExprParser(toks.slice(offset + 2)).parseFull();
+      const expr = new ExprParser(toks.slice(offset + 2), ln.line).parseFull();
       stmts.push({ kind: 'assign', isVar, isReassign, target, expr, line: ln.line });
       idx++;
       continue;
     }
 
     // Expression statement (e.g., indicator(), plot(), hline(), plotshape(), strategy.entry())
-    const expr = new ExprParser(toks).parseFull();
+    const expr = new ExprParser(toks, ln.line).parseFull();
     stmts.push({ kind: 'expr', expr, line: ln.line });
     idx++;
   }
@@ -1193,7 +1262,7 @@ export function executePineScript(
       hlcc4,
     };
 
-    const userFuncs: Record<string, { params: string[]; body: Expr }> = {};
+    const userFuncs: Record<string, { params: string[]; body: Stmt[] }> = {};
     const stratTrades: { entry: number; exit: number; dir: 1 | -1 }[] = [];
     let stratPos: { dir: 1 | -1; entry: number; id: string } | null = null;
     const stratSeenMarkers = new Set<string>();
@@ -1226,6 +1295,7 @@ export function executePineScript(
       if (name in HLINE_STYLE_MAP) return name;
       if (name in SHAPE_MAP) return name;
       if (name in LOCATION_MAP) return name;
+      if (name.startsWith('format.') || name.startsWith('display.')) return name;
       if (name === 'strategy.long') return 'long';
       if (name === 'strategy.short') return 'short';
       if (name === 'size.auto' || name === 'size.small' || name === 'size.tiny' || name === 'size.normal' || name === 'size.large') {
@@ -1334,7 +1404,7 @@ export function executePineScript(
         return arg(0, 'defval');
       }
 
-      // color.new
+      // color.new / color.rgb
       if (name === 'color.new') {
         const cVal = arg(0, 'color');
         const tVal = arg(1, 'transp');
@@ -1344,6 +1414,27 @@ export function executePineScript(
           return ca.map((c, i) => applyColorTransparency(c, Number.isFinite(ta[i]) ? ta[i] : 0));
         }
         return applyColorTransparency(String(cVal ?? '#2962FF'), toNum(tVal ?? 0) || 0);
+      }
+      if (name === 'color.rgb') {
+        const rVal = arg(0, 'red');
+        const gVal = arg(1, 'green');
+        const bVal = arg(2, 'blue');
+        const tVal = arg(3, 'transp') ?? 0;
+        const makeRgb = (r: number, g: number, b: number, t: number) => {
+          const alpha = Math.max(0, Math.min(1, 1 - (Number.isFinite(t) ? t : 0) / 100));
+          return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${alpha.toFixed(2)})`;
+        };
+        if (
+          barIdx === null &&
+          (isArraySeries(rVal) || isArraySeries(gVal) || isArraySeries(bVal) || isArraySeries(tVal))
+        ) {
+          const ra = asNumArray(rVal, N);
+          const ga = asNumArray(gVal, N);
+          const ba = asNumArray(bVal, N);
+          const ta = asNumArray(tVal, N);
+          return barIndices.map((_, i) => makeRgb(ra[i], ga[i], ba[i], ta[i]));
+        }
+        return makeRgb(toNum(rVal), toNum(gVal), toNum(bVal), toNum(tVal));
       }
 
       // nz / na
@@ -1681,56 +1772,91 @@ export function executePineScript(
         return applyMath(evalVals.map((v) => toNum(v)));
       }
 
-      // User-defined function
+      // User-defined function (supports single-line & multi-line bodies)
       if (name in userFuncs) {
         const uf = userFuncs[name];
         const saved: Record<string, { had: boolean; val: Val }> = {};
+        const localNames = new Set<string>(uf.params);
+        collectAssignedNames(uf.body, localNames);
+        localNames.forEach((ln) => {
+          saved[ln] = { had: ln in env, val: env[ln] };
+        });
         for (let k = 0; k < uf.params.length; k++) {
           const pn = uf.params[k];
-          saved[pn] = { had: pn in env, val: env[pn] };
-          env[pn] = evalExpr(call.posArgs[k], barIdx);
+          const argExpr = pn in call.namedArgs ? call.namedArgs[pn] : call.posArgs[k];
+          env[pn] = argExpr ? evalExpr(argExpr, barIdx) : null;
         }
         try {
-          return evalExpr(uf.body, barIdx);
+          return evalStmtList(uf.body, barIdx);
         } finally {
-          for (const pn of uf.params) {
-            if (saved[pn].had) env[pn] = saved[pn].val;
-            else delete env[pn];
-          }
+          localNames.forEach((ln) => {
+            if (saved[ln].had) env[ln] = saved[ln].val;
+            else delete env[ln];
+          });
         }
       }
 
+      // Helper: detect transparent / na colors
+      const isTransparentColor = (c: Val): boolean => {
+        if (c === null || c === undefined || c === 'na' || c === '') return true;
+        if (typeof c === 'string') {
+          const rgba = c.match(/^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/i);
+          if (rgba && Number(rgba[1]) <= 0.001) return true;
+        }
+        return false;
+      };
+
       // Output: plot(...)
       if (name === 'plot') {
+        const dispExpr = call.namedArgs.display;
+        const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 'display.all';
+        if (dispRaw === 'display.none') return null;
+        if (isArraySeries(dispRaw) && dispRaw.every((d) => d === 'display.none')) return null;
+
+        const cExpr = call.namedArgs.color ?? call.posArgs[2];
+        const cRaw = cExpr ? evalExpr(cExpr, null) : '#2962FF';
+        if (cExpr && !isArraySeries(cRaw) && isTransparentColor(cRaw)) return null;
+
         const seriesVal = evalExpr(call.posArgs[0] ?? call.namedArgs.series, null);
         const vals = asNumArray(seriesVal, N);
         const tVal = call.namedArgs.title ?? call.posArgs[1];
         const titleStr = typeof (tVal ? evalExpr(tVal, null) : undefined) === 'string'
           ? String(evalExpr(tVal!, null))
           : `Plot ${plots.length + 1}`;
-        const cExpr = call.namedArgs.color ?? call.posArgs[2];
-        const cRaw = cExpr ? evalExpr(cExpr, null) : '#2962FF';
-        const cArr = asStrArray(cRaw, N, '#2962FF');
+        const cArr = isArraySeries(cRaw) ? cRaw : new Array<Val>(N).fill(cRaw);
+        const dispArr = isArraySeries(dispRaw) ? dispRaw : new Array<Val>(N).fill(dispRaw);
         const lwExpr = call.namedArgs.linewidth ?? call.posArgs[3];
         const lwRaw = lwExpr ? evalExpr(lwExpr, null) : 2;
         const lw = Math.max(1, Math.min(4, Math.round(toNum(isArraySeries(lwRaw) ? lwRaw[lwRaw.length - 1] : lwRaw) || 2)));
         const stExpr = call.namedArgs.style ?? call.posArgs[4];
         const stRaw = stExpr ? String(evalExpr(stExpr, null) ?? '') : '';
         const style: PinePlotOutput['style'] = PLOT_STYLE_MAP[stRaw] ?? 'line';
+        const offExpr = call.namedArgs.offset;
+        const offRaw = offExpr ? evalExpr(offExpr, null) : 0;
+        const off = Math.round(toNum(isArraySeries(offRaw) ? offRaw[offRaw.length - 1] : offRaw) || 0);
 
         const data: PinePlotOutput['data'] = [];
+        let lastColor = '#2962FF';
         for (let i = 0; i < N; i++) {
-          if (Number.isFinite(vals[i])) {
-            data.push({ time: times[i], value: vals[i], color: cArr[i] });
-          }
+          const tIdx = i + off;
+          if (tIdx < 0 || tIdx >= N) continue;
+          if (dispArr[i] === 'display.none') continue;
+          if (!Number.isFinite(vals[i])) continue;
+          const barColor = cArr[i];
+          if (isTransparentColor(barColor)) continue;
+          const colorStr = String(barColor);
+          lastColor = colorStr;
+          data.push({ time: times[tIdx], value: vals[i], color: colorStr });
         }
-        plots.push({
-          title: titleStr,
-          style,
-          color: cArr[cArr.length - 1] || '#2962FF',
-          lineWidth: lw,
-          data,
-        });
+        if (data.length > 0) {
+          plots.push({
+            title: titleStr,
+            style,
+            color: lastColor,
+            lineWidth: lw,
+            data,
+          });
+        }
         return null;
       }
 
@@ -1756,6 +1882,11 @@ export function executePineScript(
 
       // Output: plotshape(...) / plotchar(...)
       if (name === 'plotshape' || name === 'plotchar') {
+        const dispExpr = call.namedArgs.display;
+        const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 'display.all';
+        if (dispRaw === 'display.none') return null;
+        if (isArraySeries(dispRaw) && dispRaw.every((d) => d === 'display.none')) return null;
+
         const condArr = asBoolArray(evalExpr(call.posArgs[0] ?? call.namedArgs.series, null), N);
         const shapeRaw = String(evalExpr(call.namedArgs.style ?? call.posArgs[2], null) ?? (name === 'plotchar' ? 'shape.circle' : 'shape.triangleup'));
         const locRaw = String(evalExpr(call.namedArgs.location ?? call.posArgs[3], null) ?? 'location.abovebar');
@@ -1763,14 +1894,26 @@ export function executePineScript(
         const cArr = asStrArray(cRaw, N, '#2962FF');
         const textRaw = call.namedArgs.text ?? (name === 'plotchar' ? call.posArgs[2] : call.namedArgs.title);
         const textStr = textRaw ? String(evalExpr(textRaw, null) ?? '') : '';
+        const offExpr = call.namedArgs.offset;
+        const offRaw = offExpr ? evalExpr(offExpr, null) : 0;
+        const off = Math.round(toNum(isArraySeries(offRaw) ? offRaw[offRaw.length - 1] : offRaw) || 0);
 
         const shape = SHAPE_MAP[shapeRaw] ?? 'arrowUp';
-        const position = LOCATION_MAP[locRaw] ?? (shape === 'arrowUp' ? 'belowBar' : 'aboveBar');
+        const position: PineMarkerOutput['position'] =
+          locRaw === 'location.absolute'
+            ? shape === 'arrowUp'
+              ? 'belowBar'
+              : shape === 'arrowDown'
+              ? 'aboveBar'
+              : 'inBar'
+            : LOCATION_MAP[locRaw] ?? (shape === 'arrowUp' ? 'belowBar' : 'aboveBar');
 
         for (let i = 0; i < N; i++) {
+          const tIdx = i + off;
+          if (tIdx < 0 || tIdx >= N) continue;
           if (condArr[i]) {
             markers.push({
-              time: times[i],
+              time: times[tIdx],
               position,
               shape,
               color: cArr[i],
@@ -1948,7 +2091,7 @@ export function executePineScript(
       if (s.kind === 'assign' || s.kind === 'tupleAssign' || s.kind === 'expr') {
         return exprReadsAny(s.expr, names);
       }
-      if (s.kind === 'if') return true;
+      if (s.kind === 'if' || s.kind === 'switch') return true;
       return false;
     };
 
@@ -1958,6 +2101,7 @@ export function executePineScript(
         if (s.kind === 'assign') set.add(s.target);
         else if (s.kind === 'tupleAssign') s.targets.forEach((t) => set.add(t));
         else if (s.kind === 'if') s.branches.forEach((b) => collectAssignedNames(b.body, set));
+        else if (s.kind === 'switch') s.cases.forEach((c) => collectAssignedNames(c.body, set));
       }
     };
 
@@ -1967,9 +2111,111 @@ export function executePineScript(
       for (const s of list) {
         if (s.kind === 'assign' && s.isReassign) mutatedNames.add(s.target);
         else if (s.kind === 'if') s.branches.forEach((b) => scanMutated(b.body));
+        else if (s.kind === 'switch') s.cases.forEach((c) => scanMutated(c.body));
       }
     };
     scanMutated(stmts);
+
+    const isInvariantVal = (v: Val): boolean => {
+      if (!isArraySeries(v)) return true;
+      if (v.length === 0) return true;
+      const first = v[0];
+      for (let i = 1; i < v.length; i++) {
+        if (v[i] !== first) return false;
+      }
+      return true;
+    };
+
+    const evalStmtList = (list: Stmt[], barIdx: number | null): Val => {
+      let lastVal: Val = null;
+      for (const s of list) {
+        if (s.kind === 'funcDef') {
+          userFuncs[s.name] = { params: s.params, body: s.body };
+          continue;
+        }
+        if (s.kind === 'assign') {
+          const val = evalExpr(s.expr, barIdx, s.target);
+          if (barIdx !== null) {
+            if (!isArraySeries(env[s.target])) env[s.target] = new Array<Val>(N).fill(null);
+            (env[s.target] as Val[])[barIdx] = val;
+          } else {
+            env[s.target] = val;
+          }
+          lastVal = val;
+        } else if (s.kind === 'tupleAssign') {
+          const res = evalExpr(s.expr, barIdx);
+          if (Array.isArray(res)) {
+            s.targets.forEach((t, k) => {
+              if (barIdx !== null) {
+                if (!isArraySeries(env[t])) env[t] = new Array<Val>(N).fill(null);
+                const val = res[k];
+                (env[t] as Val[])[barIdx] = isArraySeries(val) ? val[barIdx] : val;
+              } else {
+                env[t] = res[k] ?? null;
+              }
+            });
+          }
+          lastVal = res;
+        } else if (s.kind === 'expr') {
+          lastVal = evalExpr(s.expr, barIdx);
+        } else if (s.kind === 'if') {
+          for (const br of s.branches) {
+            if (br.cond === null || toBool(evalExpr(br.cond, barIdx))) {
+              lastVal = evalStmtList(br.body, barIdx);
+              break;
+            }
+          }
+        } else if (s.kind === 'switch') {
+          if (s.subject !== null) {
+            const subVal = evalExpr(s.subject, barIdx);
+            if (barIdx === null && isArraySeries(subVal) && !isInvariantVal(subVal)) {
+              const out = new Array<Val>(N).fill(null);
+              for (let i = 0; i < N; i++) {
+                const sv = subVal[i];
+                for (const c of s.cases) {
+                  if (c.match === null || toBool(evalBinaryScalar('==', sv, evalExpr(c.match, i)))) {
+                    out[i] = evalStmtList(c.body, i);
+                    break;
+                  }
+                }
+              }
+              lastVal = out;
+            } else {
+              const sv = isArraySeries(subVal) ? subVal[0] : subVal;
+              for (const c of s.cases) {
+                const mv = c.match !== null ? evalExpr(c.match, barIdx) : null;
+                const mScalar = isArraySeries(mv) ? mv[0] : mv;
+                if (c.match === null || toBool(evalBinaryScalar('==', sv, mScalar))) {
+                  lastVal = evalStmtList(c.body, barIdx);
+                  break;
+                }
+              }
+            }
+          } else {
+            if (barIdx === null) {
+              const out = new Array<Val>(N).fill(null);
+              for (let i = 0; i < N; i++) {
+                for (const c of s.cases) {
+                  if (c.match === null || toBool(evalExpr(c.match, i))) {
+                    out[i] = evalStmtList(c.body, i);
+                    break;
+                  }
+                }
+              }
+              lastVal = out;
+            } else {
+              for (const c of s.cases) {
+                if (c.match === null || toBool(evalExpr(c.match, barIdx))) {
+                  lastVal = evalStmtList(c.body, barIdx);
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+      return lastVal;
+    };
 
     const execStmtBar = (s: Stmt, i: number) => {
       if (s.kind === 'funcDef') return;
@@ -1998,91 +2244,130 @@ export function executePineScript(
             break;
           }
         }
+      } else if (s.kind === 'switch') {
+        evalStmtList([s], i);
       } else if (s.kind === 'expr') {
         evalExpr(s.expr, i);
       }
     };
 
-    // Execute contiguous vectorized or stateful statement blocks
-    let idx = 0;
-    while (idx < stmts.length) {
-      const s = stmts[idx];
-      if (s.kind === 'funcDef') {
-        userFuncs[s.name] = { params: s.params, body: s.body };
-        idx++;
-        continue;
-      }
+    // Execute a list of top-level statements (recursive for invariant `if` blocks)
+    const execTopLevel = (list: Stmt[]) => {
+      let idx = 0;
+      while (idx < list.length) {
+        const s = list[idx];
+        if (s.kind === 'funcDef') {
+          userFuncs[s.name] = { params: s.params, body: s.body };
+          idx++;
+          continue;
+        }
 
-      if (isStatefulStmt(s)) {
-        const block: Stmt[] = [];
-        const activeNames = new Set<string>();
-        while (idx < stmts.length) {
-          const cur = stmts[idx];
-          if (cur.kind === 'funcDef') break;
-          // Stop if cur is a normal output/plot call (plot, plotshape, hline)
-          if (
-            cur.kind === 'expr' &&
-            cur.expr.kind === 'call' &&
-            (cur.expr.name === 'plot' ||
-              cur.expr.name === 'plotshape' ||
-              cur.expr.name === 'plotchar' ||
-              cur.expr.name === 'hline')
-          ) {
-            break;
-          }
-          // Check if there are any remaining mutations to activeNames or mutatedNames
-          const isSt = isStatefulStmt(cur);
-          const readsActive = stmtReadsAny(cur, activeNames);
-          if (!isSt && !readsActive) break;
-          // If it only reads activeNames and is not itself stateful, only pull it in
-          // if a subsequent stateful statement uses its target or reads mutatedNames
-          if (!isSt && readsActive) {
-            const target = cur.kind === 'assign' ? cur.target : null;
-            let neededInLoop = false;
-            for (let k = idx + 1; k < stmts.length; k++) {
-              const fut = stmts[k];
-              if (fut.kind === 'expr' && fut.expr.kind === 'call' && fut.expr.name === 'plot') break;
-              if (isStatefulStmt(fut) && target && stmtReadsAny(fut, new Set([target]))) {
-                neededInLoop = true;
+        // Fast-path: invariant `if` (e.g. `if calculateDivergence` driven by input.bool)
+        if (s.kind === 'if') {
+          const branchConds: { inv: boolean; val: boolean }[] = [];
+          let allInvariant = true;
+          for (const br of s.branches) {
+            if (br.cond === null) {
+              branchConds.push({ inv: true, val: true });
+            } else {
+              const cv = evalExpr(br.cond, null);
+              if (isInvariantVal(cv)) {
+                branchConds.push({ inv: true, val: toBool(isArraySeries(cv) ? cv[0] : cv) });
+              } else {
+                allInvariant = false;
                 break;
               }
             }
-            if (!neededInLoop) break;
           }
-          block.push(cur);
-          if (cur.kind === 'assign' && (cur.isVar || cur.isReassign || mutatedNames.has(cur.target))) {
-            activeNames.add(cur.target);
-          } else if (cur.kind === 'assign' && readsActive) {
-            activeNames.add(cur.target);
+          if (allInvariant) {
+            const matchIdx = branchConds.findIndex((b) => b.val);
+            if (matchIdx >= 0) {
+              execTopLevel(s.branches[matchIdx].body);
+            }
+            idx++;
+            continue;
           }
-          idx++;
         }
-        const names = new Set<string>();
-        collectAssignedNames(block, names);
-        names.forEach((nm) => {
-          if (!isArraySeries(env[nm])) env[nm] = new Array<Val>(N).fill(null);
-        });
-        for (let i = 0; i < N; i++) {
-          for (const bs of block) execStmtBar(bs, i);
-        }
-        continue;
-      }
 
-      if (s.kind === 'assign') {
-        const val = evalExpr(s.expr, null, s.target);
-        env[s.target] = isArraySeries(val) ? val : val;
-      } else if (s.kind === 'tupleAssign') {
-        const res = evalExpr(s.expr, null);
-        if (Array.isArray(res)) {
-          s.targets.forEach((t, k) => {
-            env[t] = res[k] ?? null;
-          });
+        // Non-recursive `:=` (e.g., inside invariant `if` like `plFound := not na(ta.pivotlow(...))`)
+        if (s.kind === 'assign' && s.isReassign && !s.isVar && !exprReadsAny(s.expr, new Set([s.target]))) {
+          const val = evalExpr(s.expr, null, s.target);
+          env[s.target] = val;
+          idx++;
+          continue;
         }
-      } else if (s.kind === 'expr') {
-        evalExpr(s.expr, null);
+
+        if (isStatefulStmt(s)) {
+          const block: Stmt[] = [];
+          const activeNames = new Set<string>();
+          while (idx < list.length) {
+            const cur = list[idx];
+            if (cur.kind === 'funcDef') break;
+            if (
+              cur.kind === 'expr' &&
+              cur.expr.kind === 'call' &&
+              (cur.expr.name === 'plot' ||
+                cur.expr.name === 'plotshape' ||
+                cur.expr.name === 'plotchar' ||
+                cur.expr.name === 'hline')
+            ) {
+              break;
+            }
+            const isSt = isStatefulStmt(cur);
+            const readsActive = stmtReadsAny(cur, activeNames);
+            if (!isSt && !readsActive) break;
+            if (!isSt && readsActive) {
+              const target = cur.kind === 'assign' ? cur.target : null;
+              let neededInLoop = false;
+              for (let k = idx + 1; k < list.length; k++) {
+                const fut = list[k];
+                if (fut.kind === 'expr' && fut.expr.kind === 'call' && fut.expr.name === 'plot') break;
+                if (isStatefulStmt(fut) && target && stmtReadsAny(fut, new Set([target]))) {
+                  neededInLoop = true;
+                  break;
+                }
+              }
+              if (!neededInLoop) break;
+            }
+            block.push(cur);
+            if (cur.kind === 'assign' && (cur.isVar || cur.isReassign || mutatedNames.has(cur.target))) {
+              activeNames.add(cur.target);
+            } else if (cur.kind === 'assign' && readsActive) {
+              activeNames.add(cur.target);
+            }
+            idx++;
+          }
+          const names = new Set<string>();
+          collectAssignedNames(block, names);
+          names.forEach((nm) => {
+            if (!isArraySeries(env[nm])) env[nm] = new Array<Val>(N).fill(null);
+          });
+          for (let i = 0; i < N; i++) {
+            for (const bs of block) execStmtBar(bs, i);
+          }
+          continue;
+        }
+
+        if (s.kind === 'assign') {
+          const val = evalExpr(s.expr, null, s.target);
+          env[s.target] = val;
+        } else if (s.kind === 'tupleAssign') {
+          const res = evalExpr(s.expr, null);
+          if (Array.isArray(res)) {
+            s.targets.forEach((t, k) => {
+              env[t] = res[k] ?? null;
+            });
+          }
+        } else if (s.kind === 'switch') {
+          evalStmtList([s], null);
+        } else if (s.kind === 'expr') {
+          evalExpr(s.expr, null);
+        }
+        idx++;
       }
-      idx++;
-    }
+    };
+
+    execTopLevel(stmts);
 
     // Sort markers strictly ascending by time
     markers.sort((a, b) => a.time - b.time);

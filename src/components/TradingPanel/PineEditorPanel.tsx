@@ -30,6 +30,7 @@ const PINE_KEYWORDS = new Set([
   'varip',
   'if',
   'else',
+  'switch',
   'for',
   'while',
   'and',
@@ -137,7 +138,9 @@ function highlightPineLine(line: string, isDark: boolean): string {
         word.startsWith('plot.') ||
         word.startsWith('hline.') ||
         word.startsWith('shape.') ||
-        word.startsWith('location.')
+        word.startsWith('location.') ||
+        word.startsWith('format.') ||
+        word.startsWith('display.')
       ) {
         out += `<span style="color:${cFunc}">${escapeHtml(word)}</span>`;
       } else if (word.startsWith('color.')) {
