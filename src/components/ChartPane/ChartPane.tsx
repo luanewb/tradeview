@@ -14,6 +14,7 @@ import {
   TickMarkType,
   createChart,
   createSeriesMarkers,
+  type AutoscaleInfo,
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
@@ -822,6 +823,31 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           if (storeOnMain) indicatorPriceLinesRef.current.push(pl);
         };
 
+        const applyAutoscaleBounds = (
+          series: ISeriesApi<SeriesType>,
+          minBound: number,
+          maxBound: number
+        ) => {
+          if (!Number.isFinite(minBound) || !Number.isFinite(maxBound)) return;
+          const lo = Math.min(minBound, maxBound);
+          const hi = Math.max(minBound, maxBound);
+          series.applyOptions({
+            autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
+              const res = original();
+              if (!res || !res.priceRange) {
+                return { priceRange: { minValue: lo, maxValue: hi } };
+              }
+              return {
+                ...res,
+                priceRange: {
+                  minValue: Math.min(res.priceRange.minValue, lo),
+                  maxValue: Math.max(res.priceRange.maxValue, hi),
+                },
+              };
+            },
+          });
+        };
+
         for (const ind of indicators) {
           if (!ind.visible || !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current) || candles.length === 0) {
             continue;
@@ -1241,7 +1267,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             const pts = calculateRSI(srcCandles, ind.params.period ?? 14);
             const s = addStyledLine(pIdx, 'main', pts, ind.color, 1, 'solid', 'line', 2);
             if (s) {
-              s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              s.priceScale().applyOptions({ scaleMargins: { top: 0.10, bottom: 0.10 } });
+              applyAutoscaleBounds(s, 30, 70);
               addHLine(s, 70, 'rgba(120, 123, 134, 0.55)', LineStyle.Dashed);
               addHLine(s, 50, 'rgba(120, 123, 134, 0.30)', LineStyle.Dotted);
               addHLine(s, 30, 'rgba(120, 123, 134, 0.55)', LineStyle.Dashed);
@@ -1280,6 +1307,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             const dLine = addStyledLine(pIdx, 'd', st.d, ind.secondaryColor ?? '#FF6D00', 1, 'solid', 'line', 2);
             if (kLine) {
               kLine.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              applyAutoscaleBounds(kLine, 20, 80);
               addHLine(kLine, 80, 'rgba(120, 123, 134, 0.55)');
               addHLine(kLine, 20, 'rgba(120, 123, 134, 0.55)');
               attachFills(kLine, [{ kind: 'hline', price1: 80, price2: 20, color: 'rgba(41, 98, 255, 0.08)' }]);
@@ -1317,6 +1345,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             const s = addStyledLine(pIdx, 'main', calculateCCI(candles, ind.params.period ?? 20), ind.color, 1, 'solid', 'line', 2);
             if (s) {
               s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              applyAutoscaleBounds(s, -100, 100);
               addHLine(s, 100, 'rgba(120, 123, 134, 0.55)');
               addHLine(s, -100, 'rgba(120, 123, 134, 0.55)');
               attachFills(s, [{ kind: 'hline', price1: 100, price2: -100, color: 'rgba(41, 98, 255, 0.08)' }]);
@@ -1329,6 +1358,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             const s = addStyledLine(pIdx, 'main', calculateMFI(candles, ind.params.period ?? 14), ind.color, 1, 'solid', 'line', 2);
             if (s) {
               s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              applyAutoscaleBounds(s, 20, 80);
               addHLine(s, 80, 'rgba(120, 123, 134, 0.55)');
               addHLine(s, 20, 'rgba(120, 123, 134, 0.55)');
               attachFills(s, [{ kind: 'hline', price1: 80, price2: 20, color: 'rgba(126, 87, 194, 0.09)' }]);
@@ -1362,6 +1392,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             const s = addStyledLine(pIdx, 'main', calculateWilliamsR(candles, ind.params.period ?? 14), ind.color, 1, 'solid', 'line', 2);
             if (s) {
               s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
+              applyAutoscaleBounds(s, -80, -20);
               addHLine(s, -20, 'rgba(120, 123, 134, 0.55)');
               addHLine(s, -80, 'rgba(120, 123, 134, 0.55)');
               attachFills(s, [{ kind: 'hline', price1: -20, price2: -80, color: 'rgba(41, 98, 255, 0.08)' }]);
@@ -1403,6 +1434,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             if (s) {
               s.priceScale().applyOptions({ scaleMargins: { top: 0.14, bottom: 0.14 } });
               if (ind.type === 'BB_PCT_B') {
+                applyAutoscaleBounds(s, 0, 1);
                 addHLine(s, 1, 'rgba(120, 123, 134, 0.55)');
                 addHLine(s, 0, 'rgba(120, 123, 134, 0.55)');
               }
@@ -1524,6 +1556,18 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     ? LineStyle.Dotted
                     : LineStyle.Dashed;
                 addHLine(hlineTarget, hl.price, hl.color, ls, hl.title, pIdx === 0, false);
+              }
+              if (pIdx > 0 && res.hlines.length > 0) {
+                const hlinePrices = res.hlines
+                  .map((hl) => hl.price)
+                  .filter((p): p is number => Number.isFinite(p));
+                if (hlinePrices.length > 0) {
+                  applyAutoscaleBounds(
+                    hlineTarget,
+                    Math.min(...hlinePrices),
+                    Math.max(...hlinePrices)
+                  );
+                }
               }
               const styledFills: PineFillOutput[] = [];
               res.fills.forEach((f, fi) => {
