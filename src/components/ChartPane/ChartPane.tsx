@@ -304,6 +304,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     paneIntervalRef.current = pane.interval;
     const paneLogScaleRef = useRef(pane.logScale);
     paneLogScaleRef.current = pane.logScale;
+    const paneInvertScaleRef = useRef(Boolean(pane.invertScale));
+    paneInvertScaleRef.current = Boolean(pane.invertScale);
     const showScrollToRecentRef = useRef(false);
 
     // Direct DOM refs for zero-lag OHLCV updates (no React re-renders on crosshair move)
@@ -516,12 +518,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
           let dp = pB - pA;
           if (!Number.isFinite(dp)) return null;
+          const fallbackDir = (deltaY < 0 ? 1 : -1) * (paneInvertScaleRef.current ? -1 : 1);
           if (Math.abs(dp) < minMove) {
-            dp = (deltaY < 0 ? 1 : -1) * minMove;
+            dp = fallbackDir * minMove;
           } else {
             dp = Math.round(dp / minMove) * minMove;
             if (dp === 0) {
-              dp = (deltaY < 0 ? 1 : -1) * minMove;
+              dp = fallbackDir * minMove;
             }
           }
 
@@ -1927,7 +1930,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       });
     }, [pane.interval, effectiveTimezone]);
 
-    // Apply price scale mode (log / percent / auto)
+    // Apply price scale mode (log / percent / auto / invert)
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart) return;
@@ -1936,9 +1939,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         : pane.logScale
         ? PriceScaleMode.Logarithmic
         : PriceScaleMode.Normal;
-      chart.priceScale('right').applyOptions({ mode, autoScale: pane.autoScale });
+      chart.priceScale('right').applyOptions({
+        mode,
+        autoScale: pane.autoScale,
+        invertScale: Boolean(pane.invertScale),
+      });
       window.requestAnimationFrame(measurePane0);
-    }, [pane.logScale, pane.percentScale, pane.autoScale, measurePane0]);
+    }, [pane.logScale, pane.percentScale, pane.autoScale, pane.invertScale, measurePane0]);
 
     // Fetch candles + subscribe WebSocket when symbol/interval changes
     useEffect(() => {
@@ -2982,6 +2989,16 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               title="Toggle Auto Scale"
             >
               auto
+            </button>
+            <button
+              className={`tv-btn h-[20px] px-1.5 text-[11px] font-medium ${
+                pane.invertScale ? 'tv-btn-active' : ''
+              }`}
+              onClick={() => updatePane(pane.id, { invertScale: !pane.invertScale })}
+              title="Invert Scale (Alt+I)"
+              data-testid="invert-scale-btn"
+            >
+              inv
             </button>
           </div>
         </div>

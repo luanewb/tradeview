@@ -338,6 +338,19 @@ export const App: React.FC = () => {
           sourcePaneId: active.id,
         });
       } else if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        (e.key.toLowerCase() === 'i' || e.code === 'KeyI')
+      ) {
+        e.preventDefault();
+        const state = useTradeStore.getState();
+        const active = state.panes.find((p) => p.id === state.activePaneId) ?? state.panes[0];
+        if (active) {
+          state.updatePane(active.id, { invertScale: !active.invertScale });
+        }
+      } else if (
         !e.defaultPrevented &&
         !e.ctrlKey &&
         !e.metaKey &&

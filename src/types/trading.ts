@@ -335,6 +335,7 @@ export interface ChartPaneConfig {
   logScale: boolean;
   percentScale: boolean;
   autoScale: boolean;
+  invertScale: boolean;
 }
 
 export interface TickerData {

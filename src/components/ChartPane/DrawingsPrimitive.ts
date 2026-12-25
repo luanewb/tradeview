@@ -1097,8 +1097,9 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       const midX = x + w / 2;
       const barCount = Math.round(Math.abs(d.points[1].time - d.points[0].time) / stepSec);
       const dur = formatDuration(d.points[1].time - d.points[0].time);
-      const labelY = isUp ? Math.max(28, y - 8) : Math.min(height - 34, y + h + 8);
-      const boxY = isUp ? labelY - 38 : labelY;
+      const badgeAbove = p2.y <= p1.y;
+      const labelY = badgeAbove ? Math.max(28, y - 8) : Math.min(height - 34, y + h + 8);
+      const boxY = badgeAbove ? labelY - 38 : labelY;
       const badgeX = Math.max(6, Math.min(width - 156, midX - 75));
       const badgeY = Math.max(4, Math.min(height - 44, boxY));
       const textCenterX = Math.max(81, Math.min(width - 81, midX));
@@ -1151,7 +1152,6 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       const entryPt = d.points[0];
       const tpPt = d.points[1];
       const slPt = d.points[2];
-      const isLong = d.tool === 'long_position';
       const x1 = Math.min(coords[0].x, coords[1].x);
       const x2 = Math.max(coords[0].x, coords[1].x);
       const boxW = Math.max(12, x2 - x1);
@@ -1362,9 +1362,9 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
           midBorder = activeBorder;
         }
 
-        drawPill(tpText, isLong ? yTp - 14 : yTp + 14, profitColor, getContrastTextColor(profitColor));
+        drawPill(tpText, yTp < yEntry ? yTp - 14 : yTp + 14, profitColor, getContrastTextColor(profitColor));
         drawTwoLineBadge(midLine1, rrLine, yEntry, midBg, midFg, midBorder);
-        drawPill(slText, isLong ? ySl + 14 : ySl - 14, stopColor, getContrastTextColor(stopColor));
+        drawPill(slText, ySl < yEntry ? ySl - 14 : ySl + 14, stopColor, getContrastTextColor(stopColor));
       }
       ctx.restore();
 

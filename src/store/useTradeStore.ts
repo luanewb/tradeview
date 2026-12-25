@@ -228,6 +228,7 @@ function cloneIndicator(ind: IndicatorConfig): IndicatorConfig {
 function clonePanes(panes: ChartPaneConfig[]): ChartPaneConfig[] {
   return panes.map((p) => ({
     ...p,
+    invertScale: Boolean(p.invertScale),
     indicators: p.indicators.map(cloneIndicator),
   }));
 }
@@ -1156,6 +1157,7 @@ export const useTradeStore = create<TradeStore>()(
           logScale: Boolean(p.logScale),
           percentScale: Boolean(p.percentScale),
           autoScale: p.autoScale !== undefined ? Boolean(p.autoScale) : true,
+          invertScale: Boolean(p.invertScale),
         }));
         const nextActivePaneId =
           payload.activePaneId && normalizedPanes.some((p) => p.id === payload.activePaneId)
@@ -2654,6 +2656,7 @@ export const useTradeStore = create<TradeStore>()(
           merged.activeLayoutId = merged.savedLayouts[0].id;
         }
         const urlLayoutId = getLayoutIdFromUrl();
+        let panesNormalized = false;
         if (urlLayoutId) {
           const target = merged.savedLayouts.find((l) => l.id === urlLayoutId);
           if (target) {
@@ -2667,7 +2670,11 @@ export const useTradeStore = create<TradeStore>()(
             merged.panes = nextPanes;
             merged.activePaneId = nextActivePaneId;
             merged.drawings = cloneDrawings(target.drawings);
+            panesNormalized = true;
           }
+        }
+        if (!panesNormalized && Array.isArray(merged.panes)) {
+          merged.panes = clonePanes(merged.panes.length > 0 ? merged.panes : DEFAULT_PANES);
         }
         if (typeof persisted.layoutAutosave !== 'boolean') {
           merged.layoutAutosave = true;
