@@ -1,3 +1,4 @@
+import { DRAWING_TOOL_NAMES } from '../constants/drawingTools';
 import type {
   AlertCondition,
   AlertTriggerFrequency,
@@ -103,7 +104,7 @@ export function getDrawingToolAlertLabel(tool?: Exclude<DrawingTool, 'cursor'>):
     case 'rectangle':
       return 'rectangle';
     default:
-      return 'line';
+      return (tool && DRAWING_TOOL_NAMES[tool]?.toLowerCase()) || 'line';
   }
 }
 

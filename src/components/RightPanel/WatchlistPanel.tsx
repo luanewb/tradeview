@@ -1,15 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  ChevronDown,
-  ChevronRight,
   Copy,
   Eraser,
   FolderOpen,
   ListPlus,
   Pencil,
   Rows3,
-  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -25,6 +22,9 @@ import {
   TvChevronUpIcon,
   TvMoreIcon,
   TvPlusIcon,
+  TvSectionChevronDownIcon,
+  TvSectionChevronRightIcon,
+  TvWatchlistTrashIcon,
 } from '../icons/TvIcons';
 
 type PromptMode = 'create' | 'rename' | 'copy' | null;
@@ -835,7 +835,7 @@ export const WatchlistPanel: React.FC = () => {
                       }
                     )
                   }
-                  className={`group/sec relative flex cursor-grab items-center justify-between px-2.5 py-[5px] text-[11px] font-normal leading-[16px] tracking-wider hover:bg-[var(--tv-bg-hover)] active:cursor-grabbing ${
+                  className={`group/sec relative flex min-h-[32px] cursor-grab items-center justify-between px-2.5 py-[4px] text-[12px] font-normal leading-[18px] tracking-wider hover:bg-[var(--tv-bg-hover)] active:cursor-grabbing ${
                     isBeingDragged ? 'select-none opacity-35' : ''
                   }`}
                   style={{
@@ -855,14 +855,18 @@ export const WatchlistPanel: React.FC = () => {
                       />
                     </div>
                   )}
-                  <div className="flex min-w-0 flex-1 items-center gap-1">
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
                     <button
                       type="button"
-                      className="flex h-4 w-4 shrink-0 items-center justify-center"
+                      className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[6px] bg-[var(--tv-bg-hover)]/70 transition-colors hover:bg-[var(--tv-bg-active)] hover:text-[var(--tv-text-bright)]"
                       onClick={() => toggleSectionCollapsed(activeList.id, item.id)}
                       title={item.collapsed ? 'Expand section' : 'Collapse section'}
                     >
-                      {item.collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                      {item.collapsed ? (
+                        <TvSectionChevronRightIcon size={16} />
+                      ) : (
+                        <TvSectionChevronDownIcon size={16} />
+                      )}
                     </button>
                     {isEditing ? (
                       <input
@@ -903,24 +907,26 @@ export const WatchlistPanel: React.FC = () => {
                     )}
                   </div>
                   {!isEditing && (
-                    <div className="hidden items-center gap-0.5 group-hover/sec:flex">
+                    <div className="hidden items-center gap-1 group-hover/sec:flex">
                       <button
-                        className="rounded p-0.5 hover:bg-[var(--tv-bg-elevated)]"
+                        type="button"
+                        className="flex h-[24px] w-[24px] items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--tv-bg-active)] hover:text-[var(--tv-text-bright)]"
                         onClick={() => {
                           setEditingSectionId(item.id);
                           setEditingSectionVal(item.title);
                         }}
                         title="Rename section"
                       >
-                        <Pencil size={11} />
+                        <Pencil size={14} />
                       </button>
                       <button
-                        className="rounded p-0.5 hover:bg-[var(--tv-bg-elevated)]"
-                        style={{ color: 'var(--tv-down)' }}
+                        type="button"
+                        className="flex h-[24px] w-[24px] items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--tv-bg-active)] hover:text-[var(--tv-text-white)]"
+                        style={{ color: 'var(--tv-text-primary)' }}
                         onClick={() => removeSection(activeList.id, item.id)}
                         title="Remove section"
                       >
-                        <Trash2 size={11} />
+                        <TvWatchlistTrashIcon size={18} />
                       </button>
                     </div>
                   )}
@@ -974,7 +980,7 @@ export const WatchlistPanel: React.FC = () => {
                     }
                   )
                 }
-                className={`group relative grid h-[29px] cursor-pointer ${gridCols} items-center gap-1.5 px-3 text-[14px] font-normal leading-[18px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)] ${
+                className={`group relative grid h-[31px] cursor-pointer ${gridCols} items-center gap-1.5 px-3 text-[14px] font-normal leading-[18px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)] ${
                   isBeingDragged ? 'select-none opacity-35' : ''
                 }`}
                 style={{
@@ -1035,15 +1041,19 @@ export const WatchlistPanel: React.FC = () => {
                   {chgPercentText}
                 </span>
                 <button
-                  className="absolute right-1 hidden rounded p-0.5 hover:bg-[var(--tv-bg-elevated)] group-hover:flex"
-                  style={{ color: 'var(--tv-text-secondary)' }}
+                  type="button"
+                  className="absolute right-[4px] top-1/2 z-10 hidden h-[24px] w-[24px] -translate-y-1/2 items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--tv-bg-active-hover)] group-hover:flex"
+                  style={{
+                    backgroundColor: 'var(--tv-bg-active)',
+                    color: 'var(--tv-text-bright)',
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     removeFromWatchlist(sym);
                   }}
                   title="Remove"
                 >
-                  <X size={12} />
+                  <TvWatchlistTrashIcon size={18} />
                 </button>
                 {showBottomIndicator && (
                   <div
@@ -1078,13 +1088,13 @@ export const WatchlistPanel: React.FC = () => {
         >
           {dragState.preview.type === 'section' ? (
             <div
-              className="flex items-center gap-1 px-2.5 py-[6px] text-[10.5px] font-semibold uppercase tracking-wider"
+              className="flex items-center gap-2 px-2.5 py-[6px] text-[11px] font-semibold uppercase tracking-wider"
               style={{ color: 'var(--tv-text-bright)' }}
             >
               {dragState.preview.collapsed ? (
-                <ChevronRight size={12} />
+                <TvSectionChevronRightIcon size={15} />
               ) : (
-                <ChevronDown size={12} />
+                <TvSectionChevronDownIcon size={15} />
               )}
               <span className="truncate">{dragState.preview.title}</span>
             </div>

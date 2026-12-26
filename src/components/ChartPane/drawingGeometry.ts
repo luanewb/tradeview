@@ -701,6 +701,19 @@ export function getHandlePositions(
   vpMidY?: number
 ): HandlePos[] {
   if (coords.length === 0) return [];
+  if (d.tool === 'brush' || d.tool === 'highlighter' || d.tool === 'text') {
+    return [];
+  }
+  if (d.tool === 'arrow_mark_up' || d.tool === 'arrow_mark_down') {
+    return [{ x: coords[0].x, y: coords[0].y, idx: 0, cursor: 'move' }];
+  }
+  if (d.tool === 'circle') {
+    const out: HandlePos[] = [{ x: coords[0].x, y: coords[0].y, idx: 0, cursor: 'move' }];
+    if (coords.length >= 2) {
+      out.push({ x: coords[1].x, y: coords[1].y, idx: 1, cursor: 'grab' });
+    }
+    return out;
+  }
   if (d.tool === 'hline') {
     return [
       {
@@ -716,9 +729,6 @@ export function getHandlePositions(
   }
   if (d.tool === 'vline') {
     return [{ x: coords[0].x, y: height / 2, idx: 0, cursor: 'ew-resize' }];
-  }
-  if (d.tool === 'text') {
-    return [];
   }
   if (d.tool === 'long_position' || d.tool === 'short_position') {
     if (coords.length < 3) return [];
@@ -803,6 +813,115 @@ export function pointInTriangle(px: number, py: number, a: XY, b: XY, c: XY): bo
   return u >= 0 && v >= 0 && u + v <= 1;
 }
 
+export function getRotatedRectCorners(p1: XY, p2: XY, p3: XY): [XY, XY, XY, XY] {
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) {
+    return [p1, p2, p3, p3];
+  }
+  const nx = -dy / len;
+  const ny = dx / len;
+  const proj = (p3.x - p1.x) * nx + (p3.y - p1.y) * ny;
+  const perpX = nx * proj;
+  const perpY = ny * proj;
+  return [
+    p1,
+    p2,
+    { x: p2.x + perpX, y: p2.y + perpY },
+    { x: p1.x + perpX, y: p1.y + perpY },
+  ];
+}
+
+export function getEllipseParams(
+  p1: XY,
+  p2: XY,
+  p3?: XY
+): { cx: number; cy: number; rx: number; ry: number; angle: number } {
+  const cx = (p1.x + p2.x) / 2;
+  const cy = (p1.y + p2.y) / 2;
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  const rx = len / 2;
+  const angle = Math.atan2(dy, dx);
+  if (!p3 || len < 1e-6) {
+    return { cx, cy, rx, ry: Math.max(2, rx * 0.5), angle };
+  }
+  const nx = -dy / len;
+  const ny = dx / len;
+  const ry = Math.abs((p3.x - cx) * nx + (p3.y - cy) * ny);
+  return { cx, cy, rx, ry, angle };
+}
+
+export function getQuadControlThroughMid(p1: XY, p2: XY, pMid: XY): XY {
+  return {
+    x: 2 * pMid.x - 0.5 * (p1.x + p2.x),
+    y: 2 * pMid.y - 0.5 * (p1.y + p2.y),
+  };
+}
+
+export function sampleQuadBezier(p1: XY, cp: XY, p2: XY, steps = 32): XY[] {
+  const pts: XY[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    pts.push({
+      x: mt * mt * p1.x + 2 * mt * t * cp.x + t * t * p2.x,
+      y: mt * mt * p1.y + 2 * mt * t * cp.y + t * t * p2.y,
+    });
+  }
+  return pts;
+}
+
+export function sampleCubicBezier(p1: XY, cp1: XY, cp2: XY, p2: XY, steps = 36): XY[] {
+  const pts: XY[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    const mt2 = mt * mt;
+    const t2 = t * t;
+    pts.push({
+      x: mt2 * mt * p1.x + 3 * mt2 * t * cp1.x + 3 * mt * t2 * cp2.x + t2 * t * p2.x,
+      y: mt2 * mt * p1.y + 3 * mt2 * t * cp1.y + 3 * mt * t2 * cp2.y + t2 * t * p2.y,
+    });
+  }
+  return pts;
+}
+
+export function getDefaultDoubleCurveControlXY(p1: XY, p2: XY): [XY, XY] {
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) {
+    return [
+      { x: p1.x, y: p1.y - 24 },
+      { x: p2.x, y: p2.y + 24 },
+    ];
+  }
+  const nx = -dy / len;
+  const ny = dx / len;
+  const offset = Math.max(18, len * 0.25);
+  return [
+    { x: p1.x + dx / 3 + nx * offset, y: p1.y + dy / 3 + ny * offset },
+    { x: p1.x + (2 * dx) / 3 - nx * offset, y: p1.y + (2 * dy) / 3 - ny * offset },
+  ];
+}
+
+export function pointInPolygon(px: number, py: number, poly: XY[]): boolean {
+  if (poly.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi || 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
 function getDrawingBodyHitDistance(
   x: number,
   y: number,
@@ -835,6 +954,14 @@ function getDrawingBodyHitDistance(
     const p = coords[0];
     const dist = Math.min(Math.abs(y - p.y), Math.abs(x - p.x));
     return dist <= 7 ? dist : null;
+  }
+  if (d.tool === 'arrow_mark_up') {
+    const p = coords[0];
+    return pointInRect(x, y, p.x - 12, p.y - 2, 24, 30) ? 1 : null;
+  }
+  if (d.tool === 'arrow_mark_down') {
+    const p = coords[0];
+    return pointInRect(x, y, p.x - 12, p.y - 28, 24, 30) ? 1 : null;
   }
   if (d.tool === 'text') {
     const p = coords[0];
@@ -928,6 +1055,147 @@ function getDrawingBodyHitDistance(
     const rw = Math.max(8, xRight - xLeft);
     const rh = Math.max(8, Math.abs(p2.y - p1.y));
     return pointInRect(x, y, rx - 4, ry - 4, rw + 8, rh + 8) ? 2 : null;
+  }
+
+  if (d.tool === 'brush' || d.tool === 'highlighter') {
+    let best = Infinity;
+    for (let i = 0; i < coords.length - 1; i++) {
+      best = Math.min(
+        best,
+        distToSegment(x, y, coords[i].x, coords[i].y, coords[i + 1].x, coords[i + 1].y)
+      );
+    }
+    const threshold = Math.max(8, d.lineWidth / 2 + 4);
+    return best <= threshold ? best : null;
+  }
+
+  if (d.tool === 'arrow' || d.tool === 'arrow_marker') {
+    const extLeft = d.tool === 'arrow' && Boolean(d.extendLeft);
+    const extRight = d.tool === 'arrow' && Boolean(d.extendRight);
+    const ext = extendLine(p1, p2, width, height, extLeft, extRight);
+    const dist = distToSegment(x, y, ext.x1, ext.y1, ext.x2, ext.y2);
+    return dist <= 8 ? dist : null;
+  }
+
+  if (d.tool === 'rotated_rectangle') {
+    const p3 = coords[2];
+    const corners = getRotatedRectCorners(p1, p2, p3);
+    if (pointInPolygon(x, y, corners)) return 2;
+    let best = Infinity;
+    for (let i = 0; i < 4; i++) {
+      const a = corners[i];
+      const b = corners[(i + 1) % 4];
+      best = Math.min(best, distToSegment(x, y, a.x, a.y, b.x, b.y));
+    }
+    return best <= 7 ? best : null;
+  }
+
+  if (d.tool === 'circle') {
+    const r = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const dist = Math.hypot(x - p1.x, y - p1.y);
+    if (dist <= r + 6) {
+      return Math.abs(dist - r) <= 7 ? Math.abs(dist - r) : 3;
+    }
+    return null;
+  }
+
+  if (d.tool === 'ellipse') {
+    const { cx, cy, rx, ry, angle } = getEllipseParams(p1, p2, coords[2]);
+    if (rx < 2 || ry < 2) {
+      const dist = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+      return dist <= 7 ? dist : null;
+    }
+    const cos = Math.cos(-angle);
+    const sin = Math.sin(-angle);
+    const dx = x - cx;
+    const dy = y - cy;
+    const ux = dx * cos - dy * sin;
+    const uy = dx * sin + dy * cos;
+    const norm = (ux * ux) / (rx * rx) + (uy * uy) / (ry * ry);
+    if (norm <= 1.15) {
+      return Math.abs(Math.sqrt(norm) - 1) < 0.12 ? 1 : 3;
+    }
+    return null;
+  }
+
+  if (d.tool === 'triangle') {
+    const p3 = coords[2];
+    if (pointInTriangle(x, y, p1, p2, p3)) return 2;
+    const edgeDist = Math.min(
+      distToSegment(x, y, p1.x, p1.y, p2.x, p2.y),
+      distToSegment(x, y, p2.x, p2.y, p3.x, p3.y),
+      distToSegment(x, y, p3.x, p3.y, p1.x, p1.y)
+    );
+    return edgeDist <= 7 ? edgeDist : null;
+  }
+
+  if (d.tool === 'path' || d.tool === 'polyline') {
+    if (d.tool === 'polyline' && d.closed && coords.length >= 3 && pointInPolygon(x, y, coords)) {
+      return 2;
+    }
+    let best = Infinity;
+    for (let i = 0; i < coords.length - 1; i++) {
+      best = Math.min(
+        best,
+        distToSegment(x, y, coords[i].x, coords[i].y, coords[i + 1].x, coords[i + 1].y)
+      );
+    }
+    if (d.tool === 'polyline' && d.closed && coords.length >= 3) {
+      best = Math.min(
+        best,
+        distToSegment(x, y, coords[coords.length - 1].x, coords[coords.length - 1].y, coords[0].x, coords[0].y)
+      );
+    }
+    return best <= 7 ? best : null;
+  }
+
+  if (d.tool === 'arc') {
+    const p3 = coords[2];
+    const cp = getQuadControlThroughMid(p1, p2, p3);
+    const sampled = sampleQuadBezier(p1, cp, p2, 32);
+    if (pointInPolygon(x, y, sampled)) return 2;
+    let best = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+    for (let i = 0; i < sampled.length - 1; i++) {
+      best = Math.min(
+        best,
+        distToSegment(x, y, sampled[i].x, sampled[i].y, sampled[i + 1].x, sampled[i + 1].y)
+      );
+    }
+    return best <= 7 ? best : null;
+  }
+
+  if (d.tool === 'curve') {
+    const p3 = coords[2];
+    const cp = getQuadControlThroughMid(p1, p2, p3);
+    const sampled = sampleQuadBezier(p1, cp, p2, 32);
+    let best = Infinity;
+    for (let i = 0; i < sampled.length - 1; i++) {
+      best = Math.min(
+        best,
+        distToSegment(x, y, sampled[i].x, sampled[i].y, sampled[i + 1].x, sampled[i + 1].y)
+      );
+    }
+    return best <= 8 ? best : null;
+  }
+
+  if (d.tool === 'double_curve') {
+    let cp1: XY;
+    let cp2: XY;
+    if (coords.length >= 4) {
+      cp1 = coords[2];
+      cp2 = coords[3];
+    } else {
+      [cp1, cp2] = getDefaultDoubleCurveControlXY(p1, p2);
+    }
+    const sampled = sampleCubicBezier(p1, cp1, cp2, p2, 36);
+    let best = Infinity;
+    for (let i = 0; i < sampled.length - 1; i++) {
+      best = Math.min(
+        best,
+        distToSegment(x, y, sampled[i].x, sampled[i].y, sampled[i + 1].x, sampled[i + 1].y)
+      );
+    }
+    return best <= 8 ? best : null;
   }
 
   if (d.tool === 'rectangle' || d.tool === 'measure' || d.tool === 'date_range') {

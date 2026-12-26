@@ -488,7 +488,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
           <span
             className="inline-block w-[12px] rounded-full"
             style={{
-              height: `${Math.max(1, Math.min(4, Math.round(drawing.lineWidth)))}px`,
+              height: `${Math.max(1, Math.min(8, Math.round(drawing.lineWidth)))}px`,
               backgroundColor: 'var(--tv-text-primary)',
             }}
           />
@@ -503,7 +503,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
               boxShadow: 'var(--tv-shadow)',
             }}
           >
-            {[1, 2, 3, 4].map((w) => (
+            {(drawing.tool === 'highlighter' ? [8, 12, 16, 24] : [1, 2, 3, 4]).map((w) => (
               <button
                 key={w}
                 type="button"
@@ -521,7 +521,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
               >
                 <span
                   className="inline-block w-[32px] rounded-full"
-                  style={{ height: `${w}px`, backgroundColor: 'currentColor' }}
+                  style={{ height: `${Math.min(8, w)}px`, backgroundColor: 'currentColor' }}
                 />
                 <span className="tabular-nums">{w}px</span>
               </button>

@@ -186,11 +186,12 @@ export const FibRetracementIcon: React.FC<IconProps> = ({ size = 28, className }
 );
 
 export const RectangleIcon: React.FC<IconProps> = ({ size = 28, className }) => (
-  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M8.1 7.5H22V18.4" />
-    <path d="M6 9.6V20.5H19.9" />
-    <circle cx="6" cy="7.5" r="2.1" fill="none" />
-    <circle cx="22" cy="20.5" r="2.1" fill="none" />
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M8.1 7H19.9M21.5 8.6V19.4M19.9 21H8.1M6.5 19.4V8.6" />
+    <circle cx="6.5" cy="7" r="1.7" fill="none" />
+    <circle cx="21.5" cy="7" r="1.7" fill="none" />
+    <circle cx="21.5" cy="21" r="1.7" fill="none" />
+    <circle cx="6.5" cy="21" r="1.7" fill="none" />
   </svg>
 );
 
@@ -629,5 +630,205 @@ export const VolumeProfileIcon: React.FC<IconProps> = ({ size = 28, className })
     <path d="M8.5 14.4H23" strokeWidth="2.1" />
     <path d="M8.5 17.6H17" strokeWidth="2" />
     <path d="M8.5 20.8H13.5" strokeWidth="2" />
+  </svg>
+);
+
+export const TvSectionChevronRightIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 18 18"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    stroke="currentColor"
+    strokeWidth="1.45"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M7 4.5L11.5 9L7 13.5" />
+  </svg>
+);
+
+export const TvSectionChevronDownIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 18 18"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    stroke="currentColor"
+    strokeWidth="1.45"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M4.5 7L9 11.5L13.5 7" />
+  </svg>
+);
+
+export const TvWatchlistTrashIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    className={className}
+    stroke="currentColor"
+    strokeWidth="1.4"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <path d="M5 7h14" />
+    <path d="M9.5 7V5.4a1.2 1.2 0 0 1 1.2-1.2h2.6a1.2 1.2 0 0 1 1.2 1.2V7" />
+    <path d="M7.2 7l.9 12.1a1.5 1.5 0 0 0 1.5 1.4h4.8a1.5 1.5 0 0 0 1.5-1.4L16.8 7" />
+  </svg>
+);
+
+export const BrushIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M13.5 13.5L21.6 5.4a1.6 1.6 0 0 1 2.2 2.2l-8.1 8.1" />
+    <path d="M12.3 12.3l3.4 3.4" />
+    <path d="M14.7 16.7c.7 2.4-.3 4.8-3.2 5.4-2.1.4-4.7-.1-6.5-1.1 1.6-.9 2.3-2.2 2.6-3.9.4-2.4 2.3-4.2 4.7-3.8" />
+  </svg>
+);
+
+export const HighlighterIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M16.2 4.8l7 7-8.4 8.4-7-7 8.4-8.4z" />
+    <path d="M9.2 14.6l-3.4 3.4v2.6l2.4 1.6 1.8-.4 2.6-2.6" />
+    <path d="M5.8 20.6l-1.8 1.8h6" />
+    <path d="M11.6 9.4l7 7" strokeOpacity="0.7" />
+  </svg>
+);
+
+export const ArrowMarkerIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5.5 20.5l10.2-10.2-2.4-2.4 9.2-2.4-2.4 9.2-2.4-2.4L7.5 22.5l-2-2z" />
+  </svg>
+);
+
+export const ArrowToolIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="6.2" cy="21.8" r="1.7" fill="none" />
+    <circle cx="21.8" cy="6.2" r="1.7" fill="none" />
+    <path d="M7.5 20.5L20.5 7.5" />
+    <path d="M14.2 8.2L20.5 7.5L19.8 13.8" />
+  </svg>
+);
+
+export const ArrowMarkUpIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M14 5.5l7.5 8h-4.3v8.5h-6.4v-8.5H6.5L14 5.5z" />
+  </svg>
+);
+
+export const ArrowMarkDownIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M14 22.5l7.5-8h-4.3V6h-6.4v8.5H6.5l7.5 8z" />
+  </svg>
+);
+
+export const RotatedRectangleIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M15.8 7.2L6.8 16.2" />
+    <path d="M18.2 7.2L21.8 10.8" />
+    <path d="M21.8 13.2L12.8 22.2" />
+    <path d="M10.4 22.2L6.8 18.6" />
+    <circle cx="17" cy="6" r="1.65" fill="none" />
+    <circle cx="23" cy="12" r="1.65" fill="none" />
+    <circle cx="11.6" cy="23.4" r="1.65" fill="none" />
+    <circle cx="5.6" cy="17.4" r="1.65" fill="none" />
+    <circle cx="11.3" cy="11.7" r="1.35" fill="none" />
+    <circle cx="17.3" cy="17.7" r="1.35" fill="none" />
+  </svg>
+);
+
+export const PathIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.4 19.3L9.8 13.9" />
+    <path d="M12 13.9L14.8 16.7" />
+    <path d="M17.2 16.4L21.8 9.2" />
+    <path d="M18.4 9.5L22.2 8.5L22.6 12.4" />
+    <circle cx="5.5" cy="20.7" r="1.65" fill="none" />
+    <circle cx="10.8" cy="12.6" r="1.65" fill="none" />
+    <circle cx="16.1" cy="17.8" r="1.65" fill="none" />
+  </svg>
+);
+
+export const CircleIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round">
+    <circle cx="13.5" cy="14" r="8.2" />
+    <circle cx="13.5" cy="14" r="1.3" fill="currentColor" stroke="none" />
+    <circle cx="21.7" cy="14" r="1.7" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const EllipseIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round">
+    <ellipse cx="14" cy="14" rx="8.6" ry="5.6" />
+    <circle cx="14" cy="8.4" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="14" cy="19.6" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="5.4" cy="14" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="22.6" cy="14" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const PolylineIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.8 18.6L8.2 12.2" />
+    <path d="M10.1 10.7L15.6 11.4" />
+    <path d="M17.2 10.1L19.4 6.9" />
+    <path d="M21 7.6L21.9 13.8" />
+    <path d="M20.4 16.4L15.9 18.1" />
+    <path d="M15.4 20.1L17.4 22.1" />
+    <circle cx="6.4" cy="20.2" r="1.55" fill="none" />
+    <circle cx="8.5" cy="10.6" r="1.55" fill="none" />
+    <circle cx="17.1" cy="11.6" r="1.55" fill="none" />
+    <circle cx="20.2" cy="5.7" r="1.55" fill="none" />
+    <circle cx="22.1" cy="15.4" r="1.55" fill="none" />
+    <circle cx="14.4" cy="18.8" r="1.55" fill="none" />
+    <circle cx="18.5" cy="23.2" r="1.55" fill="none" />
+  </svg>
+);
+
+export const TriangleIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M8.8 8.3L20.3 19.8" />
+    <path d="M7.6 8.9V19.3" />
+    <path d="M9.3 21H19.8" />
+    <circle cx="7.6" cy="7.2" r="1.7" fill="none" />
+    <circle cx="7.6" cy="21" r="1.7" fill="none" />
+    <circle cx="21.5" cy="21" r="1.7" fill="none" />
+  </svg>
+);
+
+export const ArcIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M8.1 19.9L19.9 8.1" />
+    <path d="M7.6 19.5C6.8 13.8 10.6 9.3 16.2 8.2" />
+    <path d="M18.6 7.8L19.6 7.6" />
+    <circle cx="6.8" cy="21.1" r="1.65" fill="none" />
+    <circle cx="21.1" cy="6.8" r="1.65" fill="none" />
+    <circle cx="11.2" cy="11.2" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const CurveIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round">
+    <path d="M6.6 19.8C7.4 13.6 11.4 9.2 19.7 8.1" />
+    <circle cx="6.4" cy="21.5" r="1.65" fill="none" />
+    <circle cx="21.4" cy="7.8" r="1.65" fill="none" />
+    <circle cx="11.2" cy="11.4" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const DoubleCurveIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round">
+    <path d="M7 11.5C6.2 5.4 14.5 5 14 14C13.5 23 21.8 22.6 21 16.5" />
+    <circle cx="7.4" cy="13.2" r="1.6" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="20.6" cy="14.8" r="1.6" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="14" cy="14" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
   </svg>
 );

@@ -190,7 +190,22 @@ export type DrawingTool =
   | 'hray'
   | 'vline'
   | 'crossline'
+  | 'brush'
+  | 'highlighter'
+  | 'arrow_marker'
+  | 'arrow'
+  | 'arrow_mark_up'
+  | 'arrow_mark_down'
   | 'rectangle'
+  | 'rotated_rectangle'
+  | 'path'
+  | 'circle'
+  | 'ellipse'
+  | 'polyline'
+  | 'triangle'
+  | 'arc'
+  | 'curve'
+  | 'double_curve'
   | 'fibonacci'
   | 'fib_extension'
   | 'fib_channel'
@@ -322,6 +337,7 @@ export interface DrawingObject {
   vpShowPoc?: boolean; // default true
   vpShowVa?: boolean; // default true
   visibility?: DrawingVisibility;
+  closed?: boolean;
   visible: boolean;
   locked: boolean;
 }

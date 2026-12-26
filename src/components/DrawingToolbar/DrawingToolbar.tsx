@@ -1,12 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { isFibGannTool, isProjectionGroupTool } from '../../constants/drawingTools';
+import {
+  isFibGannTool,
+  isGeometricGroupTool,
+  isProjectionGroupTool,
+} from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { DrawingTool, FavoriteDrawingTool } from '../../types/trading';
 import {
+  ArcIcon,
+  ArrowMarkDownIcon,
+  ArrowMarkerIcon,
+  ArrowMarkUpIcon,
+  ArrowToolIcon,
+  BrushIcon,
+  CircleIcon,
   CrossLineIcon,
   CrosshairIcon,
+  CurveIcon,
   DateRangeIcon,
+  DoubleCurveIcon,
+  EllipseIcon,
   ExtendedLineIcon,
   EyeIcon,
   FibArcsIcon,
@@ -23,6 +37,7 @@ import {
   GannFanIcon,
   GannSquareFixedIcon,
   GannSquareIcon,
+  HighlighterIcon,
   HorizontalLineIcon,
   HorizontalRayIcon,
   InfoLineIcon,
@@ -30,10 +45,13 @@ import {
   LongPositionIcon,
   MagnetIcon,
   MeasureIcon,
+  PathIcon,
   PitchfanIcon,
+  PolylineIcon,
   PriceRangeIcon,
   RayIcon,
   RectangleIcon,
+  RotatedRectangleIcon,
   ShortPositionIcon,
   StarIcon,
   StayInDrawingIcon,
@@ -41,6 +59,7 @@ import {
   TrashIcon,
   TrendAngleIcon,
   TrendLineIcon,
+  TriangleIcon,
   TvChevronRightSmallIcon,
   VerticalLineIcon,
   VolumeProfileIcon,
@@ -108,6 +127,37 @@ const ALL_PROJECTION_ITEMS: FlyoutToolItem[] = [
   ...VOLUME_MENU_ITEMS,
 ];
 
+const BRUSH_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'brush', label: 'Brush', renderIcon: (s) => <BrushIcon size={s} /> },
+  { tool: 'highlighter', label: 'Highlighter', renderIcon: (s) => <HighlighterIcon size={s} /> },
+];
+
+const ARROW_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'arrow_marker', label: 'Arrow marker', renderIcon: (s) => <ArrowMarkerIcon size={s} /> },
+  { tool: 'arrow', label: 'Arrow', renderIcon: (s) => <ArrowToolIcon size={s} /> },
+  { tool: 'arrow_mark_up', label: 'Arrow mark up', renderIcon: (s) => <ArrowMarkUpIcon size={s} /> },
+  { tool: 'arrow_mark_down', label: 'Arrow mark down', renderIcon: (s) => <ArrowMarkDownIcon size={s} /> },
+];
+
+const SHAPE_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'rectangle', label: 'Rectangle', shortcut: 'Alt + Shift + R', renderIcon: (s) => <RectangleIcon size={s} /> },
+  { tool: 'rotated_rectangle', label: 'Rotated rectangle', renderIcon: (s) => <RotatedRectangleIcon size={s} /> },
+  { tool: 'path', label: 'Path', renderIcon: (s) => <PathIcon size={s} /> },
+  { tool: 'circle', label: 'Circle', renderIcon: (s) => <CircleIcon size={s} /> },
+  { tool: 'ellipse', label: 'Ellipse', renderIcon: (s) => <EllipseIcon size={s} /> },
+  { tool: 'polyline', label: 'Polyline', renderIcon: (s) => <PolylineIcon size={s} /> },
+  { tool: 'triangle', label: 'Triangle', renderIcon: (s) => <TriangleIcon size={s} /> },
+  { tool: 'arc', label: 'Arc', renderIcon: (s) => <ArcIcon size={s} /> },
+  { tool: 'curve', label: 'Curve', renderIcon: (s) => <CurveIcon size={s} /> },
+  { tool: 'double_curve', label: 'Double curve', renderIcon: (s) => <DoubleCurveIcon size={s} /> },
+];
+
+const ALL_GEOMETRIC_ITEMS: FlyoutToolItem[] = [
+  ...BRUSH_MENU_ITEMS,
+  ...ARROW_MENU_ITEMS,
+  ...SHAPE_MENU_ITEMS,
+];
+
 export const DrawingToolbar: React.FC = () => {
   const {
     activeTool,
@@ -161,7 +211,10 @@ export const DrawingToolbar: React.FC = () => {
   const [lastLineTool, setLastLineTool] = useState<DrawingTool>('trendline');
   const [lastFibGannTool, setLastFibGannTool] = useState<DrawingTool>('fibonacci');
   const [lastProjectionTool, setLastProjectionTool] = useState<DrawingTool>('long_position');
-  const [openFlyout, setOpenFlyout] = useState<'lines' | 'fibgann' | 'projection' | 'magnet' | 'trash' | null>(null);
+  const [lastGeometricTool, setLastGeometricTool] = useState<DrawingTool>('brush');
+  const [openFlyout, setOpenFlyout] = useState<
+    'lines' | 'fibgann' | 'projection' | 'geometric' | 'magnet' | 'trash' | null
+  >(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -171,6 +224,8 @@ export const DrawingToolbar: React.FC = () => {
       setLastFibGannTool(activeTool);
     } else if (isProjectionGroupTool(activeTool)) {
       setLastProjectionTool(activeTool);
+    } else if (isGeometricGroupTool(activeTool)) {
+      setLastGeometricTool(activeTool);
     }
   }, [activeTool]);
 
@@ -196,8 +251,12 @@ export const DrawingToolbar: React.FC = () => {
   const projectionIcon = projectionMeta ? projectionMeta.renderIcon(28) : <LongPositionIcon size={28} />;
   const isProjectionActive = isProjectionGroupTool(activeTool);
 
+  const geometricMeta = ALL_GEOMETRIC_ITEMS.find((l) => l.tool === lastGeometricTool);
+  const geometricIcon = geometricMeta ? geometricMeta.renderIcon(28) : <BrushIcon size={28} />;
+  const isGeometricActive = isGeometricGroupTool(activeTool);
+
   const btnCls = (active: boolean) =>
-    `tv-btn tv-tool-btn relative h-[34px] w-[34px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`;
+    `tv-btn tv-tool-btn relative h-[36px] w-[36px] rounded-[6px] ${active ? 'tv-tool-active' : ''}`;
 
   const renderFlyoutRow = (item: FlyoutToolItem, onPick: () => void, testIdPrefix: string) => {
     const isFav = favoriteTools.includes(item.tool);
@@ -205,14 +264,14 @@ export const DrawingToolbar: React.FC = () => {
     return (
       <div
         key={item.tool}
-        className="group/row flex cursor-pointer items-center gap-2.5 px-3 py-[6px] text-[14px] font-normal transition-colors hover:bg-[var(--tv-bg-hover)]"
+        className="group/row flex cursor-pointer items-center gap-3 px-3 py-[6px] text-[14px] font-normal transition-colors hover:bg-[var(--tv-bg-hover)]"
         style={{
           color: isCur ? 'var(--tv-accent)' : 'var(--tv-text-primary)',
         }}
         onClick={onPick}
         data-testid={`${testIdPrefix}-${item.tool}`}
       >
-        <span className="shrink-0">{item.renderIcon(26)}</span>
+        <span className="shrink-0">{item.renderIcon(28)}</span>
         <span className="flex-1 truncate font-normal">{item.label}</span>
         {item.shortcut && (
           <span
@@ -258,7 +317,7 @@ export const DrawingToolbar: React.FC = () => {
       }}
     >
       {/* Crosshair */}
-      <div className="flex h-[38px] w-[52px] items-center justify-center">
+      <div className="flex h-[40px] w-[52px] items-center justify-center">
         <button
           className={btnCls(activeTool === 'cursor')}
           onClick={() => setActiveTool('cursor')}
@@ -270,7 +329,7 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Trend Line Group (All 9 TradingView LINES) */}
-      <div className="group relative flex h-[38px] w-[52px] items-center justify-center">
+      <div className="group relative flex h-[40px] w-[52px] items-center justify-center">
         <button
           className={btnCls(isLineActive)}
           onClick={() => setActiveTool(lastLineTool)}
@@ -317,7 +376,7 @@ export const DrawingToolbar: React.FC = () => {
               return (
                 <div
                   key={item.tool}
-                  className="group/row flex cursor-pointer items-center gap-2.5 px-3 py-[6px] text-[14px] font-normal transition-colors hover:bg-[var(--tv-bg-hover)]"
+                  className="group/row flex cursor-pointer items-center gap-3 px-3 py-[6px] text-[14px] font-normal transition-colors hover:bg-[var(--tv-bg-hover)]"
                   style={{
                     color: isCur ? 'var(--tv-accent)' : 'var(--tv-text-primary)',
                   }}
@@ -328,7 +387,7 @@ export const DrawingToolbar: React.FC = () => {
                   }}
                   data-testid={`line-tool-${item.tool}`}
                 >
-                  <span className="shrink-0">{item.renderIcon(26)}</span>
+                  <span className="shrink-0">{item.renderIcon(28)}</span>
                   <span className="flex-1 truncate font-normal">{item.label}</span>
                   {item.shortcut && (
                     <span
@@ -363,7 +422,7 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Fib & Gann Group (11 FIBONACCI + 4 GANN) */}
-      <div className="group relative flex h-[38px] w-[52px] items-center justify-center">
+      <div className="group relative flex h-[40px] w-[52px] items-center justify-center">
         <button
           className={btnCls(isFibGannActive)}
           onClick={() => setActiveTool(lastFibGannTool)}
@@ -438,7 +497,7 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Forecasting, Measurement & Volume Profile Group */}
-      <div className="group relative flex h-[38px] w-[52px] items-center justify-center">
+      <div className="group relative flex h-[40px] w-[52px] items-center justify-center">
         <button
           className={btnCls(isProjectionActive)}
           onClick={() => setActiveTool(lastProjectionTool)}
@@ -530,21 +589,101 @@ export const DrawingToolbar: React.FC = () => {
         )}
       </div>
 
-      {/* Rectangle */}
-      <div className="flex h-[38px] w-[52px] items-center justify-center">
+      {/* Brushes, Arrows & Geometric Shapes Group (16 TradingView tools) */}
+      <div className="group relative flex h-[40px] w-[52px] items-center justify-center">
         <button
-          className={btnCls(activeTool === 'rectangle')}
-          onClick={() => setActiveTool('rectangle')}
-          onContextMenu={(e) => handleStarContext(e, 'rectangle')}
-          title="Rectangle · Right-click to ★ Favorite"
-          data-testid="tool-rectangle"
+          className={btnCls(isGeometricActive)}
+          onClick={() => setActiveTool(lastGeometricTool)}
+          title={geometricMeta?.label ?? 'Brush'}
+          data-testid="tool-geometric-group"
         >
-          <RectangleIcon size={28} />
+          {geometricIcon}
         </button>
+        <button
+          className="absolute right-[1px] flex h-[36px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-[var(--tv-bg-hover)] group-hover:opacity-100"
+          style={{
+            color: 'var(--tv-text-secondary)',
+            opacity: openFlyout === 'geometric' ? 1 : undefined,
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpenFlyout(openFlyout === 'geometric' ? null : 'geometric');
+          }}
+          title="Brushes, Arrows & Shapes menu"
+          data-testid="tool-geometric-flyout-btn"
+        >
+          <TvChevronRightSmallIcon size={8} />
+        </button>
+
+        {openFlyout === 'geometric' && (
+          <div
+            className="tv-modal-enter absolute left-[54px] top-[-60px] z-50 max-h-[calc(100vh-80px)] w-[306px] overflow-y-auto rounded-[6px] py-1.5"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border)',
+              boxShadow: 'var(--tv-shadow)',
+            }}
+            data-testid="geometric-flyout-menu"
+          >
+            <div
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
+            >
+              BRUSHES
+            </div>
+            {BRUSH_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastGeometricTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'geometric-tool'
+              )
+            )}
+            <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+            <div
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
+            >
+              ARROWS
+            </div>
+            {ARROW_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastGeometricTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'geometric-tool'
+              )
+            )}
+            <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+            <div
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
+            >
+              SHAPES
+            </div>
+            {SHAPE_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastGeometricTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'geometric-tool'
+              )
+            )}
+          </div>
+        )}
       </div>
 
       {/* Text */}
-      <div className="flex h-[38px] w-[52px] items-center justify-center">
+      <div className="flex h-[40px] w-[52px] items-center justify-center">
         <button
           className={btnCls(activeTool === 'text')}
           onClick={() => setActiveTool('text')}
@@ -559,7 +698,7 @@ export const DrawingToolbar: React.FC = () => {
       <div className="my-1.5 h-px w-[36px]" style={{ backgroundColor: 'var(--tv-border)' }} />
 
       {/* Measure */}
-      <div className="flex h-[38px] w-[52px] items-center justify-center">
+      <div className="flex h-[40px] w-[52px] items-center justify-center">
         <button
           className={btnCls(activeTool === 'measure')}
           onClick={() => setActiveTool('measure')}
@@ -574,9 +713,9 @@ export const DrawingToolbar: React.FC = () => {
       <div className="my-1.5 h-px w-[36px]" style={{ backgroundColor: 'var(--tv-border)' }} />
 
       {/* Magnet */}
-      <div className="group relative flex h-[38px] w-[52px] items-center justify-center">
+      <div className="group relative flex h-[40px] w-[52px] items-center justify-center">
         <button
-          className={`tv-btn tv-tool-btn relative h-[34px] w-[34px] rounded-[6px] ${
+          className={`tv-btn tv-tool-btn relative h-[36px] w-[36px] rounded-[6px] ${
             magnetMode ? 'tv-tool-magnet-active' : ''
           }`}
           onClick={toggleMagnetMode}
@@ -677,7 +816,7 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Stay in Drawing Mode */}
-      <div className="flex h-[38px] w-[52px] items-center justify-center">
+      <div className="flex h-[40px] w-[52px] items-center justify-center">
         <button
           className={btnCls(stayInDrawingMode)}
           onClick={toggleStayInDrawingMode}
@@ -688,7 +827,7 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Lock all drawings */}
-      <div className="flex h-[38px] w-[52px] items-center justify-center">
+      <div className="flex h-[40px] w-[52px] items-center justify-center">
         <button
           className={btnCls(lockDrawings)}
           onClick={toggleLockDrawings}
@@ -699,7 +838,7 @@ export const DrawingToolbar: React.FC = () => {
       </div>
 
       {/* Hide all drawings */}
-      <div className="flex h-[38px] w-[52px] items-center justify-center">
+      <div className="flex h-[40px] w-[52px] items-center justify-center">
         <button
           className={btnCls(hideDrawings)}
           onClick={toggleHideDrawings}
@@ -712,9 +851,9 @@ export const DrawingToolbar: React.FC = () => {
       <div className="my-1.5 h-px w-[36px]" style={{ backgroundColor: 'var(--tv-border)' }} />
 
       {/* Remove / Trash */}
-      <div className="relative flex h-[38px] w-[52px] items-center justify-center">
+      <div className="relative flex h-[40px] w-[52px] items-center justify-center">
         <button
-          className="tv-btn tv-tool-btn h-[34px] w-[34px] rounded-[6px]"
+          className="tv-btn tv-tool-btn h-[36px] w-[36px] rounded-[6px]"
           onClick={() => setOpenFlyout(openFlyout === 'trash' ? null : 'trash')}
           title="Remove objects"
         >

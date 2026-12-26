@@ -41,11 +41,67 @@ export const PROJECTION_GROUP_TOOL_IDS: FavoriteDrawingTool[] = [
   ...VOLUME_TOOL_IDS,
 ];
 
+export const BRUSH_TOOL_IDS: FavoriteDrawingTool[] = ['brush', 'highlighter'];
+
+export const ARROW_TOOL_IDS: FavoriteDrawingTool[] = [
+  'arrow_marker',
+  'arrow',
+  'arrow_mark_up',
+  'arrow_mark_down',
+];
+
+export const SHAPE_TOOL_IDS: FavoriteDrawingTool[] = [
+  'rectangle',
+  'rotated_rectangle',
+  'path',
+  'circle',
+  'ellipse',
+  'polyline',
+  'triangle',
+  'arc',
+  'curve',
+  'double_curve',
+];
+
+export const GEOMETRIC_GROUP_TOOL_IDS: FavoriteDrawingTool[] = [
+  ...BRUSH_TOOL_IDS,
+  ...ARROW_TOOL_IDS,
+  ...SHAPE_TOOL_IDS,
+];
+
 const FIB_GANN_SET = new Set<string>(FIB_GANN_TOOL_IDS);
 const PROJECTION_GROUP_SET = new Set<string>(PROJECTION_GROUP_TOOL_IDS);
+const GEOMETRIC_GROUP_SET = new Set<string>(GEOMETRIC_GROUP_TOOL_IDS);
+const FREEHAND_SET = new Set<string>(BRUSH_TOOL_IDS);
+const MULTI_POINT_SET = new Set<string>(['path', 'polyline']);
+const BACKGROUND_TOOL_SET = new Set<string>([
+  'rectangle',
+  'rotated_rectangle',
+  'circle',
+  'ellipse',
+  'triangle',
+  'arc',
+  'polyline',
+]);
 
 export function isFibGannTool(tool: DrawingTool): boolean {
   return FIB_GANN_SET.has(tool);
+}
+
+export function isGeometricGroupTool(tool: DrawingTool): boolean {
+  return GEOMETRIC_GROUP_SET.has(tool);
+}
+
+export function isFreehandTool(tool: DrawingTool): tool is 'brush' | 'highlighter' {
+  return FREEHAND_SET.has(tool);
+}
+
+export function isMultiPointTool(tool: DrawingTool): tool is 'path' | 'polyline' {
+  return MULTI_POINT_SET.has(tool);
+}
+
+export function toolSupportsBackground(tool: DrawingTool): boolean {
+  return BACKGROUND_TOOL_SET.has(tool);
 }
 
 export function isPositionTool(tool: DrawingTool): boolean {
@@ -58,7 +114,9 @@ export function isAngleSnapLineTool(tool: DrawingTool): boolean {
     tool === 'ray' ||
     tool === 'infoline' ||
     tool === 'extended' ||
-    tool === 'trendangle'
+    tool === 'trendangle' ||
+    tool === 'arrow' ||
+    tool === 'arrow_marker'
   );
 }
 
@@ -92,12 +150,19 @@ export function getRequiredPointCount(tool: Exclude<DrawingTool, 'cursor'>): 1 |
     tool === 'vline' ||
     tool === 'crossline' ||
     tool === 'text' ||
+    tool === 'arrow_mark_up' ||
+    tool === 'arrow_mark_down' ||
     tool === 'long_position' ||
     tool === 'short_position'
   ) {
     return 1;
   }
   if (
+    tool === 'rotated_rectangle' ||
+    tool === 'ellipse' ||
+    tool === 'triangle' ||
+    tool === 'arc' ||
+    tool === 'curve' ||
     tool === 'fib_extension' ||
     tool === 'fib_channel' ||
     tool === 'fib_trend_time' ||
@@ -119,7 +184,22 @@ export const DRAWING_TOOL_NAMES: Record<Exclude<DrawingTool, 'cursor'>, string> 
   hray: 'Horizontal ray',
   vline: 'Vertical line',
   crossline: 'Crossline',
+  brush: 'Brush',
+  highlighter: 'Highlighter',
+  arrow_marker: 'Arrow marker',
+  arrow: 'Arrow',
+  arrow_mark_up: 'Arrow mark up',
+  arrow_mark_down: 'Arrow mark down',
   rectangle: 'Rectangle',
+  rotated_rectangle: 'Rotated rectangle',
+  path: 'Path',
+  circle: 'Circle',
+  ellipse: 'Ellipse',
+  polyline: 'Polyline',
+  triangle: 'Triangle',
+  arc: 'Arc',
+  curve: 'Curve',
+  double_curve: 'Double curve',
   fibonacci: 'Fib retracement',
   fib_extension: 'Trend-based fib extension',
   fib_channel: 'Fib channel',
@@ -328,6 +408,7 @@ export function toolSupportsExtend(tool: DrawingTool): boolean {
     tool === 'trendline' ||
     tool === 'infoline' ||
     tool === 'trendangle' ||
+    tool === 'arrow' ||
     tool === 'fibonacci' ||
     tool === 'fib_extension' ||
     tool === 'fib_channel' ||
@@ -404,6 +485,71 @@ export function getFactoryDrawingDefaults(tool: FavoriteDrawingTool): ResolvedDr
       bgOpacity: 20,
       showLabels: true,
       showPriceLabel: true,
+    };
+  }
+  if (tool === 'highlighter') {
+    return {
+      color: '#FFEB3B',
+      opacity: 38,
+      lineWidth: 16,
+      lineStyle: 'solid',
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'brush') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'arrow_mark_up') {
+    return {
+      color: '#089981',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'arrow_mark_down') {
+    return {
+      color: '#F23645',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'arrow' || tool === 'arrow_marker') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showPriceLabel: false,
+    };
+  }
+  if (toolSupportsBackground(tool)) {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showBackground: true,
+      bgOpacity: 16,
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'path' || tool === 'curve' || tool === 'double_curve') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showPriceLabel: false,
     };
   }
   if (tool === 'text') {

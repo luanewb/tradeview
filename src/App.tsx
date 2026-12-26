@@ -383,6 +383,9 @@ export const App: React.FC = () => {
       } else if (e.altKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setActiveTool('fibonacci');
+      } else if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        setActiveTool('rectangle');
       } else if (e.altKey && e.shiftKey && e.key === 'ArrowRight') {
         e.preventDefault();
         paneRefs.current[activePaneId]?.scrollToRecent();

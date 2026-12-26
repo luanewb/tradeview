@@ -12,7 +12,12 @@ import type {
   Time,
 } from 'lightweight-charts';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
-import { getPositionRR, isFibGannTool, isPositionTool } from '../../constants/drawingTools';
+import {
+  getPositionRR,
+  isFibGannTool,
+  isGeometricGroupTool,
+  isPositionTool,
+} from '../../constants/drawingTools';
 import type {
   Candle,
   DrawingObject,
@@ -24,6 +29,7 @@ import type {
 import { formatPrice, formatVolume } from '../../utils/indicators';
 import { formatChartCrosshairTime } from '../../utils/timezones';
 import { drawFibGannCanvas } from './canvasFibGannRenderer';
+import { drawGeometricCanvas } from './canvasGeometricRenderer';
 import {
   applyColorOpacity,
   computeVolumeProfile,
@@ -920,6 +926,24 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       return;
     }
 
+    if (isGeometricGroupTool(d.tool)) {
+      drawGeometricCanvas({
+        ctx,
+        d,
+        coords,
+        width,
+        height,
+        strokeOpacity,
+        dash,
+        isSelected,
+        isDraft,
+        accentColor: palette.accent,
+        drawHandles,
+        drawOnLineText,
+      });
+      return;
+    }
+
     if (coords.length < 2) return;
 
     if (isFibGannTool(d.tool)) {
@@ -1058,27 +1082,6 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.restore();
 
       drawOnLineText(ctx, d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2);
-      drawHandles();
-      return;
-    }
-
-    if (d.tool === 'rectangle') {
-      const x = Math.min(p1.x, p2.x);
-      const y = Math.min(p1.y, p2.y);
-      const w = Math.max(2, Math.abs(p2.x - p1.x));
-      const h = Math.max(2, Math.abs(p2.y - p1.y));
-      ctx.save();
-      ctx.globalAlpha = 0.14 * strokeOpacity;
-      ctx.fillStyle = d.color;
-      ctx.fillRect(x, y, w, h);
-      ctx.globalAlpha = strokeOpacity;
-      ctx.strokeStyle = d.color;
-      ctx.lineWidth = d.lineWidth;
-      ctx.setLineDash(dash);
-      ctx.strokeRect(x, y, w, h);
-      ctx.restore();
-
-      drawOnLineText(ctx, d, x, x + w, y + h / 2);
       drawHandles();
       return;
     }

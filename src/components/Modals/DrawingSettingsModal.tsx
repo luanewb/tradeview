@@ -12,6 +12,7 @@ import {
   getResetToDefaultPatch,
   isFibGannTool,
   isPositionTool,
+  toolSupportsBackground,
   toolSupportsExtend,
   toolSupportsLevels,
   toolSupportsReverse,
@@ -157,6 +158,7 @@ export const DrawingSettingsModal: React.FC = () => {
   const isPos = isPositionTool(drawing.tool);
   const isRangeTool = drawing.tool === 'price_range' || drawing.tool === 'date_range';
   const isVp = drawing.tool === 'volume_profile';
+  const supportsBg = toolSupportsBackground(drawing.tool);
   const supportsPriceLabel =
     drawing.tool === 'hline' ||
     drawing.tool === 'hray' ||
@@ -292,10 +294,11 @@ export const DrawingSettingsModal: React.FC = () => {
                       border: '1px solid var(--tv-border-strong)',
                     }}
                   >
-                    <option value={1}>1px</option>
-                    <option value={2}>2px</option>
-                    <option value={3}>3px</option>
-                    <option value={4}>4px</option>
+                    {(drawing.tool === 'highlighter' ? [8, 12, 16, 24] : [1, 2, 3, 4]).map((w) => (
+                      <option key={w} value={w}>
+                        {w}px
+                      </option>
+                    ))}
                   </select>
                   <select
                     value={drawing.lineStyle}
@@ -329,6 +332,42 @@ export const DrawingSettingsModal: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {supportsBg && (
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={drawing.showBackground !== false}
+                      onChange={(e) =>
+                        updateDrawing(drawing.id, { showBackground: e.target.checked }, false)
+                      }
+                      className="h-4 w-4 accent-[#2962FF]"
+                    />
+                    <span>Background</span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={0}
+                      max={60}
+                      step={1}
+                      disabled={drawing.showBackground === false}
+                      value={drawing.bgOpacity ?? 16}
+                      onChange={(e) =>
+                        updateDrawing(drawing.id, { bgOpacity: Number(e.target.value) }, false)
+                      }
+                      className="w-[110px] accent-[#2962FF]"
+                    />
+                    <span
+                      className="w-[34px] text-right text-[11.5px] tabular-nums"
+                      style={{ color: 'var(--tv-text-secondary)' }}
+                    >
+                      {drawing.bgOpacity ?? 16}%
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {supportsPriceLabel && (
                 <label className="flex cursor-pointer items-center gap-2.5">
