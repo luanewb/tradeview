@@ -169,7 +169,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
   return (
     <header
       ref={menuRef}
-      className="relative z-40 flex h-[38px] w-full shrink-0 items-center justify-between pr-1"
+      className="relative z-[45] flex h-[38px] w-full shrink-0 items-center justify-between pr-1"
       style={{
         backgroundColor: 'var(--tv-bg-panel)',
         borderRadius: '4px',
