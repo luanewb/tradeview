@@ -6,6 +6,7 @@ import {
   createFreshPanes,
   createIndicatorConfig,
   createPineIndicatorConfig,
+  isOscillatorIndicator,
 } from '../constants/defaults';
 import { PINE_TEMPLATES } from '../constants/pineTemplates';
 import { extractDrawingStyleDefaults } from '../constants/drawingTools';
@@ -235,10 +236,15 @@ function cloneIndicator(ind: IndicatorConfig): IndicatorConfig {
   };
 }
 
+function hasVisibleOscillator(indicators: IndicatorConfig[]): boolean {
+  return indicators.some((ind) => ind.visible && isOscillatorIndicator(ind));
+}
+
 function clonePanes(panes: ChartPaneConfig[]): ChartPaneConfig[] {
   return panes.map((p) => ({
     ...p,
     invertScale: Boolean(p.invertScale),
+    mainPaneMaximized: Boolean(p.mainPaneMaximized),
     indicators: p.indicators.map(cloneIndicator),
   }));
 }
@@ -1438,6 +1444,7 @@ export const useTradeStore = create<TradeStore>()(
           percentScale: Boolean(p.percentScale),
           autoScale: true,
           invertScale: Boolean(p.invertScale),
+          mainPaneMaximized: Boolean(p.mainPaneMaximized),
         }));
         const nextActivePaneId =
           payload.activePaneId && normalizedPanes.some((p) => p.id === payload.activePaneId)
@@ -1537,7 +1544,11 @@ export const useTradeStore = create<TradeStore>()(
               if (type === 'VOLUME' && p.indicators.some((i) => i.type === 'VOLUME')) {
                 return p;
               }
-              return { ...p, indicators: [...p.indicators, cfg] };
+              return {
+                ...p,
+                indicators: [...p.indicators, cfg],
+                ...(isOscillatorIndicator(cfg) ? { mainPaneMaximized: false } : {}),
+              };
             }),
           })
         );
@@ -1545,41 +1556,62 @@ export const useTradeStore = create<TradeStore>()(
       updateIndicator: (paneId, indicatorId, patch) =>
         set((s) =>
           withLayoutSync(s, {
-            panes: s.panes.map((p) =>
-              p.id === paneId
-                ? {
-                    ...p,
-                    indicators: p.indicators.map((i) =>
-                      i.id === indicatorId ? { ...i, ...patch } : i
-                    ),
-                  }
-                : p
-            ),
+            panes: s.panes.map((p) => {
+              if (p.id !== paneId) return p;
+              let becameVisibleOscillator = false;
+              const nextIndicators = p.indicators.map((i) => {
+                if (i.id !== indicatorId) return i;
+                const nextInd = { ...i, ...patch };
+                if (
+                  !(i.visible && isOscillatorIndicator(i)) &&
+                  nextInd.visible &&
+                  isOscillatorIndicator(nextInd)
+                ) {
+                  becameVisibleOscillator = true;
+                }
+                return nextInd;
+              });
+              const shouldUnmaximize = becameVisibleOscillator || !hasVisibleOscillator(nextIndicators);
+              return {
+                ...p,
+                indicators: nextIndicators,
+                ...(shouldUnmaximize ? { mainPaneMaximized: false } : {}),
+              };
+            }),
           })
         ),
       removeIndicator: (paneId, indicatorId) =>
         set((s) =>
           withLayoutSync(s, {
-            panes: s.panes.map((p) =>
-              p.id === paneId
-                ? { ...p, indicators: p.indicators.filter((i) => i.id !== indicatorId) }
-                : p
-            ),
+            panes: s.panes.map((p) => {
+              if (p.id !== paneId) return p;
+              const nextIndicators = p.indicators.filter((i) => i.id !== indicatorId);
+              return {
+                ...p,
+                indicators: nextIndicators,
+                ...(!hasVisibleOscillator(nextIndicators) ? { mainPaneMaximized: false } : {}),
+              };
+            }),
           })
         ),
       toggleIndicatorVisibility: (paneId, indicatorId) =>
         set((s) =>
           withLayoutSync(s, {
-            panes: s.panes.map((p) =>
-              p.id === paneId
-                ? {
-                    ...p,
-                    indicators: p.indicators.map((i) =>
-                      i.id === indicatorId ? { ...i, visible: !i.visible } : i
-                    ),
-                  }
-                : p
-            ),
+            panes: s.panes.map((p) => {
+              if (p.id !== paneId) return p;
+              const target = p.indicators.find((i) => i.id === indicatorId);
+              const nextIndicators = p.indicators.map((i) =>
+                i.id === indicatorId ? { ...i, visible: !i.visible } : i
+              );
+              const shouldUnmaximize =
+                Boolean(target && !target.visible && isOscillatorIndicator(target)) ||
+                !hasVisibleOscillator(nextIndicators);
+              return {
+                ...p,
+                indicators: nextIndicators,
+                ...(shouldUnmaximize ? { mainPaneMaximized: false } : {}),
+              };
+            }),
           })
         ),
       duplicateIndicator: (paneId, indicatorId) =>
@@ -1596,7 +1628,11 @@ export const useTradeStore = create<TradeStore>()(
               };
               const next = [...p.indicators];
               next.splice(idx + 1, 0, copy);
-              return { ...p, indicators: next };
+              return {
+                ...p,
+                indicators: next,
+                ...(copy.visible && isOscillatorIndicator(copy) ? { mainPaneMaximized: false } : {}),
+              };
             }),
           })
         ),
@@ -1636,7 +1672,9 @@ export const useTradeStore = create<TradeStore>()(
       clearPaneIndicators: (paneId) =>
         set((s) =>
           withLayoutSync(s, {
-            panes: s.panes.map((p) => (p.id === paneId ? { ...p, indicators: [] } : p)),
+            panes: s.panes.map((p) =>
+              p.id === paneId ? { ...p, indicators: [], mainPaneMaximized: false } : p
+            ),
           })
         ),
 
@@ -1761,26 +1799,32 @@ export const useTradeStore = create<TradeStore>()(
         if (existingInd) {
           set((s) =>
             withLayoutSync(s, {
-              panes: s.panes.map((p) =>
-                p.id === targetId
-                  ? {
-                      ...p,
-                      indicators: p.indicators.map((ind) =>
-                        ind.id === existingInd.id
-                          ? {
-                              ...ind,
-                              pineName: payload.name,
-                              pineCode: payload.code,
-                              pineOverlay: payload.overlay,
-                              pineInputs: payload.inputs
-                                ? { ...(ind.pineInputs ?? {}), ...payload.inputs }
-                                : ind.pineInputs,
-                            }
-                          : ind
-                      ),
-                    }
-                  : p
-              ),
+              panes: s.panes.map((p) => {
+                if (p.id !== targetId) return p;
+                const nextIndicators = p.indicators.map((ind) =>
+                  ind.id === existingInd.id
+                    ? {
+                        ...ind,
+                        pineName: payload.name,
+                        pineCode: payload.code,
+                        pineOverlay: payload.overlay,
+                        pineInputs: payload.inputs
+                          ? { ...(ind.pineInputs ?? {}), ...payload.inputs }
+                          : ind.pineInputs,
+                      }
+                    : ind
+                );
+                const shouldUnmaximize =
+                  (existingInd.visible &&
+                    existingInd.pineOverlay !== false &&
+                    payload.overlay === false) ||
+                  !hasVisibleOscillator(nextIndicators);
+                return {
+                  ...p,
+                  indicators: nextIndicators,
+                  ...(shouldUnmaximize ? { mainPaneMaximized: false } : {}),
+                };
+              }),
             })
           );
           return existingInd.id;
@@ -1796,7 +1840,13 @@ export const useTradeStore = create<TradeStore>()(
         set((s) =>
           withLayoutSync(s, {
             panes: s.panes.map((p) =>
-              p.id === targetId ? { ...p, indicators: [...p.indicators, cfg] } : p
+              p.id === targetId
+                ? {
+                    ...p,
+                    indicators: [...p.indicators, cfg],
+                    ...(isOscillatorIndicator(cfg) ? { mainPaneMaximized: false } : {}),
+                  }
+                : p
             ),
           })
         );

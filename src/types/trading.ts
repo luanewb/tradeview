@@ -352,6 +352,7 @@ export interface ChartPaneConfig {
   percentScale: boolean;
   autoScale: boolean;
   invertScale: boolean;
+  mainPaneMaximized?: boolean;
 }
 
 export interface TickerData {

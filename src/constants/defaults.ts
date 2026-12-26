@@ -725,6 +725,7 @@ export const DEFAULT_PANES: ChartPaneConfig[] = [
     percentScale: false,
     autoScale: true,
     invertScale: false,
+    mainPaneMaximized: false,
   },
   {
     id: 'pane-2',
@@ -745,6 +746,7 @@ export const DEFAULT_PANES: ChartPaneConfig[] = [
     percentScale: false,
     autoScale: true,
     invertScale: false,
+    mainPaneMaximized: false,
   },
   {
     id: 'pane-3',
@@ -765,6 +767,7 @@ export const DEFAULT_PANES: ChartPaneConfig[] = [
     percentScale: false,
     autoScale: true,
     invertScale: false,
+    mainPaneMaximized: false,
   },
   {
     id: 'pane-4',
@@ -785,6 +788,7 @@ export const DEFAULT_PANES: ChartPaneConfig[] = [
     percentScale: false,
     autoScale: true,
     invertScale: false,
+    mainPaneMaximized: false,
   },
 ];
 

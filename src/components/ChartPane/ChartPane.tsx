@@ -357,9 +357,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     });
     const [paneTops, setPaneTops] = useState<number[]>([0]);
     const [subPaneInds, setSubPaneInds] = useState<{ indicatorId: string; paneIndex: number }[]>([]);
-    const [isMainPaneMaximized, setIsMainPaneMaximized] = useState(false);
-    const isMainPaneMaximizedRef = useRef(false);
-    const prevSubPaneIdsRef = useRef<Set<string>>(new Set());
+    const [isMainPaneMaximized, setIsMainPaneMaximized] = useState(() =>
+      Boolean(pane.mainPaneMaximized)
+    );
+    const isMainPaneMaximizedRef = useRef(Boolean(pane.mainPaneMaximized));
     const [pineTables, setPineTables] = useState<{ indicatorId: string; table: PineTableOutput }[]>([]);
     const [indicatorMetaVersion, setIndicatorMetaVersion] = useState(0);
     const [openMoreIndId, setOpenMoreIndId] = useState<string | null>(null);
@@ -483,7 +484,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     }, []);
 
     const applyMainPaneMaximized = useCallback(
-      (chart: IChartApi, maximized: boolean) => {
+      (chart: IChartApi, maximized: boolean, persist = false) => {
         const panes = chart.panes();
         const effective = maximized && panes.length > 1;
         isMainPaneMaximizedRef.current = effective;
@@ -495,12 +496,18 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             // ignore
           }
         }
+        if (persist) {
+          const cur = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+          if (cur && Boolean(cur.mainPaneMaximized) !== effective) {
+            updatePane(pane.id, { mainPaneMaximized: effective });
+          }
+        }
         window.requestAnimationFrame(() => {
           measurePane0();
           window.requestAnimationFrame(measurePane0);
         });
       },
-      [measurePane0]
+      [measurePane0, pane.id, updatePane]
     );
 
     const syncAutoScaleFromChart = useCallback(() => {
@@ -1741,24 +1748,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             panes[pf.idx]?.setStretchFactor(pf.factor);
           }
         }
-        const nextSubIds = new Set(subPaneMapping.map((sp) => sp.indicatorId));
-        const prevSubIds = prevSubPaneIdsRef.current;
-        const addedNewSubPane = Array.from(nextSubIds).some((id) => !prevSubIds.has(id));
-        prevSubPaneIdsRef.current = nextSubIds;
-
-        let shouldMaximize = isMainPaneMaximizedRef.current;
-        if (panes.length <= 1 || (shouldMaximize && addedNewSubPane)) {
-          shouldMaximize = false;
-          isMainPaneMaximizedRef.current = false;
-          setIsMainPaneMaximized(false);
-        }
-        if (shouldMaximize && panes.length > 1) {
-          for (let i = 1; i < panes.length; i++) {
-            try {
-              panes[i]?.setVisible(false);
-            } catch {
-              // ignore
-            }
+        const curPaneState = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+        const shouldMaximize = Boolean(curPaneState?.mainPaneMaximized) && panes.length > 1;
+        isMainPaneMaximizedRef.current = shouldMaximize;
+        setIsMainPaneMaximized(shouldMaximize);
+        for (let i = 1; i < panes.length; i++) {
+          try {
+            panes[i]?.setVisible(!shouldMaximize);
+          } catch {
+            // ignore
           }
         }
         setSubPaneInds(subPaneMapping);
@@ -1772,7 +1770,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
         });
       },
-      [measurePane0, paintOhlcDom]
+      [measurePane0, paintOhlcDom, pane.id]
     );
 
     // Initialize chart instance once
@@ -1808,7 +1806,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         if (useTradeStore.getState().activeTool !== 'cursor') return;
         const panes = chart.panes();
         if (panes.length <= 1) return;
-        applyMainPaneMaximized(chart, !isMainPaneMaximizedRef.current);
+        const curPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+        const currentMaximized = Boolean(curPane?.mainPaneMaximized ?? isMainPaneMaximizedRef.current);
+        applyMainPaneMaximized(chart, !currentMaximized, true);
       };
       chart.subscribeDblClick(handleChartDblClick);
 
@@ -1981,6 +1981,19 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       });
       window.requestAnimationFrame(measurePane0);
     }, [pane.logScale, pane.percentScale, pane.autoScale, pane.invertScale, measurePane0]);
+
+    // Apply persisted main-pane maximized state when changed externally (layout switch, account sync, indicator actions)
+    useEffect(() => {
+      const chart = chartRef.current;
+      if (!chart) return;
+      const desired = Boolean(pane.mainPaneMaximized);
+      if (chart.panes().length <= 1) {
+        isMainPaneMaximizedRef.current = false;
+        setIsMainPaneMaximized(false);
+        return;
+      }
+      applyMainPaneMaximized(chart, desired, false);
+    }, [pane.mainPaneMaximized, applyMainPaneMaximized]);
 
     // Fetch candles + subscribe WebSocket when symbol/interval changes
     useEffect(() => {
