@@ -1007,6 +1007,7 @@ export const DrawingSettingsModal: React.FC = () => {
                 const slPct = entry.price ? (slDelta / entry.price) * 100 : 0;
                 const entryBar = timeToBarIndex(drawing.symbol, entry.time);
                 const endBar = timeToBarIndex(drawing.symbol, tp.time);
+                const isLinked = Boolean(drawing.linkedPositionId);
 
                 return (
                   <div className="flex flex-col gap-3">
@@ -1048,9 +1049,13 @@ export const DrawingSettingsModal: React.FC = () => {
                       <input
                         type="number"
                         step={step}
+                        disabled={isLinked}
                         value={Number(entry.price.toFixed(prec))}
-                        onChange={(e) => updatePointPrice(0, e.target.value)}
-                        className="h-[34px] w-[124px] rounded-md px-2.5 text-right text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
+                        onChange={(e) => {
+                          if (isLinked) return;
+                          updatePointPrice(0, e.target.value);
+                        }}
+                        className="h-[34px] w-[124px] rounded-md px-2.5 text-right text-[13px] tabular-nums outline-none focus:border-[#2962FF] disabled:cursor-not-allowed disabled:opacity-60"
                         style={{
                           backgroundColor: 'var(--tv-bg-panel)',
                           color: 'var(--tv-text-bright)',
@@ -1117,8 +1122,10 @@ export const DrawingSettingsModal: React.FC = () => {
                         <input
                           type="number"
                           step={1}
+                          disabled={isLinked}
                           value={entryBar}
                           onChange={(e) => {
+                            if (isLinked) return;
                             const bar = Number(e.target.value);
                             if (!Number.isFinite(bar)) return;
                             const nextTime = barIndexToTime(drawing.symbol, bar, entry.time);
@@ -1134,7 +1141,7 @@ export const DrawingSettingsModal: React.FC = () => {
                               false
                             );
                           }}
-                          className="h-[32px] w-[76px] rounded-md px-2 text-right text-[12.5px] tabular-nums outline-none focus:border-[#2962FF]"
+                          className="h-[32px] w-[76px] rounded-md px-2 text-right text-[12.5px] tabular-nums outline-none focus:border-[#2962FF] disabled:cursor-not-allowed disabled:opacity-60"
                           style={{
                             backgroundColor: 'var(--tv-bg-panel)',
                             color: 'var(--tv-text-bright)',
@@ -1145,7 +1152,12 @@ export const DrawingSettingsModal: React.FC = () => {
                           type="number"
                           step={1}
                           value={endBar}
-                          onChange={(e) => updatePointBar(1, e.target.value)}
+                          onChange={(e) => {
+                            const bar = Number(e.target.value);
+                            if (!Number.isFinite(bar)) return;
+                            const clampedBar = isLinked ? Math.max(entryBar + 1, bar) : bar;
+                            updatePointBar(1, String(clampedBar));
+                          }}
                           className="h-[32px] w-[76px] rounded-md px-2 text-right text-[12.5px] tabular-nums outline-none focus:border-[#2962FF]"
                           style={{
                             backgroundColor: 'var(--tv-bg-panel)',

@@ -28,7 +28,7 @@ import type {
   ThemeMode,
 } from '../../types/trading';
 import { isIndicatorOrStrategyAlert } from '../../utils/alerts';
-import { calculateHeikinAshi } from '../../utils/indicators';
+import { calculateHeikinAshi, getPricePrecision } from '../../utils/indicators';
 import {
   computeDrawingAlertBadges,
   getDefaultDoubleCurveControlXY,
@@ -654,6 +654,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       setSelectedDrawingId(hit.drawing.id);
 
       if (cur.lockDrawings || hit.drawing.locked) return;
+      if (hit.drawing.linkedPositionId && (hit.handleIdx === 'body' || hit.handleIdx === 0)) {
+        return;
+      }
 
       const startPoint = xyToPoint(x, y, chart, mainSeries, candlesRef.current, cur.stepSec, false);
       if (!startPoint) return;
@@ -720,42 +723,55 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           const isLong = drawingTool === 'long_position';
           const minGap = Math.max(Math.abs(originalPoints[0].price) * 1e-5, 1e-8);
           if (handleIdx === 0) {
+            if (linkedPositionId) return;
             const nextTime = Math.min(pt.time, originalPoints[1].time - latest.stepSec);
-            if (linkedPositionId) {
-              // Pin entry price on filled positions; allow shifting time horizontally
-              nextPts[0] = { time: nextTime, price: originalPoints[0].price };
-              nextPts[2] = { ...nextPts[2], time: nextTime };
-            } else {
-              const lo = isLong
-                ? originalPoints[2].price + minGap
-                : originalPoints[1].price + minGap;
-              const hi = isLong
-                ? originalPoints[1].price - minGap
-                : originalPoints[2].price - minGap;
-              nextPts[0] = { time: nextTime, price: Math.max(lo, Math.min(hi, pt.price)) };
-              nextPts[2] = { ...nextPts[2], time: nextTime };
-            }
+            const lo = isLong
+              ? originalPoints[2].price + minGap
+              : originalPoints[1].price + minGap;
+            const hi = isLong
+              ? originalPoints[1].price - minGap
+              : originalPoints[2].price - minGap;
+            nextPts[0] = { time: nextTime, price: Math.max(lo, Math.min(hi, pt.price)) };
+            nextPts[2] = { ...nextPts[2], time: nextTime };
           } else if (handleIdx === 1) {
-            const nextTp = isLong
+            const rawTp = isLong
               ? Math.max(originalPoints[0].price + minGap, pt.price)
               : Math.min(originalPoints[0].price - minGap, pt.price);
-            nextPts[1] = {
-              ...nextPts[1],
-              price: nextTp,
-            };
             if (linkedPositionId) {
+              const prec = getPricePrecision(rawTp, latest.symbol);
+              const rounded = Number(rawTp.toFixed(prec));
+              const nextTp = isLong
+                ? Math.max(originalPoints[0].price + minGap, rounded)
+                : Math.min(originalPoints[0].price - minGap, rounded);
+              nextPts[0] = { ...originalPoints[0] };
+              nextPts[1] = { time: originalPoints[1].time, price: nextTp };
+              nextPts[2] = { time: originalPoints[0].time, price: originalPoints[2].price };
               lastLinkedTpSlPrice = nextTp;
+            } else {
+              nextPts[1] = {
+                ...nextPts[1],
+                price: rawTp,
+              };
             }
           } else if (handleIdx === 2) {
-            const nextSl = isLong
+            const rawSl = isLong
               ? Math.min(originalPoints[0].price - minGap, pt.price)
               : Math.max(originalPoints[0].price + minGap, pt.price);
-            nextPts[2] = {
-              ...nextPts[2],
-              price: nextSl,
-            };
             if (linkedPositionId) {
+              const prec = getPricePrecision(rawSl, latest.symbol);
+              const rounded = Number(rawSl.toFixed(prec));
+              const nextSl = isLong
+                ? Math.min(originalPoints[0].price - minGap, rounded)
+                : Math.max(originalPoints[0].price + minGap, rounded);
+              nextPts[0] = { ...originalPoints[0] };
+              nextPts[1] = { time: originalPoints[1].time, price: originalPoints[1].price };
+              nextPts[2] = { time: originalPoints[0].time, price: nextSl };
               lastLinkedTpSlPrice = nextSl;
+            } else {
+              nextPts[2] = {
+                ...nextPts[2],
+                price: rawSl,
+              };
             }
           } else if (handleIdx === 3) {
             nextPts[1] = {
@@ -823,6 +839,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           }
 
           setSnapIndicator(null);
+          if (linkedPositionId) return;
           const pt = xyToPoint(
             mxy.x,
             mxy.y,
@@ -834,7 +851,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           );
           if (!pt) return;
           const dt = pt.time - startPoint.time;
-          const dp = linkedPositionId ? 0 : pt.price - startPoint.price;
+          const dp = pt.price - startPoint.price;
           updateDrawing(
             drawingId,
             {

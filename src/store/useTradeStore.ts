@@ -84,6 +84,32 @@ import {
 
 const INITIAL_BALANCE = 100000;
 
+function resolveFillCandleTime(
+  candles: Candle[] | undefined,
+  timestampMs: number | undefined,
+  stepSec: number
+): number {
+  const safeStep = stepSec > 0 ? stepSec : 3600;
+  if (candles && candles.length > 0) {
+    if (timestampMs && Number.isFinite(timestampMs) && timestampMs > 0) {
+      const tsSec = Math.floor(timestampMs / 1000);
+      if (tsSec >= candles[candles.length - 1].time) return candles[candles.length - 1].time;
+      if (tsSec >= candles[0].time) {
+        for (let i = candles.length - 1; i >= 0; i--) {
+          if (candles[i].time <= tsSec) return candles[i].time;
+        }
+      }
+      return Math.floor(tsSec / safeStep) * safeStep;
+    }
+    return candles[candles.length - 1].time;
+  }
+  const sec =
+    timestampMs && Number.isFinite(timestampMs) && timestampMs > 0
+      ? Math.floor(timestampMs / 1000)
+      : Math.floor(Date.now() / 1000);
+  return Math.floor(sec / safeStep) * safeStep;
+}
+
 let suppressPersistWrite = false;
 
 const tabSafeStorage = createJSONStorage(() => ({
@@ -2834,24 +2860,63 @@ export const useTradeStore = create<TradeStore>()(
         const shouldOpenPanel = openBottomPanel !== false;
 
         if (type === 'market') {
+          const openedAt = Date.now();
+          const posId = `pos-${openedAt}-${Math.random().toString(36).slice(2, 6)}`;
+          const drwId = `drw-pos-${openedAt}-${Math.random().toString(36).slice(2, 6)}`;
+          const tpVal = takeProfit && takeProfit > 0 ? takeProfit : undefined;
+          const slVal = stopLoss && stopLoss > 0 ? stopLoss : undefined;
+          const tool: 'long_position' | 'short_position' =
+            side === 'buy' ? 'long_position' : 'short_position';
+          const curState = get();
+          const resolvedStyle = resolveDrawingStyle(tool, curState.drawingToolDefaults[tool]);
+          const pane =
+            curState.panes.find((p) => p.symbol === sym) ??
+            curState.panes.find((p) => p.id === curState.activePaneId) ??
+            curState.panes[0];
+          const candleEntry = getSymbolCandles(sym, pane?.interval);
+          const stepSec = candleEntry?.interval
+            ? INTERVAL_SECONDS[candleEntry.interval]
+            : pane?.interval
+            ? INTERVAL_SECONDS[pane.interval]
+            : 3600;
+          const startT = resolveFillCandleTime(candleEntry?.candles, openedAt, stepSec);
+          const endT = startT + 20 * stepSec;
+          const linkedDrawing: DrawingObject = {
+            id: drwId,
+            symbol: sym,
+            tool,
+            points: [
+              { time: startT, price },
+              { time: endT, price: tpVal ?? price },
+              { time: startT, price: slVal ?? price },
+            ],
+            ...resolvedStyle,
+            linkedPositionId: posId,
+            visible: true,
+            locked: false,
+          };
           const position: PaperPosition = {
-            id: `pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            id: posId,
             symbol: sym,
             side,
             qty,
             entryPrice: price,
-            takeProfit: takeProfit && takeProfit > 0 ? takeProfit : undefined,
-            stopLoss: stopLoss && stopLoss > 0 ? stopLoss : undefined,
-            openedAt: Date.now(),
+            takeProfit: tpVal,
+            stopLoss: slVal,
+            linkedDrawingId: drwId,
+            openedAt,
           };
           set((s) =>
-            shouldOpenPanel
-              ? {
-                  positions: [position, ...s.positions],
-                  bottomPanelOpen: true,
-                  bottomPanelTab: 'positions',
-                }
-              : { positions: [position, ...s.positions] }
+            withLayoutSync(s, {
+              positions: [position, ...s.positions],
+              drawings: [...s.drawings, linkedDrawing],
+              ...(shouldOpenPanel
+                ? {
+                    bottomPanelOpen: true,
+                    bottomPanelTab: 'positions' as const,
+                  }
+                : {}),
+            })
           );
           playChime('order');
           get().pushNotification(
@@ -2970,6 +3035,17 @@ export const useTradeStore = create<TradeStore>()(
           const nextPositions = s.positions.map((p) =>
             p.id === positionId ? { ...p, takeProfit: nextTp, stopLoss: nextSl } : p
           );
+          const pane =
+            s.panes.find((p) => p.symbol === pos.symbol) ??
+            s.panes.find((p) => p.id === s.activePaneId) ??
+            s.panes[0];
+          const candleEntry = getSymbolCandles(pos.symbol, pane?.interval);
+          const stepSec = candleEntry?.interval
+            ? INTERVAL_SECONDS[candleEntry.interval]
+            : pane?.interval
+            ? INTERVAL_SECONDS[pane.interval]
+            : 3600;
+          const fillTime = resolveFillCandleTime(candleEntry?.candles, pos.openedAt, stepSec);
           let drawingsChanged = false;
           const nextDrawings = s.drawings.map((d) => {
             if (
@@ -2979,13 +3055,16 @@ export const useTradeStore = create<TradeStore>()(
               if (d.points.length < 3) return d;
               drawingsChanged = true;
               const entryP = pos.entryPrice;
+              const startT = d.points[0].time < fillTime - stepSec ? fillTime : d.points[0].time;
+              const widthSec = Math.max(stepSec, d.points[1].time - d.points[0].time);
+              const endT = startT + widthSec;
               return {
                 ...d,
                 linkedPositionId: positionId,
                 points: [
-                  { ...d.points[0], price: entryP },
-                  { ...d.points[1], price: nextTp ?? entryP },
-                  { ...d.points[2], price: nextSl ?? entryP },
+                  { time: startT, price: entryP },
+                  { time: endT, price: nextTp ?? entryP },
+                  { time: startT, price: nextSl ?? entryP },
                 ],
               };
             }
@@ -3009,15 +3088,49 @@ export const useTradeStore = create<TradeStore>()(
       }) => {
         const sym = symbol.toUpperCase();
         const state = get();
+        const pane =
+          state.panes.find((p) => p.symbol === sym) ??
+          state.panes.find((p) => p.id === state.activePaneId) ??
+          state.panes[0];
+        const candleEntry = getSymbolCandles(sym, pane?.interval);
+        const resolvedStep =
+          stepSec && stepSec > 0
+            ? stepSec
+            : candleEntry?.interval
+            ? INTERVAL_SECONDS[candleEntry.interval]
+            : pane?.interval
+            ? INTERVAL_SECONDS[pane.interval]
+            : 3600;
+        const paperPos = linkedPositionId.startsWith('binance:')
+          ? undefined
+          : state.positions.find((p) => p.id === linkedPositionId);
+        const paperFillTime = paperPos
+          ? resolveFillCandleTime(candleEntry?.candles, paperPos.openedAt, resolvedStep)
+          : undefined;
+
         const existing = state.drawings.find((d) => d.linkedPositionId === linkedPositionId);
         if (existing) {
           const nextTp = takeProfit && takeProfit > 0 ? takeProfit : entryPrice;
           const nextSl = stopLoss && stopLoss > 0 ? stopLoss : entryPrice;
+          const curStartT = existing.points[0]?.time ?? 0;
+          const curEndT = existing.points[1]?.time ?? curStartT + 20 * resolvedStep;
+          const curSlT = existing.points[2]?.time ?? curStartT;
+          const startT =
+            paperFillTime !== undefined &&
+            existing.points.length >= 3 &&
+            curStartT < paperFillTime - resolvedStep
+              ? paperFillTime
+              : curStartT;
+          const widthSec = Math.max(resolvedStep, curEndT - curStartT);
+          const endT = startT + widthSec;
           const needUpdate =
             existing.points.length < 3 ||
             Math.abs(existing.points[0].price - entryPrice) > 1e-12 ||
             Math.abs(existing.points[1].price - nextTp) > 1e-12 ||
-            Math.abs(existing.points[2].price - nextSl) > 1e-12;
+            Math.abs(existing.points[2].price - nextSl) > 1e-12 ||
+            curStartT !== startT ||
+            curEndT !== endT ||
+            curSlT !== startT;
           if (needUpdate) {
             set((s) => {
               const nextDrawings = s.drawings.map((d) => {
@@ -3025,9 +3138,9 @@ export const useTradeStore = create<TradeStore>()(
                 return {
                   ...d,
                   points: [
-                    { ...d.points[0], price: entryPrice },
-                    { ...d.points[1], price: nextTp },
-                    { ...d.points[2], price: nextSl },
+                    { time: startT, price: entryPrice },
+                    { time: endT, price: nextTp },
+                    { time: startT, price: nextSl },
                   ],
                 };
               });
@@ -3045,24 +3158,12 @@ export const useTradeStore = create<TradeStore>()(
         const tool: 'long_position' | 'short_position' =
           side === 'buy' ? 'long_position' : 'short_position';
         const resolvedStyle = resolveDrawingStyle(tool, state.drawingToolDefaults[tool]);
-        const pane =
-          state.panes.find((p) => p.symbol === sym) ??
-          state.panes.find((p) => p.id === state.activePaneId) ??
-          state.panes[0];
-        const candleEntry = getSymbolCandles(sym, pane?.interval);
-        const resolvedStep =
-          stepSec && stepSec > 0
-            ? stepSec
-            : candleEntry?.interval
-            ? INTERVAL_SECONDS[candleEntry.interval]
-            : pane?.interval
-            ? INTERVAL_SECONDS[pane.interval]
-            : 3600;
-        const lastBarTime =
-          candleEntry && candleEntry.candles.length > 0
-            ? candleEntry.candles[candleEntry.candles.length - 1].time
-            : Math.floor(Date.now() / 1000);
-        const startT = entryTime && entryTime > 0 ? entryTime : lastBarTime;
+        const startT =
+          entryTime && entryTime > 0
+            ? entryTime
+            : paperFillTime !== undefined
+            ? paperFillTime
+            : resolveFillCandleTime(candleEntry?.candles, undefined, resolvedStep);
         const endT = startT + 20 * resolvedStep;
         const tpPrice = takeProfit && takeProfit > 0 ? takeProfit : entryPrice;
         const slPrice = stopLoss && stopLoss > 0 ? stopLoss : entryPrice;
@@ -3282,10 +3383,7 @@ export const useTradeStore = create<TradeStore>()(
                 : pane?.interval
                 ? INTERVAL_SECONDS[pane.interval]
                 : 3600;
-              const startT =
-                candleEntry && candleEntry.candles.length > 0
-                  ? candleEntry.candles[candleEntry.candles.length - 1].time
-                  : Math.floor(Date.now() / 1000);
+              const startT = resolveFillCandleTime(candleEntry?.candles, undefined, stepSec);
               const endT = startT + 20 * stepSec;
               const tpPrice = o.takeProfit && o.takeProfit > 0 ? o.takeProfit : o.price;
               const slPrice = o.stopLoss && o.stopLoss > 0 ? o.stopLoss : o.price;

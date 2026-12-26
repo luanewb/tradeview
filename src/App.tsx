@@ -459,7 +459,7 @@ export const App: React.FC = () => {
 
         if (selectedDrawing && activePane) {
           e.preventDefault();
-          if (state.lockDrawings || selectedDrawing.locked) return;
+          if (state.lockDrawings || selectedDrawing.locked || selectedDrawing.linkedPositionId) return;
 
           let nextPoints = null;
           if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {

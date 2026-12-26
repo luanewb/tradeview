@@ -67,6 +67,23 @@ function formatPnlUsd(pnl: number): string {
   return `${sign}$${abs >= 100 ? abs.toFixed(1) : abs.toFixed(2)}`;
 }
 
+function resolveCandleTimeForMs(
+  candles: Candle[],
+  tsMs: number | undefined,
+  stepSec: number
+): number | undefined {
+  if (!tsMs || !Number.isFinite(tsMs) || tsMs <= 0) return undefined;
+  const tsSec = Math.floor(tsMs / 1000);
+  if (candles.length > 0) {
+    if (tsSec >= candles[candles.length - 1].time) return candles[candles.length - 1].time;
+    if (tsSec < candles[0].time) return Math.floor(tsSec / stepSec) * stepSec;
+    for (let i = candles.length - 1; i >= 0; i--) {
+      if (candles[i].time <= tsSec) return candles[i].time;
+    }
+  }
+  return Math.floor(tsSec / stepSec) * stepSec;
+}
+
 export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
   chart,
   chartRef,
@@ -91,6 +108,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     openOrders,
     drawings,
     selectedDrawingId,
+    hideDrawings,
     magnetMode,
     magnetStrength,
     placeOrder,
@@ -117,6 +135,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       openOrders: s.openOrders,
       drawings: s.drawings,
       selectedDrawingId: s.selectedDrawingId,
+      hideDrawings: s.hideDrawings,
       magnetMode: s.magnetMode,
       magnetStrength: s.magnetStrength,
       placeOrder: s.placeOrder,
@@ -378,6 +397,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       const slPrice = slOrd ? slOrd.stopPrice || slOrd.price : undefined;
 
       if (existingDrw || hadLimitDrop || tpPrice || slPrice) {
+        const stepSec = INTERVAL_SECONDS[interval];
+        const entryTime = hadLimitDrop
+          ? candlesRef.current[candlesRef.current.length - 1]?.time
+          : resolveCandleTimeForMs(candlesRef.current, p.updateTime, stepSec);
         ensurePositionDrawing({
           linkedPositionId: posKey,
           symbol,
@@ -385,7 +408,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
           entryPrice: p.entryPrice,
           takeProfit: tpPrice,
           stopLoss: slPrice,
-          stepSec: INTERVAL_SECONDS[interval],
+          entryTime,
+          stepSec,
         });
       }
     }
@@ -561,8 +585,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     magnetMode,
     magnetStrength,
     livePrice,
+    positions,
     drawings,
     selectedDrawingId,
+    hideDrawings,
     onActivatePane,
     bnResolved,
     binanceAccount,
@@ -578,8 +604,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     magnetMode,
     magnetStrength,
     livePrice,
+    positions,
     drawings,
     selectedDrawingId,
+    hideDrawings,
     onActivatePane,
     bnResolved,
     binanceAccount,
@@ -611,18 +639,23 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       }
     };
 
-    // Yield to DrawingOverlay if cursor is directly over a handle of a selected position drawing
-    const isOverSelectedPositionHandle = (x: number, y: number, paneSize: { width: number; height: number }) => {
+    // Yield to DrawingOverlay if cursor is directly over a visible handle of any position drawing
+    const isOverPositionHandle = (x: number, y: number, paneSize: { width: number; height: number }) => {
       const cur = latestRef.current;
-      if (!cur.selectedDrawingId) return false;
-      const sel = cur.drawings.find((d) => d.id === cur.selectedDrawingId);
-      if (!sel || !isPositionTool(sel.tool)) return false;
+      if (cur.hideDrawings) return false;
       const stepSec = INTERVAL_SECONDS[cur.interval];
-      const coords = sel.points
-        .map((pt) => pointToXY(pt, chart, mainSeries, candlesRef.current, stepSec))
-        .filter((c): c is { x: number; y: number } => c !== null);
-      const handles = getHandlePositions(sel, coords, paneSize.width, paneSize.height);
-      return handles.some((h) => Math.hypot(x - h.x, y - h.y) <= 9);
+      for (let i = cur.drawings.length - 1; i >= 0; i--) {
+        const d = cur.drawings[i];
+        if (!d.visible || d.symbol !== cur.symbol || !isPositionTool(d.tool)) continue;
+        const coords = d.points
+          .map((pt) => pointToXY(pt, chart, mainSeries, candlesRef.current, stepSec))
+          .filter((c): c is { x: number; y: number } => c !== null);
+        const handles = getHandlePositions(d, coords, paneSize.width, paneSize.height);
+        if (handles.some((h) => Math.hypot(x - h.x, y - h.y) <= 9)) {
+          return true;
+        }
+      }
+      return false;
     };
 
     const onMouseMove = (e: MouseEvent) => {
@@ -638,7 +671,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
         primitiveRef.current?.setHoveredLine(null, null);
         return;
       }
-      if (isOverSelectedPositionHandle(x, y, paneSize)) {
+      if (isOverPositionHandle(x, y, paneSize)) {
         primitiveRef.current?.setHoveredLine(null, null);
         return;
       }
@@ -659,7 +692,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       if (paneSize.width <= 0 || paneSize.height <= 0) return;
       const { x, y } = getLocalXY(e);
       if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
-      if (isOverSelectedPositionHandle(x, y, paneSize)) return;
+      if (isOverPositionHandle(x, y, paneSize)) return;
 
       const hit = primitiveRef.current?.hitTestLines(x, y);
       if (!hit) return;
@@ -828,6 +861,22 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
           // Ensure Long/Short Position drawing exists and update it live!
           if (item.linkedPositionId) {
             if (!activeDrawingId) {
+              const stepSec = INTERVAL_SECONDS[latest.interval];
+              let entryTime: number | undefined;
+              if (item.broker === 'paper') {
+                const pos = latest.positions.find((p) => p.id === item.linkedPositionId);
+                entryTime = resolveCandleTimeForMs(candlesRef.current, pos?.openedAt, stepSec);
+              } else if (item.broker === 'binance') {
+                const parts = item.linkedPositionId.split(':');
+                const bnSymbol = parts[1] ?? '';
+                const bnPosSide = parts[2] || 'BOTH';
+                const bnPos = latest.binanceAccount?.positions.find(
+                  (p) =>
+                    p.symbol.toUpperCase() === bnSymbol.toUpperCase() &&
+                    (p.positionSide || 'BOTH') === bnPosSide
+                );
+                entryTime = resolveCandleTimeForMs(candlesRef.current, bnPos?.updateTime, stepSec);
+              }
               activeDrawingId = ensurePositionDrawing({
                 linkedPositionId: item.linkedPositionId,
                 symbol: latest.symbol,
@@ -835,7 +884,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
                 entryPrice,
                 takeProfit: isTp ? currentPrice : undefined,
                 stopLoss: !isTp ? currentPrice : undefined,
-                stepSec: INTERVAL_SECONDS[latest.interval],
+                entryTime,
+                stepSec,
               });
             }
             const drw = useTradeStore

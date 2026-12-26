@@ -734,6 +734,13 @@ export function getHandlePositions(
   }
   if (d.tool === 'long_position' || d.tool === 'short_position') {
     if (coords.length < 3) return [];
+    if (d.linkedPositionId) {
+      return [
+        { x: coords[0].x, y: coords[1].y, idx: 1, cursor: 'ns-resize' },
+        { x: coords[0].x, y: coords[2].y, idx: 2, cursor: 'ns-resize' },
+        { x: coords[1].x, y: coords[0].y, idx: 3, cursor: 'ew-resize' },
+      ];
+    }
     return [
       { x: coords[0].x, y: coords[0].y, idx: 0, cursor: 'move' },
       { x: coords[0].x, y: coords[1].y, idx: 1, cursor: 'ns-resize' },
@@ -1454,6 +1461,32 @@ export function hitTestDrawings(
     }
   }
 
+  // 1b. Check visible handles of hovered position drawings even before selection
+  for (let i = drawings.length - 1; i >= 0; i--) {
+    const d = drawings[i];
+    if (d.id === selectedDrawingId) continue;
+    if (d.tool !== 'long_position' && d.tool !== 'short_position') continue;
+    const coords = d.points
+      .map((pt) => pointToXY(pt, chart, series, candles, stepSec))
+      .filter((c): c is XY => c !== null);
+    const handles = getHandlePositions(d, coords, width, height);
+    let bestHandle: { handle: HandlePos; dist: number } | null = null;
+    for (const h of handles) {
+      const dist = Math.hypot(x - h.x, y - h.y);
+      if (dist <= 8 && (!bestHandle || dist < bestHandle.dist)) {
+        bestHandle = { handle: h, dist };
+      }
+    }
+    if (bestHandle) {
+      return {
+        drawing: d,
+        handleIdx: bestHandle.handle.idx,
+        cursor: bestHandle.handle.cursor,
+        distance: bestHandle.dist,
+      };
+    }
+  }
+
   // 2. Check drawing bodies from top-most to bottom-most
   for (let i = drawings.length - 1; i >= 0; i--) {
     const d = drawings[i];
@@ -1476,7 +1509,7 @@ export function hitTestDrawings(
       return {
         drawing: d,
         handleIdx: 'body',
-        cursor: 'move',
+        cursor: d.linkedPositionId ? 'pointer' : 'move',
         distance: dist,
       };
     }
@@ -1555,6 +1588,26 @@ export function simulatePositionTrade(
   const isLong = d.tool === 'long_position';
   const tStart = Math.min(d.points[0].time, d.points[1].time);
   const tEnd = Math.max(d.points[0].time, d.points[1].time);
+
+  if (d.linkedPositionId) {
+    const rawStartIdx = findFirstCandleAtOrAfter(candles, tStart - stepSec * 0.5);
+    const startIdx = Math.max(0, Math.min(candles.length - 1, rawStartIdx));
+    const exitCandle = candles[candles.length - 1];
+    const exitPrice = exitCandle.close;
+    const pnl = isLong ? exitPrice - entryPrice : entryPrice - exitPrice;
+    const pnlPct = entryPrice !== 0 ? (pnl / entryPrice) * 100 : 0;
+    return {
+      status: 'open',
+      startIdx,
+      fillIdx: startIdx,
+      fillTime: candles[startIdx]?.time ?? d.points[0].time,
+      fillPrice: entryPrice,
+      exitTime: exitCandle.time,
+      exitPrice,
+      pnl,
+      pnlPct,
+    };
+  }
 
   const startIdx = findFirstCandleAtOrAfter(candles, tStart - stepSec * 0.5);
   const endIdx = findLastCandleAtOrBefore(candles, tEnd + stepSec * 0.5);
