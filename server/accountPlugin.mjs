@@ -144,21 +144,62 @@ function parseCookies(headerValue) {
   return out;
 }
 
-function setSessionCookie(res, rawToken) {
+function isHttpsRequest(req) {
+  if (req?.socket?.encrypted) return true;
+  const proto = String(req?.headers?.['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return proto === 'https';
+}
+
+function stripPortFromHost(rawHost) {
+  const host = String(rawHost || '').split(',')[0].trim().toLowerCase();
+  if (!host) return '';
+  if (host.startsWith('[')) {
+    const endIdx = host.indexOf(']');
+    if (endIdx !== -1) return host.slice(1, endIdx);
+  }
+  const colonIdx = host.indexOf(':');
+  return colonIdx === -1 ? host : host.slice(0, colonIdx);
+}
+
+export function isLocalRequest(req) {
+  if (req?.headers?.['cf-connecting-ip'] || req?.headers?.['cf-ray']) {
+    return false;
+  }
+  const hostname = stripPortFromHost(req?.headers?.['x-forwarded-host'] || req?.headers?.host);
+  const localHosts = ['localhost', '127.0.0.1', '::1'];
+  if (!localHosts.includes(hostname)) {
+    return false;
+  }
+  const remoteAddr = req?.socket?.remoteAddress;
+  if (remoteAddr) {
+    const localAddrs = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
+    if (!localAddrs.includes(remoteAddr)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function setSessionCookie(res, rawToken, req) {
+  const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}${secureFlag}`
   );
 }
 
-function clearSessionCookie(res) {
+function clearSessionCookie(res, req) {
+  const secureFlag = isHttpsRequest(req) ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`
   );
 }
 
-function createSessionForUser(res, userId) {
+function createSessionForUser(res, userId, req) {
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashToken(rawToken);
   const now = Date.now();
@@ -170,10 +211,10 @@ function createSessionForUser(res, userId) {
     expiresAt: now + SESSION_TTL_MS,
   });
   saveSessions(sessions);
-  setSessionCookie(res, rawToken);
+  setSessionCookie(res, rawToken, req);
 }
 
-function getAuthenticatedSession(req) {
+export function getAuthenticatedSession(req) {
   const cookies = parseCookies(req.headers?.cookie);
   const rawToken = cookies[SESSION_COOKIE_NAME];
   if (!rawToken) return null;
@@ -276,6 +317,12 @@ function createAccountMiddleware() {
       }
 
       if (pathname === '/api/auth/register' && method === 'POST') {
+        if (!isLocalRequest(req)) {
+          sendJson(res, 403, {
+            error: 'Account registration is disabled for remote access. Please sign in with an existing account.',
+          });
+          return;
+        }
         const body = await readJsonBody(req);
         const username = typeof body.username === 'string' ? body.username.trim() : '';
         const password = typeof body.password === 'string' ? body.password : '';
@@ -328,7 +375,7 @@ function createAccountMiddleware() {
           hasProfile = true;
         }
 
-        createSessionForUser(res, user.id);
+        createSessionForUser(res, user.id, req);
         sendJson(res, 201, {
           user: toPublicUser(user),
           hasProfile,
@@ -355,7 +402,7 @@ function createAccountMiddleware() {
           return;
         }
 
-        createSessionForUser(res, user.id);
+        createSessionForUser(res, user.id, req);
         const meta = loadProfileMeta(user.id);
         sendJson(res, 200, {
           user: toPublicUser(user),
@@ -373,7 +420,7 @@ function createAccountMiddleware() {
           const sessions = loadSessions().filter((s) => s.tokenHash !== tokenHash);
           saveSessions(sessions);
         }
-        clearSessionCookie(res);
+        clearSessionCookie(res, req);
         sendJson(res, 200, { ok: true });
         return;
       }

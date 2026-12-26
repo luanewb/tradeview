@@ -96,12 +96,14 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
+    allowedHosts: true,
     proxy: yahooProxy,
     watch: {
       ignored: ['**/mt5_bridge/**', '**/logs/**', '**/data/**'],
     },
   },
   preview: {
+    allowedHosts: true,
     proxy: yahooProxy,
   },
 })

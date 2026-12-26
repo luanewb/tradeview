@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { type ChartPaneHandle } from './components/ChartPane/ChartPane';
 import {
@@ -95,6 +95,7 @@ export const App: React.FC = () => {
   const paneRefs = useRef<Record<string, ChartPaneHandle | null>>({});
   const lastArrowNudgeRef = useRef<{ drawingId: string; ts: number } | null>(null);
   const initialUrlLayoutIdRef = useRef<string | null>(getLayoutIdFromUrl());
+  const [mobileDrawingsOpen, setMobileDrawingsOpen] = useState(false);
   const authInitialized = useAuthStore((s) => s.initialized);
   const watchlistSymbols = useMemo(() => getWatchlistSymbols(activeWatchlist), [activeWatchlist]);
   const paneSymbolsKey = panes.map((p) => p.symbol).join(',');
@@ -115,6 +116,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  // Collapse right sidebar by default on small mobile screens so chart is unobstructed
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      useTradeStore.getState().setRightPanelTab(null);
+    }
+  }, []);
 
   // Unlock Web Audio on first user interaction so alert chimes always play
   useEffect(() => initAudioUnlock(), []);
@@ -526,17 +534,24 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className="flex h-screen w-screen flex-col gap-[4px] overflow-hidden p-[4px]"
+      className="flex h-dvh w-screen flex-col gap-[4px] overflow-hidden p-[4px]"
       style={{ backgroundColor: 'var(--tv-gutter)' }}
     >
       {/* Top Toolbar */}
       <TabTitleSync />
-      <TopBar onScreenshot={handleScreenshot} />
+      <TopBar
+        onScreenshot={handleScreenshot}
+        mobileDrawingsOpen={mobileDrawingsOpen}
+        onToggleMobileDrawings={() => setMobileDrawingsOpen((v) => !v)}
+      />
 
       {/* Main Content Area */}
-      <div className="flex min-h-0 flex-1 gap-[4px] overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 gap-[4px] overflow-hidden">
         {/* Left Drawing Toolbar */}
-        <DrawingToolbar />
+        <DrawingToolbar
+          mobileOpen={mobileDrawingsOpen}
+          onCloseMobile={() => setMobileDrawingsOpen(false)}
+        />
 
         {/* Center Chart + Bottom Paper Trading Drawer */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-[4px] overflow-hidden">

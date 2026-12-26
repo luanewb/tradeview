@@ -10,3 +10,6 @@ logs/
 data/
 mt5_bridge/__pycache__/
 *.pyc
+scripts/cloud-turnel.txt
+scripts/*tunnel*.txt
+scripts/*turnel*.txt

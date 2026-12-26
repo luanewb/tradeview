@@ -20,3 +20,16 @@ if ($listeners) {
 } else {
     Write-Host "No process is currently listening on port 5173."
 }
+
+$TokenFile = Join-Path $PSScriptRoot 'cloud-turnel.txt'
+if (Test-Path -LiteralPath $TokenFile) {
+    $token = (Get-Content -LiteralPath $TokenFile -Raw).Trim()
+    if ($token) {
+        $cfProcs = Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine.Contains($token) }
+        foreach ($proc in $cfProcs) {
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+            Write-Host "Stopped TradeView Cloudflare Tunnel process (PID: $($proc.ProcessId))"
+        }
+    }
+}

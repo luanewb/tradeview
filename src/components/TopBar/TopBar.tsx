@@ -6,6 +6,7 @@ import {
   DownloadCloud,
   KeyRound,
   LogOut,
+  Pencil,
   RotateCcw,
   User,
 } from 'lucide-react';
@@ -60,9 +61,15 @@ function getStyleIcon(style: ChartStyle) {
 
 interface TopBarProps {
   onScreenshot: () => void;
+  mobileDrawingsOpen?: boolean;
+  onToggleMobileDrawings?: () => void;
 }
 
-export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
+export const TopBar: React.FC<TopBarProps> = ({
+  onScreenshot,
+  mobileDrawingsOpen = false,
+  onToggleMobileDrawings,
+}) => {
   const {
     theme,
     toggleTheme,
@@ -159,7 +166,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
   const divider = (
     <div
-      className="mx-1 h-[22px] w-px shrink-0"
+      className="mx-1 hidden h-[22px] w-px shrink-0 md:block"
       style={{ backgroundColor: 'var(--tv-border-strong)' }}
     />
   );
@@ -177,8 +184,8 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
     >
       {/* Left group */}
       <div className="flex min-w-0 items-center gap-0">
-        {/* App / Profile Menu — 52px wide to align with left drawing toolbar */}
-        <div className="relative flex h-[38px] w-[52px] shrink-0 items-center justify-center">
+        {/* App / Profile Menu — 52px wide on desktop to align with left drawing toolbar */}
+        <div className="relative flex h-[38px] w-[38px] shrink-0 items-center justify-center md:w-[52px]">
           <button
             className="tv-btn h-[34px] w-[42px] px-1"
             onClick={() => setOpenMenu(openMenu === 'app' ? null : 'app')}
@@ -259,7 +266,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
         {/* Symbol Search — TradingView capsule pill */}
         <button
-          className="ml-0.5 mr-1 inline-flex h-[28px] min-w-[116px] cursor-pointer items-center gap-1.5 rounded-[14px] border-none px-3 text-[14px] font-normal leading-[18px] uppercase tracking-tight transition-colors hover:brightness-110"
+          className="ml-0.5 mr-1 inline-flex h-[28px] min-w-[88px] max-w-[128px] cursor-pointer items-center gap-1.5 rounded-[14px] border-none px-2 text-[13px] font-normal leading-[18px] uppercase tracking-tight transition-colors hover:brightness-110 sm:min-w-[116px] sm:max-w-none sm:px-3 sm:text-[14px]"
           style={{
             backgroundColor: 'var(--tv-bg-pill)',
             color: 'var(--tv-text-bright)',
@@ -269,35 +276,39 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
           data-testid="topbar-symbol-btn"
         >
           <TvSearchIcon size={16} className="shrink-0 opacity-85" />
-          <span>{activePane.symbol}</span>
+          <span className="truncate">{activePane.symbol}</span>
         </button>
 
         {divider}
 
         {/* Timeframe buttons */}
         <div className="flex items-center gap-[2px]">
-          {FAVORITE_INTERVALS.map((tf) => {
-            const active = activePane.interval === tf;
-            return (
-              <button
-                key={tf}
-                className={`tv-btn h-[34px] px-[7px] text-[14px] font-normal leading-[18px] ${active ? 'tv-btn-active' : ''}`}
-                onClick={() => setActiveInterval(tf)}
-                title={INTERVAL_FULL_LABELS[tf]}
-              >
-                {INTERVAL_LABELS[tf]}
-              </button>
-            );
-          })}
+          <div className="hidden items-center gap-[2px] md:flex">
+            {FAVORITE_INTERVALS.map((tf) => {
+              const active = activePane.interval === tf;
+              return (
+                <button
+                  key={tf}
+                  className={`tv-btn h-[34px] px-[7px] text-[14px] font-normal leading-[18px] ${active ? 'tv-btn-active' : ''}`}
+                  onClick={() => setActiveInterval(tf)}
+                  title={INTERVAL_FULL_LABELS[tf]}
+                >
+                  {INTERVAL_LABELS[tf]}
+                </button>
+              );
+            })}
+          </div>
           <div className="relative">
             <button
               className={`tv-btn h-[34px] px-1 text-[14px] font-normal leading-[18px] ${
-                isCustomTf ? 'tv-btn-active' : 'w-[22px]'
+                isCustomTf ? 'tv-btn-active' : 'md:w-[22px]'
               }`}
               onClick={() => setOpenMenu(openMenu === 'tf' ? null : 'tf')}
               title="More intervals"
             >
-              {isCustomTf && <span className="mr-0.5">{INTERVAL_LABELS[activePane.interval]}</span>}
+              <span className={isCustomTf ? 'mr-0.5' : 'mr-0.5 md:hidden'}>
+                {INTERVAL_LABELS[activePane.interval]}
+              </span>
               <TvChevronDownIcon size={14} />
             </button>
             {openMenu === 'tf' && (
@@ -398,7 +409,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
         {/* Indicators */}
         <button
-          className="tv-btn h-[34px] gap-1 pl-1 pr-2.5 text-[14px] font-normal leading-[18px]"
+          className="tv-btn h-[34px] gap-1 px-1 text-[14px] font-normal leading-[18px] sm:pl-1 sm:pr-2.5"
           onClick={() => setIndicatorsModalOpen(true)}
           title="Indicators, Metrics & Strategies"
           data-testid="topbar-indicators-btn"
@@ -409,7 +420,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
         {/* Alert */}
         <button
-          className="tv-btn h-[34px] gap-1 pl-1 pr-2.5 text-[14px] font-normal leading-[18px]"
+          className="tv-btn h-[34px] gap-1 px-1 text-[14px] font-normal leading-[18px] md:pl-1 md:pr-2.5"
           onClick={() =>
             openAlertModal(useTradeStore.getState().tickers[activePane.symbol]?.price ?? null, {
               symbol: activePane.symbol,
@@ -424,11 +435,25 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
           <span className="hidden md:inline">Alert</span>
         </button>
 
+        {/* Mobile Drawing Toolbar toggle */}
+        {onToggleMobileDrawings && (
+          <button
+            type="button"
+            className={`tv-btn h-[34px] w-[34px] md:hidden ${mobileDrawingsOpen ? 'tv-btn-active' : ''}`}
+            onClick={onToggleMobileDrawings}
+            title="Drawing tools"
+            aria-label="Toggle drawing tools"
+            data-testid="topbar-mobile-drawings-btn"
+          >
+            <Pencil size={18} />
+          </button>
+        )}
+
         {divider}
 
         {/* Undo / Redo */}
         <button
-          className="tv-btn h-[34px] w-[34px] disabled:opacity-35"
+          className="tv-btn hidden h-[34px] w-[34px] disabled:opacity-35 md:inline-flex"
           disabled={undoCount === 0}
           onClick={undoDrawing}
           title="Undo drawing ( Ctrl+Z )"
@@ -436,7 +461,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
           <TvUndoIcon size={24} />
         </button>
         <button
-          className="tv-btn h-[34px] w-[34px] disabled:opacity-35"
+          className="tv-btn hidden h-[34px] w-[34px] disabled:opacity-35 md:inline-flex"
           disabled={redoCount === 0}
           onClick={redoDrawing}
           title="Redo drawing ( Ctrl+Y )"
@@ -447,19 +472,21 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
       {/* Right group */}
       <div className="flex shrink-0 items-center gap-[2px]">
-        <LayoutControls
-          isGridOpen={openMenu === 'layout'}
-          isLayoutsOpen={openMenu === 'layouts'}
-          onToggleGrid={() => setOpenMenu(openMenu === 'layout' ? null : 'layout')}
-          onToggleLayouts={() => setOpenMenu(openMenu === 'layouts' ? null : 'layouts')}
-          onCloseMenus={() => setOpenMenu(null)}
-        />
+        <div className="hidden items-center gap-[2px] sm:flex">
+          <LayoutControls
+            isGridOpen={openMenu === 'layout'}
+            isLayoutsOpen={openMenu === 'layouts'}
+            onToggleGrid={() => setOpenMenu(openMenu === 'layout' ? null : 'layout')}
+            onToggleLayouts={() => setOpenMenu(openMenu === 'layouts' ? null : 'layouts')}
+            onCloseMenus={() => setOpenMenu(null)}
+          />
+        </div>
 
         {divider}
 
         {/* Theme toggle */}
         <button
-          className="tv-btn h-[34px] w-[34px]"
+          className="tv-btn hidden h-[34px] w-[34px] sm:inline-flex"
           onClick={toggleTheme}
           title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
           data-testid="topbar-theme-btn"
@@ -469,7 +496,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
         {/* Fullscreen */}
         <button
-          className="tv-btn h-[34px] w-[34px]"
+          className="tv-btn hidden h-[34px] w-[34px] md:inline-flex"
           onClick={toggleFullscreen}
           title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen mode'}
         >
@@ -478,7 +505,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
 
         {/* Screenshot */}
         <button
-          className="tv-btn h-[34px] w-[34px]"
+          className="tv-btn hidden h-[34px] w-[34px] md:inline-flex"
           onClick={onScreenshot}
           title="Take a snapshot"
         >

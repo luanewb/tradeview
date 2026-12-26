@@ -221,6 +221,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         lastError: null,
       });
 
+      void useTradeStore.getState().loadBinanceConfig();
+
       const profileRes = await fetchAccountProfile();
       if (profileRes.profile) {
         applyFullProfileSnapshot(profileRes.profile, { respectUrlLayoutId: true });
@@ -283,6 +285,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (options?.resetLocal) {
       useTradeStore.getState().resetWorkspaceToDefaults();
     }
+
+    useTradeStore.setState({
+      binanceConfig: null,
+      binanceAccount: null,
+      binanceError: null,
+    });
+    void useTradeStore.getState().loadBinanceConfig();
 
     useTradeStore
       .getState()

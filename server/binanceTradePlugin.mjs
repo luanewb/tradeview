@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { getAuthenticatedSession, isLocalRequest } from './accountPlugin.mjs';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const CONFIG_FILE = path.join(DATA_DIR, 'binance-api.json');
@@ -709,6 +710,13 @@ function createBinanceTradeMiddleware() {
     const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
     if (!pathname.startsWith('/api/binance-trade/')) {
       next();
+      return;
+    }
+
+    if (!isLocalRequest(req) && !getAuthenticatedSession(req)) {
+      sendJson(res, 401, {
+        error: 'Sign in to your TradeView account to access Binance trading remotely.',
+      });
       return;
     }
 

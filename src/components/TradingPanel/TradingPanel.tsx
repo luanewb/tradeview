@@ -258,9 +258,10 @@ export const TradingPanel: React.FC = () => {
       style={{
         height: bottomPanelOpen
           ? isMaximized
-            ? 'calc(100vh - 76px)'
+            ? 'calc(100dvh - 76px)'
             : `${bottomPanelHeight}px`
           : '38px',
+        maxHeight: bottomPanelOpen && !isMaximized ? 'min(65dvh, 100%)' : undefined,
         backgroundColor: 'var(--tv-bg-panel)',
         borderRadius: '4px',
       }}
@@ -339,7 +340,7 @@ export const TradingPanel: React.FC = () => {
 
           <span className="h-[16px] w-px shrink-0" style={{ backgroundColor: 'var(--tv-border)' }} />
 
-          <div className="flex items-center gap-2.5 overflow-x-auto">
+          <div className="no-scrollbar flex items-center gap-2.5 overflow-x-auto">
             {tabs.map((t) => {
               const active = bottomPanelOpen && bottomPanelTab === t.id;
               return (

@@ -158,7 +158,15 @@ const ALL_GEOMETRIC_ITEMS: FlyoutToolItem[] = [
   ...SHAPE_MENU_ITEMS,
 ];
 
-export const DrawingToolbar: React.FC = () => {
+interface DrawingToolbarProps {
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
+}
+
+export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
+  mobileOpen = false,
+  onCloseMobile,
+}) => {
   const {
     activeTool,
     setActiveTool,
@@ -308,14 +316,24 @@ export const DrawingToolbar: React.FC = () => {
   };
 
   return (
-    <aside
-      ref={toolbarRef}
-      className="relative z-40 flex w-[52px] shrink-0 flex-col items-center py-1.5"
-      style={{
-        backgroundColor: 'var(--tv-bg-panel)',
-        borderRadius: '4px',
-      }}
-    >
+    <>
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/40 md:hidden"
+          onClick={() => onCloseMobile?.()}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        ref={toolbarRef}
+        className={`${
+          mobileOpen ? 'flex' : 'hidden'
+        } absolute bottom-0 left-0 top-0 z-40 w-[52px] shrink-0 flex-col items-center overflow-visible py-1.5 md:relative md:bottom-auto md:left-auto md:top-auto md:flex`}
+        style={{
+          backgroundColor: 'var(--tv-bg-panel)',
+          borderRadius: '4px',
+        }}
+      >
       {/* Crosshair */}
       <div className="flex h-[40px] w-[52px] items-center justify-center">
         <button
@@ -916,5 +934,6 @@ export const DrawingToolbar: React.FC = () => {
         </button>
       </div>
     </aside>
+    </>
   );
 };

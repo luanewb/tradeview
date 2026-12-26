@@ -118,16 +118,7 @@ export function formatTelegramAlertHtml(payload: TelegramAlertPayload): string {
 function getTelegramBaseUrls(token: string): string[] {
   const enc = encodeURIComponent(token.trim());
   const direct = `https://api.telegram.org/bot${enc}`;
-  const isLocal =
-    typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' ||
-      window.location.hostname === '127.0.0.1' ||
-      window.location.port === '5173' ||
-      window.location.port === '4173');
-  if (isLocal) {
-    return [`/api/telegram/bot${enc}`, direct];
-  }
-  return [direct];
+  return [`/api/telegram/bot${enc}`, direct];
 }
 
 async function telegramRequest<T = unknown>(
