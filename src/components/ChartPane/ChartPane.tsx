@@ -42,11 +42,8 @@ import {
   RANGE_SHORTCUTS,
   isOscillatorIndicator,
 } from '../../constants/defaults';
-import {
-  getSymbolBadgeColor,
-  getSymbolBadgeText,
-  getSymbolInfo,
-} from '../../constants/markets';
+import { getSymbolInfo } from '../../constants/markets';
+import { SymbolLogo } from '../Common/SymbolLogo';
 import { BUILTIN_24H_VOLUME_PINE_CODE } from '../../constants/pineTemplates';
 import { fetchKlines, klineWS } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
@@ -2576,12 +2573,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               }}
             >
               <div className="flex items-center gap-1.5 text-[16px] font-normal leading-[20px]">
-                <span
-                  className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[8px] font-bold text-white"
-                  style={{ backgroundColor: getSymbolBadgeColor(symbolInfo) }}
-                >
-                  {getSymbolBadgeText(symbolInfo)}
-                </span>
+                <SymbolLogo info={symbolInfo} size={18} ringColor="var(--tv-bg-panel)" />
                 <span style={{ color: 'var(--tv-text-bright)' }}>
                   {pane.symbol}
                 </span>

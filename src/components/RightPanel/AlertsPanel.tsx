@@ -17,11 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import {
-  getSymbolBadgeColor,
-  getSymbolBadgeText,
-  getSymbolInfo,
-} from '../../constants/markets';
+import { getSymbolInfo } from '../../constants/markets';
+import { SymbolLogo } from '../Common/SymbolLogo';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { AlertLogEntry, DrawingTool, PriceAlert } from '../../types/trading';
 import {
@@ -685,8 +682,6 @@ export const AlertsPanel: React.FC = () => {
                   : 'var(--tv-text-secondary)';
                 const tf = formatAlertInterval(a.interval);
                 const symInfo = getSymbolInfo(a.symbol);
-                const badgeBg = getSymbolBadgeColor(symInfo);
-                const badgeText = getSymbolBadgeText(symInfo);
 
                 return (
                   <div
@@ -761,12 +756,7 @@ export const AlertsPanel: React.FC = () => {
                       className="mt-1 flex min-w-0 items-center gap-1.5 text-[11.5px] leading-tight"
                       style={{ color: 'var(--tv-text-secondary)' }}
                     >
-                      <span
-                        className="flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-full text-[8px] font-bold text-white"
-                        style={{ backgroundColor: badgeBg }}
-                      >
-                        {badgeText}
-                      </span>
+                      <SymbolLogo info={symInfo} size={16} ringColor="var(--tv-bg-panel)" />
                       <span className="truncate">
                         {a.symbol}
                         {tf ? `, ${tf}` : ''}
@@ -848,8 +838,6 @@ export const AlertsPanel: React.FC = () => {
               const tf = formatAlertInterval(entry.interval);
               const isHighlighted = highlightedSet.has(entry.id);
               const symInfo = getSymbolInfo(entry.symbol);
-              const badgeBg = getSymbolBadgeColor(symInfo);
-              const badgeText = getSymbolBadgeText(symInfo);
               const title =
                 entry.name?.trim() ||
                 (entry.sourceKind === 'strategy' || entry.sourceKind === 'indicator'
@@ -901,12 +889,7 @@ export const AlertsPanel: React.FC = () => {
                     className="mt-1.5 flex min-w-0 items-center gap-1.5 text-[11px] tabular-nums"
                     style={{ color: 'var(--tv-text-muted)' }}
                   >
-                    <span
-                      className="flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full text-[7.5px] font-bold text-white"
-                      style={{ backgroundColor: badgeBg }}
-                    >
-                      {badgeText}
-                    </span>
+                    <SymbolLogo info={symInfo} size={15} ringColor="var(--tv-bg-panel)" />
                     <span className="truncate">
                       {entry.symbol}
                       {tf ? `, ${tf}` : ''}

@@ -1,11 +1,8 @@
 import React from 'react';
 import { Bell, ExternalLink, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import {
-  getSymbolBadgeColor,
-  getSymbolBadgeText,
-  getSymbolInfo,
-} from '../../constants/markets';
+import { getSymbolInfo } from '../../constants/markets';
+import { SymbolLogo } from '../Common/SymbolLogo';
 import { useTradeStore } from '../../store/useTradeStore';
 import { formatAlertInterval } from '../../utils/alerts';
 import { formatPrice } from '../../utils/indicators';
@@ -103,8 +100,6 @@ export const AlertPopupModal: React.FC = () => {
       <div className="flex max-h-[55vh] flex-col overflow-y-auto">
         {alertPopups.map((item, idx) => {
           const symInfo = getSymbolInfo(item.symbol);
-          const badgeBg = getSymbolBadgeColor(symInfo);
-          const badgeText = getSymbolBadgeText(symInfo);
           const tf = formatAlertInterval(item.interval);
           const hasPrice =
             item.triggerPrice !== undefined &&
@@ -124,12 +119,7 @@ export const AlertPopupModal: React.FC = () => {
               {/* Top meta row: Symbol badge + TF + timestamp + dismiss single */}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className="flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full text-[8.5px] font-bold text-white"
-                    style={{ backgroundColor: badgeBg }}
-                  >
-                    {badgeText}
-                  </span>
+                  <SymbolLogo info={symInfo} size={18} ringColor="var(--tv-bg-elevated)" />
                   <span
                     className="truncate text-[12px] font-semibold"
                     style={{ color: 'var(--tv-text-bright)' }}

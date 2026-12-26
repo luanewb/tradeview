@@ -14,11 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import {
-  getSymbolBadgeColor,
-  getSymbolBadgeText,
-  getSymbolInfo,
-} from '../../constants/markets';
+import { getSymbolInfo } from '../../constants/markets';
+import { SymbolLogo } from '../Common/SymbolLogo';
 import { getDisplayWatchlistRows, useTradeStore } from '../../store/useTradeStore';
 import type { WatchlistDragKey, WatchlistItem, WatchlistSortKey } from '../../types/trading';
 import { formatPrice, formatVolume } from '../../utils/indicators';
@@ -36,8 +33,6 @@ type DragPreviewInfo =
   | {
       type: 'symbol';
       symbol: string;
-      badgeColor: string;
-      badgeText: string;
       priceText: string;
       chgPercentText: string;
       isUp: boolean;
@@ -955,8 +950,6 @@ export const WatchlistPanel: React.FC = () => {
                 : t?.lastDirection === 'down'
                 ? 'flash-down'
                 : '';
-            const badgeColor = getSymbolBadgeColor(info);
-            const badgeText = getSymbolBadgeText(info);
             const priceText = t ? formatPrice(t.price, sym) : '—';
             const chgPercentText = t ? `${isUp ? '+' : ''}${t.priceChangePercent.toFixed(2)}%` : '—';
 
@@ -975,8 +968,6 @@ export const WatchlistPanel: React.FC = () => {
                     {
                       type: 'symbol',
                       symbol: sym,
-                      badgeColor,
-                      badgeText,
                       priceText,
                       chgPercentText,
                       isUp,
@@ -1008,12 +999,11 @@ export const WatchlistPanel: React.FC = () => {
                   </div>
                 )}
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[8px] font-bold text-white"
-                    style={{ backgroundColor: badgeColor }}
-                  >
-                    {badgeText}
-                  </span>
+                  <SymbolLogo
+                    info={info}
+                    size={18}
+                    ringColor={isSelected ? 'var(--tv-bg-selected-row)' : 'var(--tv-bg-panel)'}
+                  />
                   <span
                     className="truncate font-normal"
                     style={{
@@ -1101,12 +1091,11 @@ export const WatchlistPanel: React.FC = () => {
           ) : (
             <div className="flex items-center justify-between gap-2 px-3 py-[8px] text-[13px] tabular-nums">
               <div className="flex min-w-0 items-center gap-1.5">
-                <span
-                  className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full text-[8.5px] font-bold text-white"
-                  style={{ backgroundColor: dragState.preview.badgeColor }}
-                >
-                  {dragState.preview.badgeText}
-                </span>
+                <SymbolLogo
+                  info={getSymbolInfo(dragState.preview.symbol)}
+                  size={20}
+                  ringColor="var(--tv-bg-elevated)"
+                />
                 <span className="truncate font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
                   {dragState.preview.symbol}
                 </span>
@@ -1133,12 +1122,7 @@ export const WatchlistPanel: React.FC = () => {
         style={{ borderTop: '4px solid var(--tv-gutter)' }}
       >
         <div className="mb-1.5 flex items-center gap-2">
-          <span
-            className="flex h-[24px] w-[24px] items-center justify-center rounded-full text-[9.5px] font-bold text-white"
-            style={{ backgroundColor: getSymbolBadgeColor(activeInfo) }}
-          >
-            {getSymbolBadgeText(activeInfo)}
-          </span>
+          <SymbolLogo info={activeInfo} size={24} ringColor="var(--tv-bg-panel)" />
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-1.5">
               <span className="text-[14px] font-bold" style={{ color: 'var(--tv-text-bright)' }}>

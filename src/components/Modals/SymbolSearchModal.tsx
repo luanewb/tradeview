@@ -2,11 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Loader2, Plus, Search, X } from 'lucide-react';
 import {
   MARKET_CATEGORY_LABELS,
-  getSymbolBadgeColor,
-  getSymbolBadgeText,
   normalizeSearchText,
   registerSymbol,
 } from '../../constants/markets';
+import { ExchangeLogo, SymbolLogo } from '../Common/SymbolLogo';
 import {
   fetchExchangeSymbols,
   getCachedExchangeSymbols,
@@ -55,14 +54,6 @@ function getExchangeBadgeStyle(item: SymbolInfo, isMt5Active = false): { bg: str
   if (ex === 'INDEX') return { bg: '#5C6BC0', color: '#FFFFFF', label: 'IX' };
   return { bg: '#455A64', color: '#FFFFFF', label: ex.slice(0, 1) || 'M' };
 }
-
-const GoldBarsIcon: React.FC = () => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-    <path d="M8.5 7.5H15.5L17 11.5H7L8.5 7.5Z" fill="#FFFFFF" />
-    <path d="M4.5 13H11L12.2 17H3L4.5 13Z" fill="#FFFFFF" />
-    <path d="M13 13H19.5L21 17H11.8L13 13Z" fill="#FFFFFF" />
-  </svg>
-);
 
 function scoreSymbolMatch(item: SymbolInfo, qNorm: string): number {
   const sym = normalizeSearchText(item.symbol);
@@ -409,10 +400,7 @@ export const SymbolSearchModal: React.FC = () => {
             filtered.map((item, idx) => {
               const isSelected = idx === selectedIdx;
               const inWatchlist = watchlistSet.has(item.symbol.toUpperCase());
-              const isGold = item.baseAsset === 'XAU';
               const isMt5Active = item.source === 'mt5' || isSymbolServedByMt5(item.symbol);
-              const badgeColor = isGold ? '#D4A017' : getSymbolBadgeColor(item);
-              const badgeText = getSymbolBadgeText(item);
               const exchBadge = getExchangeBadgeStyle(item, isMt5Active);
               const exchangeLabel = isMt5Active ? 'MT5' : item.exchange;
               const typeBadge = getTypeBadgeLabel(item);
@@ -437,12 +425,7 @@ export const SymbolSearchModal: React.FC = () => {
                   data-testid={`symbol-option-${item.symbol}`}
                 >
                   {/* Left emblem */}
-                  <span
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[12px] font-bold text-white"
-                    style={{ backgroundColor: badgeColor }}
-                  >
-                    {isGold ? <GoldBarsIcon /> : badgeText}
-                  </span>
+                  <SymbolLogo info={item} size={36} ringColor="var(--tv-bg-elevated)" />
 
                   {/* Middle: 2-line TradingView layout */}
                   <div className="min-w-0 flex-1">
@@ -482,12 +465,14 @@ export const SymbolSearchModal: React.FC = () => {
                       >
                         {exchangeLabel}
                       </span>
-                      <span
-                        className="flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold"
-                        style={{ backgroundColor: exchBadge.bg, color: exchBadge.color }}
-                      >
-                        {exchBadge.label}
-                      </span>
+                      <ExchangeLogo
+                        exchange={item.exchange}
+                        isMt5Active={isMt5Active}
+                        size={22}
+                        fallbackBg={exchBadge.bg}
+                        fallbackColor={exchBadge.color}
+                        fallbackLabel={exchBadge.label}
+                      />
                     </div>
 
                     <button
