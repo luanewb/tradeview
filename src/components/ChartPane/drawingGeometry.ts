@@ -7,7 +7,9 @@ import type {
   FibLevelConfig,
   Interval,
   MagnetStrength,
+  PriceAlert,
 } from '../../types/trading';
+import { isIndicatorOrStrategyAlert } from '../../utils/alerts';
 
 export interface XY {
   x: number;
@@ -1630,4 +1632,123 @@ export function simulatePositionTrade(
     pnl,
     pnlPct,
   };
+}
+
+export interface AlertBadgeLayout {
+  alert: PriceAlert;
+  drawing: DrawingObject;
+  x: number;
+  y: number;
+  color: string;
+  radius: number;
+}
+
+export function computeDrawingAlertBadges(params: {
+  drawings: DrawingObject[];
+  alerts: PriceAlert[];
+  chart: IChartApi;
+  series: ISeriesApi<SeriesType>;
+  candles: Candle[];
+  stepSec: number;
+  width: number;
+  height: number;
+}): AlertBadgeLayout[] {
+  const { drawings, alerts, chart, series, candles, stepSec, width, height } = params;
+  if (drawings.length === 0 || alerts.length === 0 || candles.length === 0) return [];
+  if (width <= 0 || height <= 0) return [];
+
+  const byDrawing = new Map<string, PriceAlert[]>();
+  for (const a of alerts) {
+    if (!a.active || !a.sourceDrawingId || isIndicatorOrStrategyAlert(a)) continue;
+    const list = byDrawing.get(a.sourceDrawingId);
+    if (list) list.push(a);
+    else byDrawing.set(a.sourceDrawingId, [a]);
+  }
+  if (byDrawing.size === 0) return [];
+
+  const badges: AlertBadgeLayout[] = [];
+  const radius = 7;
+
+  for (const d of drawings) {
+    const linked = byDrawing.get(d.id);
+    if (!linked || linked.length === 0) continue;
+    const coords = d.points
+      .map((pt) => pointToXY(pt, chart, series, candles, stepSec))
+      .filter((c): c is XY => c !== null);
+    if (coords.length === 0) continue;
+
+    let baseX: number;
+    let baseY: number;
+
+    if (d.tool === 'hray') {
+      const p = coords[0];
+      if (p.x > width + 10 || p.y < -20 || p.y > height + 20) continue;
+      baseX = Math.max(18, Math.min(width - 18, p.x - 10));
+      baseY = p.y + 15 <= height - 12 ? p.y + 15 : Math.max(14, p.y - 15);
+    } else if (d.tool === 'hline' || d.tool === 'crossline') {
+      const p = coords[0];
+      if (p.y < -20 || p.y > height + 20) continue;
+      baseX = Math.max(18, Math.min(width - 18, p.x));
+      baseY = p.y + 15 <= height - 12 ? p.y + 15 : Math.max(14, p.y - 15);
+    } else if (
+      (d.tool === 'trendline' ||
+        d.tool === 'ray' ||
+        d.tool === 'extended' ||
+        d.tool === 'infoline' ||
+        d.tool === 'trendangle') &&
+      coords.length >= 2
+    ) {
+      const p1 = coords[0];
+      const p2 = coords[1];
+      const p1Inside = p1.x >= 18 && p1.x <= width - 18 && p1.y >= 14 && p1.y <= height - 14;
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      if (
+        !p1Inside &&
+        (p1.y < -40 || p1.y > height + 40) &&
+        (p2.y < -40 || p2.y > height + 40) &&
+        (midY < -40 || midY > height + 40)
+      ) {
+        continue;
+      }
+      const anchorX = p1Inside ? p1.x : midX;
+      const anchorY = p1Inside ? p1.y : midY;
+      baseX = Math.max(18, Math.min(width - 18, anchorX));
+      baseY = anchorY + 15 <= height - 12 ? anchorY + 15 : Math.max(14, anchorY - 15);
+    } else {
+      const p = coords[0];
+      if (p.x < -30 || p.x > width + 30 || p.y < -30 || p.y > height + 30) continue;
+      baseX = Math.max(18, Math.min(width - 18, p.x));
+      baseY = p.y + 15 <= height - 12 ? p.y + 15 : Math.max(14, p.y - 15);
+    }
+
+    for (let idx = 0; idx < linked.length; idx++) {
+      badges.push({
+        alert: linked[idx],
+        drawing: d,
+        x: Math.min(width - 14, baseX + idx * 18),
+        y: baseY,
+        color: d.color,
+        radius,
+      });
+    }
+  }
+
+  return badges;
+}
+
+export function hitTestAlertBadges(
+  x: number,
+  y: number,
+  badges: AlertBadgeLayout[]
+): AlertBadgeLayout | null {
+  let best: { badge: AlertBadgeLayout; dist: number } | null = null;
+  for (let i = badges.length - 1; i >= 0; i--) {
+    const badge = badges[i];
+    const dist = Math.hypot(x - badge.x, y - badge.y);
+    if (dist <= badge.radius + 4 && (!best || dist < best.dist)) {
+      best = { badge, dist };
+    }
+  }
+  return best ? best.badge : null;
 }

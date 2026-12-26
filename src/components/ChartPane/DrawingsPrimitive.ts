@@ -24,14 +24,17 @@ import type {
   DrawingPoint,
   DrawingTool,
   Interval,
+  PriceAlert,
   ThemeMode,
 } from '../../types/trading';
+import { getAlertConditionSummary } from '../../utils/alerts';
 import { formatPrice, formatVolume } from '../../utils/indicators';
 import { formatChartCrosshairTime } from '../../utils/timezones';
 import { drawFibGannCanvas } from './canvasFibGannRenderer';
 import { drawGeometricCanvas } from './canvasGeometricRenderer';
 import {
   applyColorOpacity,
+  computeDrawingAlertBadges,
   computeVolumeProfile,
   extendLine,
   formatDuration,
@@ -40,10 +43,12 @@ import {
   getLineDash,
   getVolumeProfileMidY,
   hexToRgba,
+  hitTestAlertBadges,
   hitTestDrawings,
   pointToXY,
   simulatePositionTrade,
   timeToXCoord,
+  type AlertBadgeLayout,
   type XY,
 } from './drawingGeometry';
 
@@ -51,6 +56,7 @@ type CanvasRenderTarget = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
 export interface DrawingsPrimitiveState {
   drawings: DrawingObject[];
+  alerts: PriceAlert[];
   draft: DrawingObject | null;
   magnetSnapPoint: DrawingPoint | null;
   drawingCursorPoint: DrawingPoint | null;
@@ -143,6 +149,127 @@ function drawHandleCircle(
   ctx.lineWidth = 2;
   ctx.strokeStyle = strokeColor;
   ctx.stroke();
+  ctx.restore();
+}
+
+function getColorLuminance(color: string): number | null {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim());
+  if (!m) return null;
+  let hex = m[1];
+  if (hex.length === 3) {
+    hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+  }
+  const r = parseInt(hex.slice(0, 2), 16) / 255;
+  const g = parseInt(hex.slice(2, 4), 16) / 255;
+  const b = parseInt(hex.slice(4, 6), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function drawAlertClockBadge(
+  ctx: CanvasRenderingContext2D,
+  badge: AlertBadgeLayout,
+  isHovered: boolean,
+  palette: ReturnType<typeof getThemeColors>
+): void {
+  const { x: cx, y: cy, color } = badge;
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([]);
+
+  if (isHovered) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, 10.5, 0, Math.PI * 2);
+    ctx.fillStyle = hexToRgba(color, 0.24);
+    ctx.fill();
+  }
+
+  // Alarm clock bell ears (top-left & top-right)
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx - 6.8, cy - 4.0);
+  ctx.lineTo(cx - 4.0, cy - 6.8);
+  ctx.moveTo(cx + 4.0, cy - 6.8);
+  ctx.lineTo(cx + 6.8, cy - 4.0);
+  ctx.stroke();
+
+  // Alarm clock feet
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(cx - 3.6, cy + 5.4);
+  ctx.lineTo(cx - 4.8, cy + 7.0);
+  ctx.moveTo(cx + 3.6, cy + 5.4);
+  ctx.lineTo(cx + 4.8, cy + 7.0);
+  ctx.stroke();
+
+  // Filled circular body matching line color
+  ctx.beginPath();
+  ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+
+  // Clock hands inside circle (dark cutout on dark theme, white cutout on light theme, fallback if too close)
+  const bgLum = getColorLuminance(palette.bgPanel);
+  const badgeLum = getColorLuminance(color);
+  const handColor =
+    bgLum !== null && badgeLum !== null && Math.abs(bgLum - badgeLum) < 0.18
+      ? getContrastTextColor(color)
+      : palette.bgPanel;
+
+  ctx.strokeStyle = handColor;
+  ctx.lineWidth = 1.5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 3.4);
+  ctx.lineTo(cx, cy + 0.3);
+  ctx.lineTo(cx + 2.5, cy + 1.8);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawAlertBadgeTooltip(
+  ctx: CanvasRenderingContext2D,
+  badge: AlertBadgeLayout,
+  width: number,
+  height: number,
+  palette: ReturnType<typeof getThemeColors>
+): void {
+  const { alert } = badge;
+  const customName = alert.name?.trim();
+  const summary = getAlertConditionSummary(alert);
+  const priceStr =
+    Number.isFinite(alert.price) && alert.price > 0 ? formatPrice(alert.price) : '';
+  let label = customName || summary;
+  if (priceStr && !label.includes(priceStr)) {
+    label = `${label} · ${priceStr}`;
+  }
+
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([]);
+  ctx.font = `500 11px ${CHART_FONT}`;
+  const textW = ctx.measureText(label).width;
+  const padX = 8;
+  const pillW = Math.ceil(textW + padX * 2);
+  const pillH = 22;
+  const pillX = Math.max(6, Math.min(width - pillW - 6, badge.x - pillW / 2));
+  const showBelow = badge.y + 14 + pillH <= height - 4;
+  const pillY = showBelow ? badge.y + 14 : Math.max(4, badge.y - 14 - pillH);
+
+  ctx.fillStyle = palette.bgElevated;
+  drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = palette.borderStrong;
+  ctx.stroke();
+
+  ctx.fillStyle = palette.textSecondary;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, pillX + padX, pillY + pillH / 2);
   ctx.restore();
 }
 
@@ -424,6 +551,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   private _requestUpdate: (() => void) | null = null;
   private _state: DrawingsPrimitiveState = {
     drawings: [],
+    alerts: [],
     draft: null,
     magnetSnapPoint: null,
     drawingCursorPoint: null,
@@ -442,6 +570,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   private readonly _timeAxisViewsArray: readonly ISeriesPrimitiveAxisView[];
   private _axisSig = '';
   private _hoveredDrawingId: string | null = null;
+  private _hoveredAlertId: string | null = null;
   private _draggingDrawingId: string | null = null;
   private readonly _paneView: IPrimitivePaneView;
   private readonly _paneViewsArray: readonly IPrimitivePaneView[];
@@ -489,6 +618,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     this._state = next;
     if (next.hideDrawings || next.activeTool !== 'cursor') {
       this._hoveredDrawingId = null;
+      this._hoveredAlertId = null;
     }
     this._syncAxisViews(false);
     this._crosshairPriceView.update();
@@ -499,6 +629,12 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   setHoveredDrawingId(id: string | null): void {
     if (id === this._hoveredDrawingId) return;
     this._hoveredDrawingId = id;
+    this._requestUpdate?.();
+  }
+
+  setHoveredAlertId(id: string | null): void {
+    if (id === this._hoveredAlertId) return;
+    this._hoveredAlertId = id;
     this._requestUpdate?.();
   }
 
@@ -574,13 +710,38 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     }
     if (size.width <= 0 || size.height <= 0) return null;
 
+    const stepSec = INTERVAL_SECONDS[st.interval];
+    if (st.alerts.length > 0) {
+      const badges = computeDrawingAlertBadges({
+        drawings: st.drawings,
+        alerts: st.alerts,
+        chart,
+        series,
+        candles,
+        stepSec,
+        width: size.width,
+        height: size.height,
+      });
+      const hitBadge = hitTestAlertBadges(x, y, badges);
+      if (hitBadge) {
+        return {
+          cursorStyle: 'pointer',
+          externalId: `alert:${hitBadge.alert.id}`,
+          zOrder: 'top',
+          distance: Math.hypot(x - hitBadge.x, y - hitBadge.y),
+          hitTestPriority: 3,
+          itemType: 'primitive',
+        };
+      }
+    }
+
     const hit = hitTestDrawings(x, y, {
       drawings: st.drawings,
       selectedDrawingId: st.selectedDrawingId,
       chart,
       series,
       candles,
-      stepSec: INTERVAL_SECONDS[st.interval],
+      stepSec,
       width: size.width,
       height: size.height,
     });
@@ -704,6 +865,27 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       if (!st.hideDrawings) {
         for (const d of st.drawings) {
           this._drawShape(ctx, d, false, chart, series, candles, stepSec, width, height, palette);
+        }
+        if (st.alerts.length > 0) {
+          const badges = computeDrawingAlertBadges({
+            drawings: st.drawings,
+            alerts: st.alerts,
+            chart,
+            series,
+            candles,
+            stepSec,
+            width,
+            height,
+          });
+          let hoveredBadge: AlertBadgeLayout | null = null;
+          for (const badge of badges) {
+            const isHovered = badge.alert.id === this._hoveredAlertId;
+            if (isHovered) hoveredBadge = badge;
+            drawAlertClockBadge(ctx, badge, isHovered, palette);
+          }
+          if (hoveredBadge) {
+            drawAlertBadgeTooltip(ctx, hoveredBadge, width, height, palette);
+          }
         }
       }
       if (st.draft) {

@@ -58,7 +58,7 @@ import type {
 } from '../../types/trading';
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
 import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
-import { getAlertConditionMeta, isIndicatorOrStrategyAlert } from '../../utils/alerts';
+import { isIndicatorOrStrategyAlert } from '../../utils/alerts';
 import { AlertClockIcon } from '../icons/TvIcons';
 import {
   calculateADL,
@@ -288,9 +288,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     symbolRef.current = pane.symbol;
 
     const liveTickerPrice = useTradeStore((s) => s.tickers[pane.symbol]?.price);
-    const symbolAlerts = useTradeStore(
-      useShallow((s) => s.alerts.filter((a) => a.active && a.symbol === pane.symbol))
-    );
     const symbolPositions = useTradeStore(
       useShallow((s) => s.positions.filter((p) => p.symbol === pane.symbol))
     );
@@ -2175,22 +2172,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
       const livePrice = liveTickerPrice ?? lastCandle?.close;
 
-      // Alerts (price / drawing alerts only — never draw junk lines for indicator/strategy alerts)
-      for (const a of symbolAlerts) {
-        if (isIndicatorOrStrategyAlert(a) || !Number.isFinite(a.price) || a.price <= 0) continue;
-        const meta = getAlertConditionMeta(a.condition);
-        priceLinesRef.current.push(
-          series.createPriceLine({
-            price: a.price,
-            color: '#FF9800',
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: a.name?.trim() ? `Alert: ${a.name.trim()}` : `Alert ${meta.symbol}`,
-          })
-        );
-      }
-
       // Open Positions & Pending Orders (Binance or Paper)
       const bnSym = resolveBinanceTradingSymbol(pane.symbol);
       if (tradingBroker === 'binance' && bnSym.supported && binanceAccount) {
@@ -2292,7 +2273,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
       }
     }, [
-      symbolAlerts,
       symbolPositions,
       symbolOrders,
       tradingBroker,

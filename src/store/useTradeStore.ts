@@ -1938,31 +1938,55 @@ export const useTradeStore = create<TradeStore>()(
           })
         ),
       updateDrawing: (id, patch, recordUndo = false) =>
-        set((s) =>
-          withLayoutSync(s, {
+        set((s) => {
+          const nextDrawings = s.drawings.map((d) => (d.id === id ? { ...d, ...patch } : d));
+          const updated = nextDrawings.find((d) => d.id === id);
+          let nextAlerts = s.alerts;
+          if (
+            updated &&
+            (updated.tool === 'hline' || updated.tool === 'hray' || updated.tool === 'crossline') &&
+            patch.points &&
+            patch.points[0] &&
+            Number.isFinite(patch.points[0].price) &&
+            patch.points[0].price > 0
+          ) {
+            const nextPrice = patch.points[0].price;
+            if (s.alerts.some((a) => a.sourceDrawingId === id && a.price !== nextPrice)) {
+              nextAlerts = s.alerts.map((a) =>
+                a.sourceDrawingId === id ? { ...a, price: nextPrice } : a
+              );
+            }
+          }
+          return withLayoutSync(s, {
             undoStack: recordUndo ? [...s.undoStack.slice(-30), s.drawings] : s.undoStack,
             redoStack: recordUndo ? [] : s.redoStack,
-            drawings: s.drawings.map((d) => (d.id === id ? { ...d, ...patch } : d)),
-          })
-        ),
+            drawings: nextDrawings,
+            ...(nextAlerts !== s.alerts ? { alerts: nextAlerts } : {}),
+          });
+        }),
       deleteDrawing: (id) =>
         set((s) =>
           withLayoutSync(s, {
             undoStack: [...s.undoStack.slice(-30), s.drawings],
             redoStack: [],
             drawings: s.drawings.filter((d) => d.id !== id),
+            alerts: s.alerts.filter((a) => a.sourceDrawingId !== id),
             selectedDrawingId: s.selectedDrawingId === id ? null : s.selectedDrawingId,
           })
         ),
       clearDrawingsForSymbol: (symbol) =>
-        set((s) =>
-          withLayoutSync(s, {
+        set((s) => {
+          const removedIds = new Set(
+            s.drawings.filter((d) => d.symbol === symbol).map((d) => d.id)
+          );
+          return withLayoutSync(s, {
             undoStack: [...s.undoStack.slice(-30), s.drawings],
             redoStack: [],
             drawings: s.drawings.filter((d) => d.symbol !== symbol),
+            alerts: s.alerts.filter((a) => !a.sourceDrawingId || !removedIds.has(a.sourceDrawingId)),
             selectedDrawingId: null,
-          })
-        ),
+          });
+        }),
       setSelectedDrawingId: (selectedDrawingId) => set({ selectedDrawingId }),
       undoDrawing: () =>
         set((s) => {
@@ -2355,8 +2379,8 @@ export const useTradeStore = create<TradeStore>()(
             seed = seedIndicatorAlertState(mergedAlert, entry.candles);
           }
         }
-        set((s) => ({
-          alerts: s.alerts.map((a) =>
+        set((s) => {
+          const nextAlerts = s.alerts.map((a) =>
             a.id === id
               ? {
                   ...a,
@@ -2373,8 +2397,41 @@ export const useTradeStore = create<TradeStore>()(
                     : (patch.lastEventKey ?? a.lastEventKey),
                 }
               : a
-          ),
-        }));
+          );
+          if (
+            existing.sourceDrawingId &&
+            patch.price !== undefined &&
+            Number.isFinite(patch.price) &&
+            patch.price > 0 &&
+            patch.price !== existing.price
+          ) {
+            const targetDrawing = s.drawings.find((d) => d.id === existing.sourceDrawingId);
+            if (
+              targetDrawing &&
+              (targetDrawing.tool === 'hline' ||
+                targetDrawing.tool === 'hray' ||
+                targetDrawing.tool === 'crossline') &&
+              targetDrawing.points.length > 0
+            ) {
+              const nextDrawings = s.drawings.map((d) =>
+                d.id === targetDrawing.id
+                  ? {
+                      ...d,
+                      points: [
+                        { ...d.points[0], price: patch.price! },
+                        ...d.points.slice(1),
+                      ],
+                    }
+                  : d
+              );
+              return withLayoutSync(s, {
+                alerts: nextAlerts,
+                drawings: nextDrawings,
+              });
+            }
+          }
+          return { alerts: nextAlerts };
+        });
         const summary = getAlertConditionSummary(mergedAlert);
         get().pushNotification(
           `Alert updated · ${mergedAlert.indicatorTitle || nextSymbol}`,

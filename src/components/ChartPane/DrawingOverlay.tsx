@@ -24,9 +24,12 @@ import type {
   Interval,
   ThemeMode,
 } from '../../types/trading';
+import { isIndicatorOrStrategyAlert } from '../../utils/alerts';
 import { calculateHeikinAshi } from '../../utils/indicators';
 import {
+  computeDrawingAlertBadges,
   getDefaultDoubleCurveControlXY,
+  hitTestAlertBadges,
   hitTestDrawings,
   isVisibleOnInterval,
   pointToXY,
@@ -123,10 +126,12 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     hideDrawings,
     drawingToolDefaults,
     drawings,
+    alerts,
     selectedDrawingId,
     setActiveTool,
     setSelectedDrawingId,
     setEditingDrawingId,
+    openEditAlertModal,
     addDrawing,
     updateDrawing,
     deleteDrawing,
@@ -140,10 +145,12 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       hideDrawings: s.hideDrawings,
       drawingToolDefaults: s.drawingToolDefaults,
       drawings: s.drawings,
+      alerts: s.alerts,
       selectedDrawingId: s.selectedDrawingId,
       setActiveTool: s.setActiveTool,
       setSelectedDrawingId: s.setSelectedDrawingId,
       setEditingDrawingId: s.setEditingDrawingId,
+      openEditAlertModal: s.openEditAlertModal,
       addDrawing: s.addDrawing,
       updateDrawing: s.updateDrawing,
       deleteDrawing: s.deleteDrawing,
@@ -228,9 +235,22 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     [drawings, symbol, interval]
   );
 
+  const symbolDrawingAlerts = useMemo(
+    () =>
+      alerts.filter(
+        (a) =>
+          a.active &&
+          a.symbol === symbol &&
+          !isIndicatorOrStrategyAlert(a) &&
+          Boolean(a.sourceDrawingId)
+      ),
+    [alerts, symbol]
+  );
+
   // Keep latest values in refs so capture listeners stay stable without rebinding
   const latestRef = useRef({
     symbolDrawings,
+    symbolDrawingAlerts,
     selectedDrawingId,
     hideDrawings,
     activeTool,
@@ -248,6 +268,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   });
   latestRef.current = {
     symbolDrawings,
+    symbolDrawingAlerts,
     selectedDrawingId,
     hideDrawings,
     activeTool,
@@ -337,6 +358,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     const cur = latestRef.current;
     primitive.setState({
       drawings: cur.symbolDrawings,
+      alerts: cur.symbolDrawingAlerts,
       draft: buildDraftObject(
         cur.activeTool,
         cur.symbol,
@@ -371,10 +393,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     };
   }, [chart, chartRef, mainSeries, candlesRef]);
 
-  // Sync React state -> primitive when drawings, selection, visibility, tool, interval, or theme change
+  // Sync React state -> primitive when drawings, alerts, selection, visibility, tool, interval, or theme change
   useEffect(() => {
     primitiveRef.current?.setState({
       drawings: symbolDrawings,
+      alerts: symbolDrawingAlerts,
       draft: buildDraftObject(
         activeTool,
         symbol,
@@ -394,6 +417,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     });
   }, [
     symbolDrawings,
+    symbolDrawingAlerts,
     selectedDrawingId,
     hideDrawings,
     activeTool,
@@ -527,22 +551,48 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       return { x: e.clientX - rect.left, y: e.clientY - rect.top };
     };
 
+    const hitAlertBadgeAt = (x: number, y: number, paneSize: { width: number; height: number }) => {
+      const cur = latestRef.current;
+      if (cur.symbolDrawingAlerts.length === 0) return null;
+      const badges = computeDrawingAlertBadges({
+        drawings: cur.symbolDrawings,
+        alerts: cur.symbolDrawingAlerts,
+        chart,
+        series: mainSeries,
+        candles: candlesRef.current,
+        stepSec: cur.stepSec,
+        width: paneSize.width,
+        height: paneSize.height,
+      });
+      return hitTestAlertBadges(x, y, badges);
+    };
+
     const updateHoverFromMouse = (e: MouseEvent) => {
       const cur = latestRef.current;
       if (cur.activeTool !== 'cursor' || cur.hideDrawings) {
+        primitiveRef.current?.setHoveredAlertId(null);
         primitiveRef.current?.setHoveredDrawingId(null);
         return;
       }
       const paneSize = getPane0Bounds();
       if (paneSize.width <= 0 || paneSize.height <= 0) {
+        primitiveRef.current?.setHoveredAlertId(null);
         primitiveRef.current?.setHoveredDrawingId(null);
         return;
       }
       const { x, y } = getLocalXY(e);
       if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) {
+        primitiveRef.current?.setHoveredAlertId(null);
         primitiveRef.current?.setHoveredDrawingId(null);
         return;
       }
+      const hitBadge = hitAlertBadgeAt(x, y, paneSize);
+      if (hitBadge) {
+        primitiveRef.current?.setHoveredAlertId(hitBadge.alert.id);
+        primitiveRef.current?.setHoveredDrawingId(null);
+        return;
+      }
+      primitiveRef.current?.setHoveredAlertId(null);
       const hit = hitTestDrawings(x, y, {
         drawings: cur.symbolDrawings,
         selectedDrawingId: cur.selectedDrawingId,
@@ -561,6 +611,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     };
 
     const onMouseLeave = () => {
+      primitiveRef.current?.setHoveredAlertId(null);
       primitiveRef.current?.setHoveredDrawingId(null);
     };
 
@@ -572,6 +623,15 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
       const { x, y } = getLocalXY(e);
       if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
+
+      const hitBadge = hitAlertBadgeAt(x, y, paneSize);
+      if (hitBadge) {
+        e.stopPropagation();
+        e.preventDefault();
+        cur.onActivatePane();
+        openEditAlertModal(hitBadge.alert.id);
+        return;
+      }
 
       const hit = hitTestDrawings(x, y, {
         drawings: cur.symbolDrawings,
@@ -803,6 +863,15 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       const { x, y } = getLocalXY(e);
       if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
 
+      const hitBadge = hitAlertBadgeAt(x, y, paneSize);
+      if (hitBadge) {
+        e.stopPropagation();
+        e.preventDefault();
+        cur.onActivatePane();
+        openEditAlertModal(hitBadge.alert.id);
+        return;
+      }
+
       const hit = hitTestDrawings(x, y, {
         drawings: cur.symbolDrawings,
         selectedDrawingId: cur.selectedDrawingId,
@@ -879,6 +948,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       container.removeEventListener('contextmenu', onContextMenuCapture, { capture: true });
       container.removeEventListener('mousemove', onMouseMove);
       container.removeEventListener('mouseleave', onMouseLeave);
+      primitiveRef.current?.setHoveredAlertId(null);
       primitiveRef.current?.setHoveredDrawingId(null);
       primitiveRef.current?.setDraggingDrawingId(null);
       dragCleanupRef.current?.();
@@ -891,6 +961,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     candlesRef,
     setSelectedDrawingId,
     setEditingDrawingId,
+    openEditAlertModal,
     updateDrawing,
     getSnapCandles,
     setSnapIndicator,

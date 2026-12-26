@@ -56,6 +56,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
     cloneDrawing,
     setEditingDrawingId,
     openAlertModal,
+    hasActiveAlert,
     positionOrderSettings,
     binanceConfig,
   } = useTradeStore(
@@ -73,6 +74,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
       cloneDrawing: s.cloneDrawing,
       setEditingDrawingId: s.setEditingDrawingId,
       openAlertModal: s.openAlertModal,
+      hasActiveAlert: s.alerts.some((a) => a.active && a.sourceDrawingId === drawing.id),
       positionOrderSettings: s.positionOrderSettings,
       binanceConfig: s.binanceConfig,
     }))
@@ -689,7 +691,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
       {/* Add alert on line */}
       <button
         type="button"
-        className={btnCls(false)}
+        className={btnCls(hasActiveAlert)}
         onClick={() => {
           setOpenPop(null);
           const state = useTradeStore.getState();
@@ -702,7 +704,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
             sourceDrawingTool: drawing.tool,
           });
         }}
-        title="Add alert on this line"
+        title={hasActiveAlert ? 'Add alert on this line (alert active)' : 'Add alert on this line'}
       >
         <AlarmClockPlus size={18} />
       </button>
