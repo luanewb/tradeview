@@ -11,17 +11,25 @@ import { PINE_TEMPLATES } from '../constants/pineTemplates';
 import { extractDrawingStyleDefaults } from '../constants/drawingTools';
 import { resolveUserSymbolInput } from '../constants/markets';
 import { getLayoutIdFromUrl, syncLayoutIdInUrl } from '../utils/layoutShare';
+import {
+  DEFAULT_POSITION_ORDER_SETTINGS,
+  fetchBinanceAccount,
+  fetchBinanceConfig,
+} from '../services/binanceTrade';
 import type {
   AlertLogEntry,
   AlertNotification,
   AlertPopupItem,
   AlertsPanelTab,
+  BinanceAccountSnapshot,
+  BinanceConfigStatus,
   BottomPanelTab,
   Candle,
   ChartPaneConfig,
   ChartStyle,
   ChartTimezone,
   DrawingObject,
+  DrawingSettingsTabId,
   DrawingTemplate,
   DrawingTool,
   DrawingToolStyleDefaults,
@@ -37,6 +45,7 @@ import type {
   PaperPosition,
   PaperTradeHistory,
   PineScriptItem,
+  PositionOrderSettings,
   PriceAlert,
   RightPanelTab,
   SavedChartLayout,
@@ -44,6 +53,7 @@ import type {
   TelegramConfig,
   ThemeMode,
   TickerData,
+  TradingBroker,
   WatchlistDragKey,
   WatchlistItem,
   WatchlistList,
@@ -396,6 +406,7 @@ interface TradeStore {
   apiSettingsModalOpen: boolean;
   editingIndicator: { paneId: string; indicatorId: string } | null;
   editingDrawingId: string | null;
+  editingDrawingInitialTab: DrawingSettingsTabId | null;
 
   // Saved chart layouts
   savedLayouts: SavedChartLayout[];
@@ -449,7 +460,13 @@ interface TradeStore {
   pineDraftName: string;
   pineDraftCode: string;
 
-  // Paper Trading
+  // Paper & Binance Trading
+  tradingBroker: TradingBroker;
+  positionOrderSettings: PositionOrderSettings;
+  binanceConfig: BinanceConfigStatus | null;
+  binanceAccount: BinanceAccountSnapshot | null;
+  binanceLoading: boolean;
+  binanceError: string | null;
   balance: number;
   realizedPnl: number;
   positions: PaperPosition[];
@@ -490,7 +507,7 @@ interface TradeStore {
   setLayoutManagerOpen: (open: boolean) => void;
   setApiSettingsModalOpen: (open: boolean) => void;
   setEditingIndicator: (payload: { paneId: string; indicatorId: string } | null) => void;
-  setEditingDrawingId: (id: string | null) => void;
+  setEditingDrawingId: (id: string | null, initialTab?: DrawingSettingsTabId | null) => void;
 
   // Saved chart layout actions
   setLayoutAutosave: (enabled: boolean) => void;
@@ -616,6 +633,11 @@ interface TradeStore {
   dismissNotification: (id: string) => void;
   clearNotifications: () => void;
 
+  setTradingBroker: (broker: TradingBroker) => void;
+  setPositionOrderSettings: (patch: Partial<PositionOrderSettings>) => void;
+  setBinanceConfig: (cfg: BinanceConfigStatus | null) => void;
+  loadBinanceConfig: () => Promise<BinanceConfigStatus | null>;
+  refreshBinanceAccount: (symbol?: string) => Promise<BinanceAccountSnapshot | null>;
   placeOrder: (params: {
     symbol: string;
     side: OrderSide;
@@ -674,6 +696,8 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     favoriteIndicators: state.favoriteIndicators,
     pineScripts: state.pineScripts,
     activePineScriptId: state.activePineScriptId,
+    tradingBroker: state.tradingBroker,
+    positionOrderSettings: state.positionOrderSettings,
     balance: state.balance,
     realizedPnl: state.realizedPnl,
     positions: state.positions,
@@ -807,6 +831,17 @@ function normalizePersistedSnapshot(
   merged.editingAlertId = null;
   merged.alertModalDefaults = null;
   merged.highlightedAlertLogIds = [];
+  merged.editingDrawingInitialTab = null;
+  merged.tradingBroker = persisted.tradingBroker === 'binance' ? 'binance' : 'paper';
+  merged.positionOrderSettings =
+    persisted.positionOrderSettings &&
+    typeof persisted.positionOrderSettings === 'object' &&
+    !Array.isArray(persisted.positionOrderSettings)
+      ? {
+          ...DEFAULT_POSITION_ORDER_SETTINGS,
+          ...(persisted.positionOrderSettings as Partial<PositionOrderSettings>),
+        }
+      : { ...DEFAULT_POSITION_ORDER_SETTINGS };
   merged.favoriteIndicators = Array.isArray(persisted.favoriteIndicators)
     ? (persisted.favoriteIndicators as string[])
     : DEFAULT_FAVORITE_INDICATORS;
@@ -862,6 +897,7 @@ export const useTradeStore = create<TradeStore>()(
       apiSettingsModalOpen: false,
       editingIndicator: null,
       editingDrawingId: null,
+      editingDrawingInitialTab: null,
 
       savedLayouts: [createDefaultSavedLayout()],
       activeLayoutId: 'layout-default',
@@ -910,6 +946,26 @@ export const useTradeStore = create<TradeStore>()(
       pineDraftCode:
         (PINE_TEMPLATES.find((t) => t.id === 'ema-cross-signals') ?? PINE_TEMPLATES[0]).code,
 
+      tradingBroker: 'paper',
+      positionOrderSettings: {
+        broker: 'binance',
+        marketType: 'futures',
+        orderType: 'limit',
+        sizingMode: 'risk_usd',
+        riskUsd: 25,
+        riskPct: 1,
+        marginUsd: 50,
+        quantity: 0.01,
+        leverage: 10,
+        marginType: 'ISOLATED',
+        attachTp: true,
+        attachSl: true,
+        workingType: 'MARK_PRICE',
+      },
+      binanceConfig: null,
+      binanceAccount: null,
+      binanceLoading: false,
+      binanceError: null,
       balance: INITIAL_BALANCE,
       realizedPnl: 0,
       positions: [],
@@ -1025,7 +1081,11 @@ export const useTradeStore = create<TradeStore>()(
       setLayoutManagerOpen: (layoutManagerOpen) => set({ layoutManagerOpen }),
       setApiSettingsModalOpen: (apiSettingsModalOpen) => set({ apiSettingsModalOpen }),
       setEditingIndicator: (editingIndicator) => set({ editingIndicator }),
-      setEditingDrawingId: (editingDrawingId) => set({ editingDrawingId }),
+      setEditingDrawingId: (editingDrawingId, initialTab = null) =>
+        set({
+          editingDrawingId,
+          editingDrawingInitialTab: editingDrawingId ? initialTab : null,
+        }),
 
       setLayoutAutosave: (enabled) => {
         set({ layoutAutosave: enabled });
@@ -2535,6 +2595,51 @@ export const useTradeStore = create<TradeStore>()(
         set((s) => ({ notifications: s.notifications.filter((n) => n.id !== id) })),
       clearNotifications: () => set({ notifications: [] }),
 
+      setTradingBroker: (tradingBroker) => set({ tradingBroker }),
+      setPositionOrderSettings: (patch) =>
+        set((s) => ({
+          positionOrderSettings: { ...s.positionOrderSettings, ...patch },
+        })),
+      setBinanceConfig: (binanceConfig) => set({ binanceConfig }),
+      loadBinanceConfig: async () => {
+        try {
+          const cfg = await fetchBinanceConfig();
+          set({ binanceConfig: cfg });
+          return cfg;
+        } catch {
+          return null;
+        }
+      },
+      refreshBinanceAccount: async (symbol) => {
+        const state = get();
+        let cfg = state.binanceConfig;
+        if (!cfg) {
+          cfg = await state.loadBinanceConfig();
+        }
+        if (!cfg?.configured) {
+          set({ binanceAccount: null, binanceLoading: false, binanceError: null });
+          return null;
+        }
+        const market = state.positionOrderSettings.marketType || cfg.marketType;
+        const activeSym =
+          symbol ||
+          (state.panes.find((p) => p.id === state.activePaneId)?.symbol ?? state.panes[0]?.symbol);
+        const cleanSym =
+          activeSym && !activeSym.includes('=') && !activeSym.startsWith('^')
+            ? activeSym.toUpperCase().replace(/\.P$/, '')
+            : undefined;
+        set({ binanceLoading: true, binanceError: null });
+        try {
+          const snap = await fetchBinanceAccount(market, cleanSym);
+          set({ binanceAccount: snap, binanceLoading: false, binanceError: null });
+          return snap;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to load Binance account';
+          set({ binanceLoading: false, binanceError: msg });
+          return null;
+        }
+      },
+
       placeOrder: ({ symbol, side, type, qty, price, takeProfit, stopLoss }) => {
         if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) return;
         const sym = symbol.toUpperCase();
@@ -2622,7 +2727,27 @@ export const useTradeStore = create<TradeStore>()(
         set((s) => ({ openOrders: s.openOrders.filter((o) => o.id !== orderId) })),
       resetPaperAccount: () => {
         set({
-          balance: INITIAL_BALANCE,
+          tradingBroker: 'paper',
+      positionOrderSettings: {
+        broker: 'binance',
+        marketType: 'futures',
+        orderType: 'limit',
+        sizingMode: 'risk_usd',
+        riskUsd: 25,
+        riskPct: 1,
+        marginUsd: 50,
+        quantity: 0.01,
+        leverage: 10,
+        marginType: 'ISOLATED',
+        attachTp: true,
+        attachSl: true,
+        workingType: 'MARK_PRICE',
+      },
+      binanceConfig: null,
+      binanceAccount: null,
+      binanceLoading: false,
+      binanceError: null,
+      balance: INITIAL_BALANCE,
           realizedPnl: 0,
           positions: [],
           openOrders: [],
@@ -2844,6 +2969,7 @@ export const useTradeStore = create<TradeStore>()(
           redoStack: [],
           selectedDrawingId: null,
           editingDrawingId: null,
+          editingDrawingInitialTab: null,
           editingIndicator: null,
           editingAlertId: null,
           alertModalDefaults: null,
@@ -2894,6 +3020,7 @@ export const useTradeStore = create<TradeStore>()(
           drawings: [],
           selectedDrawingId: null,
           editingDrawingId: null,
+          editingDrawingInitialTab: null,
           editingIndicator: null,
           undoStack: [],
           redoStack: [],
@@ -2911,7 +3038,27 @@ export const useTradeStore = create<TradeStore>()(
           activePineScriptId: defaultPine.id,
           pineDraftName: defaultPine.name,
           pineDraftCode: defaultPine.code,
-          balance: INITIAL_BALANCE,
+          tradingBroker: 'paper',
+      positionOrderSettings: {
+        broker: 'binance',
+        marketType: 'futures',
+        orderType: 'limit',
+        sizingMode: 'risk_usd',
+        riskUsd: 25,
+        riskPct: 1,
+        marginUsd: 50,
+        quantity: 0.01,
+        leverage: 10,
+        marginType: 'ISOLATED',
+        attachTp: true,
+        attachSl: true,
+        workingType: 'MARK_PRICE',
+      },
+      binanceConfig: null,
+      binanceAccount: null,
+      binanceLoading: false,
+      binanceError: null,
+      balance: INITIAL_BALANCE,
           realizedPnl: 0,
           positions: [],
           openOrders: [],

@@ -5,9 +5,11 @@ import {
   EyeOff,
   GripVertical,
   LayoutGrid,
+  Loader2,
   Lock,
   MoreHorizontal,
   Pencil,
+  Send,
   Settings,
   Trash2,
   Unlock,
@@ -19,6 +21,7 @@ import {
   getResetToDefaultPatch,
   isPositionTool,
 } from '../../constants/drawingTools';
+import { executePositionDrawingOrder } from '../../services/binanceTrade';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { DrawingObject } from '../../types/trading';
 import { TvColorPicker } from '../Common/TvColorPicker';
@@ -53,6 +56,8 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
     cloneDrawing,
     setEditingDrawingId,
     openAlertModal,
+    positionOrderSettings,
+    binanceConfig,
   } = useTradeStore(
     useShallow((s) => ({
       drawingToolbarPos: s.drawingToolbarPos,
@@ -68,6 +73,8 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
       cloneDrawing: s.cloneDrawing,
       setEditingDrawingId: s.setEditingDrawingId,
       openAlertModal: s.openAlertModal,
+      positionOrderSettings: s.positionOrderSettings,
+      binanceConfig: s.binanceConfig,
     }))
   );
 
@@ -79,6 +86,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
   const [openPop, setOpenPop] = useState<PopoverType>(null);
   const [tplName, setTplName] = useState('');
   const [dragging, setDragging] = useState(false);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
   const rrFocusedRef = useRef(false);
   const isPos = isPositionTool(drawing.tool);
@@ -285,9 +293,68 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
         )}
       </div>
 
-      {/* Inline RR input & quick TP/SL colors for Long/Short Position */}
+      {/* Inline RR input, 1-click Order button & quick TP/SL colors for Long/Short Position */}
       {isPos && (
         <>
+          {(() => {
+            const isLongPos = drawing.tool === 'long_position';
+            const brokerTag =
+              positionOrderSettings.broker === 'paper'
+                ? 'Paper'
+                : binanceConfig?.mode === 'mainnet'
+                ? 'Binance LIVE'
+                : 'Binance Testnet';
+            const sizingDesc =
+              positionOrderSettings.sizingMode === 'risk_usd'
+                ? `Risk $${positionOrderSettings.riskUsd}`
+                : positionOrderSettings.sizingMode === 'risk_pct'
+                ? `Risk ${positionOrderSettings.riskPct}%`
+                : positionOrderSettings.sizingMode === 'margin_usd'
+                ? `Margin $${positionOrderSettings.marginUsd}`
+                : `Qty ${positionOrderSettings.quantity}`;
+            const tpSlDesc = [
+              positionOrderSettings.attachTp ? 'TP' : null,
+              positionOrderSettings.attachSl ? 'SL' : null,
+            ]
+              .filter(Boolean)
+              .join('/');
+            return (
+              <button
+                type="button"
+                disabled={submittingOrder}
+                onClick={() => {
+                  setSubmittingOrder(true);
+                  void executePositionDrawingOrder(drawing).finally(() =>
+                    setSubmittingOrder(false)
+                  );
+                }}
+                className="mx-0.5 inline-flex h-[28px] shrink-0 items-center gap-1 rounded px-2.5 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+                style={{
+                  backgroundColor: isLongPos ? '#089981' : '#F23645',
+                }}
+                title={`1-click ${brokerTag} ${positionOrderSettings.orderType.toUpperCase()} ${
+                  isLongPos ? 'LONG' : 'SHORT'
+                } • ${sizingDesc}${
+                  positionOrderSettings.broker === 'binance' &&
+                  positionOrderSettings.marketType === 'futures'
+                    ? ` • ${positionOrderSettings.leverage}x`
+                    : ''
+                }${tpSlDesc ? ` • ${tpSlDesc}` : ''} (configure in Settings → Order)`}
+                data-testid="dst-order-btn"
+              >
+                {submittingOrder ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Send size={12} />
+                )}
+                <span>Order</span>
+                <span className="rounded bg-black/20 px-1 py-[1px] text-[9.5px] font-bold uppercase tracking-wide">
+                  {positionOrderSettings.orderType === 'market' ? 'MKT' : 'LMT'}
+                </span>
+              </button>
+            );
+          })()}
+
           <div
             className="mx-0.5 flex h-[28px] items-center gap-1 rounded px-1.5"
             style={{

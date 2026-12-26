@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
+import { Copy, Send, Settings, Trash2, Zap } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
 import {
@@ -10,6 +11,7 @@ import {
   isPositionTool,
   resolveDrawingStyle,
 } from '../../constants/drawingTools';
+import { executePositionDrawingOrder } from '../../services/binanceTrade';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
   Candle,
@@ -127,6 +129,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     setEditingDrawingId,
     addDrawing,
     updateDrawing,
+    deleteDrawing,
+    cloneDrawing,
   } = useTradeStore(
     useShallow((s) => ({
       activeTool: s.activeTool,
@@ -142,6 +146,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       setEditingDrawingId: s.setEditingDrawingId,
       addDrawing: s.addDrawing,
       updateDrawing: s.updateDrawing,
+      deleteDrawing: s.deleteDrawing,
+      cloneDrawing: s.cloneDrawing,
     }))
   );
 
@@ -158,6 +164,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   const freehandCleanupRef = useRef<(() => void) | null>(null);
 
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [posContextMenu, setPosContextMenu] = useState<{
+    drawingId: string;
+    x: number;
+    y: number;
+  } | null>(null);
 
   const setSnapIndicator = useCallback((pt: DrawingPoint | null) => {
     magnetSnapPointRef.current = pt;
@@ -412,6 +423,21 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       }
     }
   }, [activeTool, symbol, setSnapIndicator, setDrawingCursor, chart]);
+
+  // Close position context menu on outside click or Escape
+  useEffect(() => {
+    if (!posContextMenu) return;
+    const onDown = () => setPosContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPosContextMenu(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [posContextMenu]);
 
   // Escape cancels draft or inline text editor; Enter finishes multi-point draft; Shift toggles 45° line snap immediately
   useEffect(() => {
@@ -803,7 +829,35 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
     const onContextMenuCapture = (e: MouseEvent) => {
       const cur = latestRef.current;
-      if (cur.activeTool === 'cursor') return;
+      if (cur.activeTool === 'cursor') {
+        if (cur.hideDrawings) return;
+        const paneSize = getPane0Bounds();
+        if (paneSize.width <= 0 || paneSize.height <= 0) return;
+        const { x, y } = getLocalXY(e);
+        if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
+        const hit = hitTestDrawings(x, y, {
+          drawings: cur.symbolDrawings,
+          selectedDrawingId: cur.selectedDrawingId,
+          chart,
+          series: mainSeries,
+          candles: candlesRef.current,
+          stepSec: cur.stepSec,
+          width: paneSize.width,
+          height: paneSize.height,
+        });
+        if (hit && isPositionTool(hit.drawing.tool)) {
+          e.preventDefault();
+          e.stopPropagation();
+          cur.onActivatePane();
+          setSelectedDrawingId(hit.drawing.id);
+          setPosContextMenu({
+            drawingId: hit.drawing.id,
+            x: Math.min(window.innerWidth - 224, e.clientX),
+            y: Math.min(window.innerHeight - 210, e.clientY),
+          });
+        }
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       if (isMultiPointTool(cur.activeTool) && draftPointsRef.current.length >= 2) {
@@ -1155,6 +1209,93 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       {selectedDrawing && !hideDrawings && (
         <DrawingStyleToolbar drawing={selectedDrawing} />
       )}
+
+      {/* Right-click Context Menu for Long / Short Position */}
+      {posContextMenu && (() => {
+        const ctxDrawing = symbolDrawings.find((d) => d.id === posContextMenu.drawingId);
+        if (!ctxDrawing || !isPositionTool(ctxDrawing.tool)) return null;
+        const isLongPos = ctxDrawing.tool === 'long_position';
+        const sideLabel = isLongPos ? 'LONG' : 'SHORT';
+        const sideColor = isLongPos ? 'var(--tv-up)' : 'var(--tv-down)';
+        return (
+          <div
+            className="pointer-events-auto fixed z-50 w-[216px] rounded-lg py-1 text-[12.5px]"
+            style={{
+              left: `${posContextMenu.x}px`,
+              top: `${posContextMenu.y}px`,
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border-strong)',
+              boxShadow: 'var(--tv-shadow)',
+              color: 'var(--tv-text-primary)',
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            data-testid="position-context-menu"
+          >
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-medium hover:bg-[var(--tv-bg-hover)]"
+              onClick={() => {
+                setPosContextMenu(null);
+                void executePositionDrawingOrder(ctxDrawing, 'limit');
+              }}
+            >
+              <Send size={13} style={{ color: sideColor }} />
+              <span>
+                Send Limit <strong style={{ color: sideColor }}>{sideLabel}</strong>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-medium hover:bg-[var(--tv-bg-hover)]"
+              onClick={() => {
+                setPosContextMenu(null);
+                void executePositionDrawingOrder(ctxDrawing, 'market');
+              }}
+            >
+              <Zap size={13} style={{ color: sideColor }} />
+              <span>
+                Send Market <strong style={{ color: sideColor }}>{sideLabel}</strong>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+              onClick={() => {
+                setPosContextMenu(null);
+                setEditingDrawingId(ctxDrawing.id, 'order');
+              }}
+            >
+              <Settings size={13} />
+              <span>Order Settings...</span>
+            </button>
+            <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+              onClick={() => {
+                setPosContextMenu(null);
+                cloneDrawing(ctxDrawing.id);
+              }}
+            >
+              <Copy size={13} />
+              <span>Clone</span>
+            </button>
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-down-bg)]"
+              style={{ color: 'var(--tv-down)' }}
+              onClick={() => {
+                setPosContextMenu(null);
+                deleteDrawing(ctxDrawing.id);
+              }}
+            >
+              <Trash2 size={13} />
+              <span>Remove</span>
+            </button>
+          </div>
+        );
+      })()}
     </div>
   );
 };

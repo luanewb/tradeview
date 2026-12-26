@@ -481,6 +481,119 @@ export interface AlertPopupItem {
 
 export type OrderSide = 'buy' | 'sell';
 export type OrderType = 'market' | 'limit';
+export type TradingBroker = 'paper' | 'binance';
+export type BinanceEnvMode = 'testnet' | 'mainnet';
+export type BinanceMarketType = 'futures' | 'spot';
+export type BinanceMarginType = 'ISOLATED' | 'CROSSED';
+export type BinanceWorkingType = 'MARK_PRICE' | 'CONTRACT_PRICE';
+export type PositionSizingMode = 'risk_usd' | 'risk_pct' | 'margin_usd' | 'quantity';
+export type DrawingSettingsTabId = 'style' | 'text' | 'coordinates' | 'visibility' | 'order';
+
+export interface PositionOrderSettings {
+  broker: TradingBroker;
+  marketType: BinanceMarketType;
+  orderType: OrderType;
+  sizingMode: PositionSizingMode;
+  riskUsd: number;
+  riskPct: number;
+  marginUsd: number;
+  quantity: number;
+  leverage: number;
+  marginType: BinanceMarginType;
+  attachTp: boolean;
+  attachSl: boolean;
+  workingType: BinanceWorkingType;
+}
+
+export interface BinanceConfigStatus {
+  configured: boolean;
+  apiKeyMasked: string;
+  mode: BinanceEnvMode;
+  marketType: BinanceMarketType;
+  defaultLeverage: number;
+  marginType: BinanceMarginType;
+  workingType: BinanceWorkingType;
+}
+
+export interface BinanceSymbolFilters {
+  symbol: string;
+  market: BinanceMarketType;
+  status: string;
+  tickSize: string;
+  stepSize: string;
+  minQty: number;
+  maxQty: number;
+  minNotional: number;
+  pricePrecision: number;
+  quantityPrecision: number;
+  markPrice?: number;
+}
+
+export interface BinancePosition {
+  symbol: string;
+  side: OrderSide;
+  positionSide: string;
+  qty: number;
+  entryPrice: number;
+  markPrice: number;
+  liquidationPrice: number;
+  unrealizedPnl: number;
+  roe: number;
+  leverage: number;
+  marginType: BinanceMarginType;
+  notional: number;
+  updateTime: number;
+}
+
+export interface BinanceOpenOrder {
+  id: string;
+  orderId?: string;
+  algoId?: string;
+  isAlgo: boolean;
+  symbol: string;
+  side: OrderSide;
+  type: string;
+  qty: number;
+  price: number;
+  stopPrice?: number;
+  reduceOnly: boolean;
+  positionSide?: string;
+  status: string;
+  time: number;
+}
+
+export interface BinanceTradeRecord {
+  id: string;
+  symbol: string;
+  side: OrderSide;
+  qty: number;
+  price: number;
+  realizedPnl: number;
+  commission: number;
+  commissionAsset: string;
+  time: number;
+}
+
+export interface BinanceSpotBalance {
+  asset: string;
+  free: number;
+  locked: number;
+}
+
+export interface BinanceAccountSnapshot {
+  market: BinanceMarketType;
+  mode: BinanceEnvMode;
+  availableBalance: number;
+  walletBalance: number;
+  unrealizedPnl: number;
+  equity: number;
+  dualSidePosition: boolean;
+  positions: BinancePosition[];
+  openOrders: BinanceOpenOrder[];
+  trades: BinanceTradeRecord[];
+  balances: BinanceSpotBalance[];
+  updatedAt: number;
+}
 
 export interface PaperPosition {
   id: string;

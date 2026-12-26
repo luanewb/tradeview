@@ -43,6 +43,8 @@ import {
   isOscillatorIndicator,
 } from '../../constants/defaults';
 import { getSymbolInfo } from '../../constants/markets';
+import { placeBinanceOrder, resolveBinanceTradingSymbol } from '../../services/binanceTrade';
+import { playChime } from '../../utils/sound';
 import { SymbolLogo } from '../Common/SymbolLogo';
 import { BUILTIN_24H_VOLUME_PINE_CODE } from '../../constants/pineTemplates';
 import { fetchKlines, klineWS } from '../../services/binance';
@@ -234,6 +236,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       openAlertModal,
       showBuySellButtons,
       placeOrder,
+      tradingBroker,
+      positionOrderSettings,
+      binanceConfig,
+      binanceAccount,
+      refreshBinanceAccount,
+      setApiSettingsModalOpen,
+      pushNotification,
+      setBottomPanelOpen,
+      setBottomPanelTab,
       setDemoMode,
       isDemoMode,
     } = useTradeStore(
@@ -252,6 +263,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         openAlertModal: s.openAlertModal,
         showBuySellButtons: s.showBuySellButtons,
         placeOrder: s.placeOrder,
+        tradingBroker: s.tradingBroker,
+        positionOrderSettings: s.positionOrderSettings,
+        binanceConfig: s.binanceConfig,
+        binanceAccount: s.binanceAccount,
+        refreshBinanceAccount: s.refreshBinanceAccount,
+        setApiSettingsModalOpen: s.setApiSettingsModalOpen,
+        pushNotification: s.pushNotification,
+        setBottomPanelOpen: s.setBottomPanelOpen,
+        setBottomPanelTab: s.setBottomPanelTab,
         setDemoMode: s.setDemoMode,
         isDemoMode: s.isDemoMode,
       }))
@@ -2171,64 +2191,116 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         );
       }
 
-      // Open Positions
-      for (const p of symbolPositions) {
-        const pnl =
-          livePrice !== undefined
-            ? p.side === 'buy'
-              ? (livePrice - p.entryPrice) * p.qty
-              : (p.entryPrice - livePrice) * p.qty
-            : 0;
-        priceLinesRef.current.push(
-          series.createPriceLine({
-            price: p.entryPrice,
-            color: p.side === 'buy' ? '#2962FF' : '#F23645',
-            lineWidth: 2,
-            lineStyle: LineStyle.Solid,
-            axisLabelVisible: true,
-            title: `${p.side.toUpperCase()} ${p.qty} (${pnl >= 0 ? '+' : ''}$${pnl.toFixed(1)})`,
-          })
-        );
-        if (p.takeProfit) {
+      // Open Positions & Pending Orders (Binance or Paper)
+      const bnSym = resolveBinanceTradingSymbol(pane.symbol);
+      if (tradingBroker === 'binance' && bnSym.supported && binanceAccount) {
+        for (const p of binanceAccount.positions) {
+          if (p.symbol.toUpperCase() !== bnSym.binanceSymbol) continue;
           priceLinesRef.current.push(
             series.createPriceLine({
-              price: p.takeProfit,
-              color: '#089981',
-              lineWidth: 1,
-              lineStyle: LineStyle.Dotted,
+              price: p.entryPrice,
+              color: p.side === 'buy' ? '#2962FF' : '#F23645',
+              lineWidth: 2,
+              lineStyle: LineStyle.Solid,
               axisLabelVisible: true,
-              title: 'TP',
+              title: `BN ${p.side.toUpperCase()} ${p.leverage}x ${p.qty} (${p.unrealizedPnl >= 0 ? '+' : ''}$${p.unrealizedPnl.toFixed(1)})`,
             })
           );
         }
-        if (p.stopLoss) {
+        for (const o of binanceAccount.openOrders) {
+          if (o.symbol.toUpperCase() !== bnSym.binanceSymbol) continue;
+          const isTp = o.type.includes('TAKE_PROFIT');
+          const isSl = o.type.includes('STOP');
+          const lineColor = isTp
+            ? '#089981'
+            : isSl
+            ? '#F23645'
+            : o.side === 'buy'
+            ? '#2962FF'
+            : '#F23645';
+          const label = isTp
+            ? `BN TP ${o.qty}`
+            : isSl
+            ? `BN SL ${o.qty}`
+            : `BN LMT ${o.side.toUpperCase()} ${o.qty}`;
           priceLinesRef.current.push(
             series.createPriceLine({
-              price: p.stopLoss,
-              color: '#F23645',
+              price: o.stopPrice ?? o.price,
+              color: lineColor,
               lineWidth: 1,
-              lineStyle: LineStyle.Dotted,
+              lineStyle: isTp || isSl ? LineStyle.Dotted : LineStyle.Dashed,
               axisLabelVisible: true,
-              title: 'SL',
+              title: label,
             })
           );
         }
-      }
+      } else {
+        for (const p of symbolPositions) {
+          const pnl =
+            livePrice !== undefined
+              ? p.side === 'buy'
+                ? (livePrice - p.entryPrice) * p.qty
+                : (p.entryPrice - livePrice) * p.qty
+              : 0;
+          priceLinesRef.current.push(
+            series.createPriceLine({
+              price: p.entryPrice,
+              color: p.side === 'buy' ? '#2962FF' : '#F23645',
+              lineWidth: 2,
+              lineStyle: LineStyle.Solid,
+              axisLabelVisible: true,
+              title: `${p.side.toUpperCase()} ${p.qty} (${pnl >= 0 ? '+' : ''}$${pnl.toFixed(1)})`,
+            })
+          );
+          if (p.takeProfit) {
+            priceLinesRef.current.push(
+              series.createPriceLine({
+                price: p.takeProfit,
+                color: '#089981',
+                lineWidth: 1,
+                lineStyle: LineStyle.Dotted,
+                axisLabelVisible: true,
+                title: 'TP',
+              })
+            );
+          }
+          if (p.stopLoss) {
+            priceLinesRef.current.push(
+              series.createPriceLine({
+                price: p.stopLoss,
+                color: '#F23645',
+                lineWidth: 1,
+                lineStyle: LineStyle.Dotted,
+                axisLabelVisible: true,
+                title: 'SL',
+              })
+            );
+          }
+        }
 
-      // Pending limit orders
-      for (const o of symbolOrders) {
-        priceLinesRef.current.push(
-          series.createPriceLine({
-            price: o.price,
-            color: o.side === 'buy' ? '#2962FF' : '#F23645',
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: `LMT ${o.side.toUpperCase()} ${o.qty}`,
-          })
-        );
+        for (const o of symbolOrders) {
+          priceLinesRef.current.push(
+            series.createPriceLine({
+              price: o.price,
+              color: o.side === 'buy' ? '#2962FF' : '#F23645',
+              lineWidth: 1,
+              lineStyle: LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: `LMT ${o.side.toUpperCase()} ${o.qty}`,
+            })
+          );
+        }
       }
-    }, [symbolAlerts, symbolPositions, symbolOrders, pane.symbol, lastCandle?.close, liveTickerPrice]);
+    }, [
+      symbolAlerts,
+      symbolPositions,
+      symbolOrders,
+      tradingBroker,
+      binanceAccount,
+      pane.symbol,
+      lastCandle?.close,
+      liveTickerPrice,
+    ]);
 
     const applyRangeShortcut = (label: string, seconds: number | 'all') => {
       setActiveRange(label);
@@ -2646,7 +2718,64 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             </div>
 
             {/* Instant Buy/Sell Buttons (TradingView outlined style) */}
-            {showBuySellButtons && livePrice > 0 && (
+            {showBuySellButtons && livePrice > 0 && (() => {
+              const runQuickMarket = (side: 'buy' | 'sell') => {
+                const qty = Number(quickQty) || 0.01;
+                if (tradingBroker !== 'binance') {
+                  placeOrder({
+                    symbol: pane.symbol,
+                    side,
+                    type: 'market',
+                    qty,
+                    price: livePrice,
+                  });
+                  return;
+                }
+                if (!binanceConfig?.configured) {
+                  pushNotification('Binance API not connected', 'Connect API key in API Settings.', 'info');
+                  setApiSettingsModalOpen(true);
+                  return;
+                }
+                const resolved = resolveBinanceTradingSymbol(pane.symbol);
+                if (!resolved.supported) {
+                  pushNotification('Symbol not supported', resolved.reason, 'info');
+                  return;
+                }
+                void placeBinanceOrder({
+                  symbol: resolved.binanceSymbol,
+                  market: positionOrderSettings.marketType,
+                  side: side === 'buy' ? 'BUY' : 'SELL',
+                  type: 'MARKET',
+                  quantity: qty,
+                  leverage:
+                    positionOrderSettings.marketType === 'futures'
+                      ? positionOrderSettings.leverage
+                      : undefined,
+                  marginType:
+                    positionOrderSettings.marketType === 'futures'
+                      ? positionOrderSettings.marginType
+                      : undefined,
+                })
+                  .then((res) => {
+                    playChime('order');
+                    pushNotification(
+                      `Binance ${res.mode === 'mainnet' ? 'LIVE' : 'TESTNET'} ${res.side} · ${res.symbol}`,
+                      `${res.quantity} @ ${formatPrice(res.price)}`,
+                      'order'
+                    );
+                    setBottomPanelOpen(true);
+                    setBottomPanelTab('positions');
+                    void refreshBinanceAccount(resolved.binanceSymbol);
+                  })
+                  .catch((err) => {
+                    pushNotification(
+                      'Binance order failed',
+                      err instanceof Error ? err.message : 'Request failed',
+                      'info'
+                    );
+                  });
+              };
+              return (
               <div className="pointer-events-auto flex w-fit items-center gap-1.5 pt-0.5">
                 <button
                   className="flex h-[34px] min-w-[73px] cursor-pointer flex-col items-center justify-center rounded-[6px] px-2.5 leading-tight transition-colors hover:bg-[#f23645]/15"
@@ -2657,15 +2786,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    placeOrder({
-                      symbol: pane.symbol,
-                      side: 'sell',
-                      type: 'market',
-                      qty: Number(quickQty) || 0.01,
-                      price: livePrice,
-                    });
+                    runQuickMarket('sell');
                   }}
-                  title="Quick Market Sell"
+                  title={tradingBroker === 'binance' ? 'Quick Binance Market Sell' : 'Quick Market Sell'}
                   data-testid="quick-sell-btn"
                 >
                   <span className="text-[13px] font-normal tabular-nums leading-[14px]">
@@ -2702,15 +2825,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   }}
                   onClick={(e) => {
                     e.stopPropagation();
-                    placeOrder({
-                      symbol: pane.symbol,
-                      side: 'buy',
-                      type: 'market',
-                      qty: Number(quickQty) || 0.01,
-                      price: livePrice,
-                    });
+                    runQuickMarket('buy');
                   }}
-                  title="Quick Market Buy"
+                  title={tradingBroker === 'binance' ? 'Quick Binance Market Buy' : 'Quick Market Buy'}
                   data-testid="quick-buy-btn"
                 >
                   <span className="text-[13px] font-normal tabular-nums leading-[14px]">
@@ -2721,7 +2838,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   </span>
                 </button>
               </div>
-            )}
+              );
+            })()}
 
             {/* Overlay Indicator chips (Pane 0) + any hidden oscillators */}
             {mainLegendIndicators.length > 0 && (

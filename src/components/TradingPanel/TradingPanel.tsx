@@ -1,11 +1,13 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { BarChart3, Code2, RotateCcw, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { BarChart3, Code2, KeyRound, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
+import { cancelBinanceOrder, closeBinancePosition } from '../../services/binanceTrade';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BottomPanelTab } from '../../types/trading';
 import { formatAlertInterval, getAlertConditionMeta } from '../../utils/alerts';
 import { formatCurrency, formatPrice } from '../../utils/indicators';
 import { parsePineHeader } from '../../utils/pineEngine';
+import { playChime } from '../../utils/sound';
 import {
   TvChevronDownIcon,
   TvChevronUpIcon,
@@ -30,6 +32,16 @@ export const TradingPanel: React.FC = () => {
     setBottomPanelTab,
     bottomPanelHeight,
     setBottomPanelHeight,
+    tradingBroker,
+    setTradingBroker,
+    positionOrderSettings,
+    binanceConfig,
+    binanceAccount,
+    binanceLoading,
+    binanceError,
+    refreshBinanceAccount,
+    setApiSettingsModalOpen,
+    pushNotification,
     balance,
     realizedPnl,
     positions,
@@ -47,8 +59,25 @@ export const TradingPanel: React.FC = () => {
 
   const draggingRef = useRef(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [closingKey, setClosingKey] = useState<string | null>(null);
+  const [cancelingKey, setCancelingKey] = useState<string | null>(null);
 
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
+  const isBinance = tradingBroker === 'binance';
+  const activeMarket = positionOrderSettings.marketType;
+
+  // Poll Binance account periodically while Binance mode is active and configured
+  useEffect(() => {
+    if (!isBinance || !binanceConfig?.configured) return;
+    void refreshBinanceAccount(activePane.symbol);
+    const intervalMs = bottomPanelOpen ? 5000 : 12000;
+    const timer = window.setInterval(() => {
+      void refreshBinanceAccount(activePane.symbol);
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isBinance, binanceConfig?.configured, binanceConfig?.mode, activeMarket, activePane.symbol, bottomPanelOpen]);
+
   const activeStrategyLabel = useMemo(() => {
     for (const ind of activePane.indicators) {
       if (BUILTIN_STRATEGY_TYPES.has(ind.type)) {
@@ -63,13 +92,30 @@ export const TradingPanel: React.FC = () => {
     return 'Strategy Tester';
   }, [activePane.indicators]);
 
-  const unrealizedPnl = positions.reduce((sum, p) => {
+  const paperUnrealizedPnl = positions.reduce((sum, p) => {
     const live = tickers[p.symbol]?.price ?? p.entryPrice;
     const pnl =
       p.side === 'buy' ? (live - p.entryPrice) * p.qty : (p.entryPrice - live) * p.qty;
     return sum + pnl;
   }, 0);
-  const equity = balance + unrealizedPnl;
+  const paperEquity = balance + paperUnrealizedPnl;
+
+  const bnPositions = binanceAccount?.positions ?? [];
+  const bnBalances = binanceAccount?.balances ?? [];
+  const bnOrders = binanceAccount?.openOrders ?? [];
+  const bnTrades = binanceAccount?.trades ?? [];
+
+  const displayAvailable = isBinance ? binanceAccount?.availableBalance ?? 0 : balance;
+  const displayEquity = isBinance ? binanceAccount?.equity ?? 0 : paperEquity;
+  const displayPnl = isBinance ? binanceAccount?.unrealizedPnl ?? 0 : paperUnrealizedPnl;
+
+  const posCount = isBinance
+    ? activeMarket === 'spot'
+      ? bnBalances.length
+      : bnPositions.length
+    : positions.length;
+  const orderCount = isBinance ? bnOrders.length : openOrders.length;
+  const historyCount = isBinance ? bnTrades.length : orderHistory.length;
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -90,14 +136,70 @@ export const TradingPanel: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
+  const handleCloseBinancePos = async (sym: string, positionSide: string) => {
+    const key = `${sym}:${positionSide}`;
+    setClosingKey(key);
+    try {
+      await closeBinancePosition({ symbol: sym, positionSide, cancelOpenOrders: true });
+      playChime('order');
+      pushNotification(`Closed Binance position · ${sym}`, 'Market close submitted.', 'order');
+      void refreshBinanceAccount(sym);
+    } catch (err) {
+      pushNotification(
+        `Close failed · ${sym}`,
+        err instanceof Error ? err.message : 'Unable to close position',
+        'info'
+      );
+    } finally {
+      setClosingKey(null);
+    }
+  };
+
+  const handleCancelBinanceOrder = async (ord: {
+    id: string;
+    symbol: string;
+    orderId?: string;
+    algoId?: string;
+    isAlgo: boolean;
+  }) => {
+    setCancelingKey(ord.id);
+    try {
+      await cancelBinanceOrder({
+        symbol: ord.symbol,
+        market: binanceAccount?.market ?? activeMarket,
+        orderId: ord.isAlgo ? undefined : ord.orderId,
+        algoId: ord.isAlgo ? ord.algoId : undefined,
+      });
+      pushNotification(`Canceled Binance order · ${ord.symbol}`, `ID ${ord.id}`, 'info');
+      void refreshBinanceAccount(ord.symbol);
+    } catch (err) {
+      pushNotification(
+        `Cancel failed · ${ord.symbol}`,
+        err instanceof Error ? err.message : 'Unable to cancel order',
+        'info'
+      );
+    } finally {
+      setCancelingKey(null);
+    }
+  };
+
   const tabs: { id: BottomPanelTab; label: string; icon?: React.ReactNode; alwaysShow?: boolean }[] = [
-    { id: 'positions', label: `Positions (${positions.length})` },
-    { id: 'orders', label: `Orders (${openOrders.length})` },
-    { id: 'history', label: `History (${orderHistory.length})` },
+    {
+      id: 'positions',
+      label: isBinance && activeMarket === 'spot' ? `Balances (${posCount})` : `Positions (${posCount})`,
+    },
+    { id: 'orders', label: `Orders (${orderCount})` },
+    { id: 'history', label: `History (${historyCount})` },
     { id: 'alerts', label: `Alerts Log (${alertLogs.length})` },
     { id: 'strategy', label: activeStrategyLabel, icon: <BarChart3 size={13} />, alwaysShow: true },
     { id: 'pine', label: 'Pine Editor', icon: <Code2 size={13} />, alwaysShow: true },
   ];
+
+  const bnDotColor = binanceConfig?.configured
+    ? binanceConfig.mode === 'mainnet'
+      ? '#089981'
+      : '#F59E0B'
+    : '#787B86';
 
   return (
     <section
@@ -122,31 +224,75 @@ export const TradingPanel: React.FC = () => {
 
       {/* Header bar */}
       <div
-        className="flex h-[38px] shrink-0 items-center justify-between px-3 text-[14px] font-normal leading-[18px]"
+        className="flex h-[38px] shrink-0 items-center justify-between px-3 text-[13.5px] font-normal leading-[18px]"
         style={{
           borderBottom: bottomPanelOpen ? '1px solid var(--tv-border)' : 'none',
         }}
       >
-        <div className="flex items-center gap-3">
-          <button
-            className="flex items-center gap-1.5 font-normal"
-            style={{ color: 'var(--tv-text-bright)' }}
-            onClick={() => setBottomPanelOpen(!bottomPanelOpen)}
-            data-testid="trading-panel-toggle"
+        <div className="flex min-w-0 items-center gap-2">
+          {/* Broker switcher */}
+          <div
+            className="flex shrink-0 items-center gap-0.5 rounded p-0.5 text-[11.5px]"
+            style={{ backgroundColor: 'var(--tv-bg-elevated)' }}
           >
-            <span className="h-2 w-2 rounded-full bg-[#2962FF]" />
-            Paper Trading
-          </button>
+            <button
+              type="button"
+              className="flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors"
+              style={{
+                backgroundColor: !isBinance ? 'var(--tv-bg-panel)' : 'transparent',
+                color: !isBinance ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
+              }}
+              onClick={() => {
+                setTradingBroker('paper');
+                if (!bottomPanelOpen) setBottomPanelOpen(true);
+              }}
+              data-testid="broker-tab-paper"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-[#2962FF]" />
+              Paper
+            </button>
+            <button
+              type="button"
+              className="flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors"
+              style={{
+                backgroundColor: isBinance ? 'var(--tv-bg-panel)' : 'transparent',
+                color: isBinance ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
+              }}
+              onClick={() => {
+                setTradingBroker('binance');
+                if (!bottomPanelOpen) setBottomPanelOpen(true);
+                void refreshBinanceAccount(activePane.symbol);
+              }}
+              data-testid="broker-tab-binance"
+            >
+              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: bnDotColor }} />
+              Binance
+              {binanceConfig?.configured && (
+                <span
+                  className="rounded px-1 text-[9px] font-bold uppercase"
+                  style={{
+                    backgroundColor:
+                      binanceConfig.mode === 'mainnet'
+                        ? 'rgba(8,153,129,0.2)'
+                        : 'rgba(245,158,11,0.2)',
+                    color: binanceConfig.mode === 'mainnet' ? '#089981' : '#F59E0B',
+                  }}
+                >
+                  {binanceConfig.mode === 'mainnet' ? 'LIVE' : 'TEST'}
+                </span>
+              )}
+            </button>
+          </div>
 
           <span className="h-[16px] w-px shrink-0" style={{ backgroundColor: 'var(--tv-border)' }} />
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 overflow-x-auto">
             {tabs.map((t) => {
               const active = bottomPanelOpen && bottomPanelTab === t.id;
               return (
                 <button
                   key={t.id}
-                  className={`h-[38px] items-center gap-1.5 border-b-2 px-1 text-[14px] font-normal leading-[18px] transition-colors hover:text-[var(--tv-text-white)] ${
+                  className={`h-[38px] shrink-0 items-center gap-1.5 border-b-2 px-1 text-[13px] font-normal leading-[18px] transition-colors hover:text-[var(--tv-text-white)] ${
                     t.alwaysShow ? 'inline-flex' : 'hidden md:inline-flex'
                   }`}
                   style={{
@@ -165,49 +311,74 @@ export const TradingPanel: React.FC = () => {
         </div>
 
         {/* Account metrics */}
-        <div className="flex items-center gap-3.5 text-[13px] tabular-nums">
+        <div className="flex shrink-0 items-center gap-3 text-[12.5px] tabular-nums">
           <div className="hidden items-center gap-1 sm:flex">
-            <span style={{ color: 'var(--tv-text-secondary)' }}>Balance</span>
+            <span style={{ color: 'var(--tv-text-secondary)' }}>
+              {isBinance ? 'Avail' : 'Balance'}
+            </span>
             <span className="font-normal" style={{ color: 'var(--tv-text-bright)' }}>
-              {formatCurrency(balance)}
+              {formatCurrency(displayAvailable)}
             </span>
           </div>
           <div className="hidden items-center gap-1 sm:flex">
             <span style={{ color: 'var(--tv-text-secondary)' }}>Equity</span>
             <span className="font-normal" style={{ color: 'var(--tv-text-bright)' }}>
-              {formatCurrency(equity)}
+              {formatCurrency(displayEquity)}
             </span>
           </div>
-          <div className="flex items-center gap-1">
-            <span style={{ color: 'var(--tv-text-secondary)' }}>PnL</span>
-            <span
-              className="font-normal"
-              style={{ color: unrealizedPnl >= 0 ? 'var(--tv-up)' : 'var(--tv-down)' }}
-            >
-              {unrealizedPnl >= 0 ? '+' : ''}
-              {formatCurrency(unrealizedPnl)}
-            </span>
-          </div>
-          <div className="hidden items-center gap-1 lg:flex">
-            <span style={{ color: 'var(--tv-text-secondary)' }}>Realized</span>
-            <span
-              className="font-normal"
-              style={{ color: realizedPnl >= 0 ? 'var(--tv-up)' : 'var(--tv-down)' }}
-            >
-              {realizedPnl >= 0 ? '+' : ''}
-              {formatCurrency(realizedPnl)}
-            </span>
-          </div>
+          {(!isBinance || activeMarket === 'futures') && (
+            <div className="flex items-center gap-1">
+              <span style={{ color: 'var(--tv-text-secondary)' }}>PnL</span>
+              <span
+                className="font-normal"
+                style={{ color: displayPnl >= 0 ? 'var(--tv-up)' : 'var(--tv-down)' }}
+              >
+                {displayPnl >= 0 ? '+' : ''}
+                {formatCurrency(displayPnl)}
+              </span>
+            </div>
+          )}
+          {!isBinance && (
+            <div className="hidden items-center gap-1 lg:flex">
+              <span style={{ color: 'var(--tv-text-secondary)' }}>Realized</span>
+              <span
+                className="font-normal"
+                style={{ color: realizedPnl >= 0 ? 'var(--tv-up)' : 'var(--tv-down)' }}
+              >
+                {realizedPnl >= 0 ? '+' : ''}
+                {formatCurrency(realizedPnl)}
+              </span>
+            </div>
+          )}
           <div className="flex items-center gap-0.5">
+            {isBinance ? (
+              <>
+                <button
+                  className="tv-btn h-[30px] w-[30px] rounded-[6px]"
+                  onClick={() => void refreshBinanceAccount(activePane.symbol)}
+                  title="Refresh Binance account"
+                >
+                  <RefreshCw size={13} className={binanceLoading ? 'animate-spin' : ''} />
+                </button>
+                <button
+                  className="tv-btn h-[30px] w-[30px] rounded-[6px]"
+                  onClick={() => setApiSettingsModalOpen(true)}
+                  title="Binance API Settings"
+                >
+                  <KeyRound size={13} />
+                </button>
+              </>
+            ) : (
+              <button
+                className="tv-btn h-[30px] w-[30px] rounded-[6px]"
+                onClick={resetPaperAccount}
+                title="Reset Paper Trading Account ($100,000)"
+              >
+                <RotateCcw size={13} strokeWidth={1.35} />
+              </button>
+            )}
             <button
-              className="tv-btn h-[32px] w-[32px] rounded-[6px]"
-              onClick={resetPaperAccount}
-              title="Reset Paper Trading Account ($100,000)"
-            >
-              <RotateCcw size={14} strokeWidth={1.35} />
-            </button>
-            <button
-              className="tv-btn h-[32px] w-[32px] rounded-[6px]"
+              className="tv-btn h-[30px] w-[30px] rounded-[6px]"
               onClick={() => {
                 if (!bottomPanelOpen) setBottomPanelOpen(true);
                 setIsMaximized((m) => !m);
@@ -215,14 +386,14 @@ export const TradingPanel: React.FC = () => {
               title={isMaximized ? 'Restore panel height' : 'Maximize panel'}
               data-testid="bottom-panel-maximize-btn"
             >
-              {isMaximized ? <TvCollapsePanelIcon size={20} /> : <TvMaximizePanelIcon size={20} />}
+              {isMaximized ? <TvCollapsePanelIcon size={18} /> : <TvMaximizePanelIcon size={18} />}
             </button>
             <button
-              className="tv-btn h-[32px] w-[32px] rounded-[6px]"
+              className="tv-btn h-[30px] w-[30px] rounded-[6px]"
               onClick={() => setBottomPanelOpen(!bottomPanelOpen)}
               title={bottomPanelOpen ? 'Collapse panel' : 'Expand panel'}
             >
-              {bottomPanelOpen ? <TvChevronDownIcon size={16} /> : <TvChevronUpIcon size={16} />}
+              {bottomPanelOpen ? <TvChevronDownIcon size={15} /> : <TvChevronUpIcon size={15} />}
             </button>
           </div>
         </div>
@@ -241,7 +412,40 @@ export const TradingPanel: React.FC = () => {
       )}
       {bottomPanelOpen && bottomPanelTab !== 'pine' && bottomPanelTab !== 'strategy' && (
         <div className="min-h-0 flex-1 overflow-auto">
-          {bottomPanelTab === 'positions' && (
+          {/* Binance not configured state */}
+          {isBinance &&
+            bottomPanelTab !== 'alerts' &&
+            !binanceConfig?.configured && (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                <p className="text-[13px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                  Connect your Binance API Key (Testnet or Mainnet) to trade directly from the chart and Long/Short Position tools.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setApiSettingsModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md px-4 py-1.5 text-[12.5px] font-semibold text-white hover:opacity-90"
+                  style={{ backgroundColor: 'var(--tv-accent)' }}
+                >
+                  <KeyRound size={14} />
+                  Connect Binance API
+                </button>
+              </div>
+            )}
+
+          {isBinance &&
+            bottomPanelTab !== 'alerts' &&
+            binanceConfig?.configured &&
+            binanceError && (
+              <div
+                className="mx-3 mt-2 rounded px-3 py-1.5 text-[11.5px]"
+                style={{ backgroundColor: 'var(--tv-down-bg)', color: 'var(--tv-down)' }}
+              >
+                Binance sync error: {binanceError}
+              </div>
+            )}
+
+          {/* POSITIONS / BALANCES */}
+          {bottomPanelTab === 'positions' && !isBinance && (
             <table className="w-full border-collapse text-left text-[12px] tabular-nums">
               <thead>
                 <tr
@@ -351,7 +555,171 @@ export const TradingPanel: React.FC = () => {
             </table>
           )}
 
-          {bottomPanelTab === 'orders' && (
+          {bottomPanelTab === 'positions' &&
+            isBinance &&
+            binanceConfig?.configured &&
+            activeMarket === 'futures' && (
+              <table className="w-full border-collapse text-left text-[12px] tabular-nums">
+                <thead>
+                  <tr
+                    className="sticky top-0 text-[11px]"
+                    style={{
+                      backgroundColor: 'var(--tv-bg-panel)',
+                      color: 'var(--tv-text-secondary)',
+                      borderBottom: '1px solid var(--tv-border)',
+                    }}
+                  >
+                    <th className="px-3 py-1.5 font-medium">Symbol</th>
+                    <th className="px-3 py-1.5 font-medium">Side / Lev</th>
+                    <th className="px-3 py-1.5 text-right font-medium">Qty</th>
+                    <th className="px-3 py-1.5 text-right font-medium">Entry</th>
+                    <th className="px-3 py-1.5 text-right font-medium">Mark Price</th>
+                    <th className="px-3 py-1.5 text-right font-medium">Liq. Price</th>
+                    <th className="px-3 py-1.5 text-right font-medium">Unrealized PnL (ROE)</th>
+                    <th className="px-3 py-1.5 text-right font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bnPositions.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={8}
+                        className="px-3 py-8 text-center"
+                        style={{ color: 'var(--tv-text-muted)' }}
+                      >
+                        No open Binance Futures positions.
+                      </td>
+                    </tr>
+                  ) : (
+                    bnPositions.map((p) => {
+                      const key = `${p.symbol}:${p.positionSide}`;
+                      return (
+                        <tr
+                          key={key}
+                          className="hover:bg-[var(--tv-bg-hover)]"
+                          style={{ borderBottom: '1px solid var(--tv-border)' }}
+                        >
+                          <td
+                            className="cursor-pointer px-3 py-1.5 font-semibold hover:underline"
+                            style={{ color: 'var(--tv-text-bright)' }}
+                            onClick={() => setActiveSymbol(`${p.symbol}.P`)}
+                          >
+                            {p.symbol}
+                          </td>
+                          <td className="px-3 py-1.5">
+                            <span
+                              className="rounded px-1.5 py-0.5 text-[10.5px] font-semibold uppercase"
+                              style={{
+                                backgroundColor:
+                                  p.side === 'buy' ? 'var(--tv-up-bg)' : 'var(--tv-down-bg)',
+                                color: p.side === 'buy' ? 'var(--tv-up)' : 'var(--tv-down)',
+                              }}
+                            >
+                              {p.side === 'buy' ? 'Long' : 'Short'} {p.leverage}x
+                            </span>
+                            <span
+                              className="ml-1 text-[10px]"
+                              style={{ color: 'var(--tv-text-muted)' }}
+                            >
+                              {p.marginType === 'ISOLATED' ? 'ISO' : 'CROSS'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-1.5 text-right">{p.qty}</td>
+                          <td className="px-3 py-1.5 text-right">{formatPrice(p.entryPrice, p.symbol)}</td>
+                          <td className="px-3 py-1.5 text-right">{formatPrice(p.markPrice, p.symbol)}</td>
+                          <td
+                            className="px-3 py-1.5 text-right"
+                            style={{ color: '#F59E0B' }}
+                          >
+                            {p.liquidationPrice > 0 ? formatPrice(p.liquidationPrice, p.symbol) : '—'}
+                          </td>
+                          <td
+                            className="px-3 py-1.5 text-right font-semibold"
+                            style={{ color: p.unrealizedPnl >= 0 ? 'var(--tv-up)' : 'var(--tv-down)' }}
+                          >
+                            {p.unrealizedPnl >= 0 ? '+' : ''}
+                            {formatCurrency(p.unrealizedPnl)} ({p.roe >= 0 ? '+' : ''}
+                            {p.roe.toFixed(2)}%)
+                          </td>
+                          <td className="px-3 py-1.5 text-right">
+                            <button
+                              disabled={closingKey === key}
+                              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--tv-down-bg)] disabled:opacity-50"
+                              style={{
+                                color: 'var(--tv-down)',
+                                border: '1px solid var(--tv-down)',
+                              }}
+                              onClick={() => void handleCloseBinancePos(p.symbol, p.positionSide)}
+                            >
+                              {closingKey === key ? (
+                                <Loader2 size={11} className="animate-spin" />
+                              ) : (
+                                <X size={11} />
+                              )}
+                              Close
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            )}
+
+          {bottomPanelTab === 'positions' &&
+            isBinance &&
+            binanceConfig?.configured &&
+            activeMarket === 'spot' && (
+              <table className="w-full border-collapse text-left text-[12px] tabular-nums">
+                <thead>
+                  <tr
+                    className="sticky top-0 text-[11px]"
+                    style={{
+                      backgroundColor: 'var(--tv-bg-panel)',
+                      color: 'var(--tv-text-secondary)',
+                      borderBottom: '1px solid var(--tv-border)',
+                    }}
+                  >
+                    <th className="px-3 py-1.5 font-medium">Asset</th>
+                    <th className="px-3 py-1.5 text-right font-medium">Free</th>
+                    <th className="px-3 py-1.5 text-right font-medium">Locked</th>
+                    <th className="px-3 py-1.5 text-right font-medium">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bnBalances.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={4}
+                        className="px-3 py-8 text-center"
+                        style={{ color: 'var(--tv-text-muted)' }}
+                      >
+                        No non-zero Spot balances.
+                      </td>
+                    </tr>
+                  ) : (
+                    bnBalances.map((b) => (
+                      <tr
+                        key={b.asset}
+                        className="hover:bg-[var(--tv-bg-hover)]"
+                        style={{ borderBottom: '1px solid var(--tv-border)' }}
+                      >
+                        <td className="px-3 py-1.5 font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
+                          {b.asset}
+                        </td>
+                        <td className="px-3 py-1.5 text-right">{b.free}</td>
+                        <td className="px-3 py-1.5 text-right">{b.locked}</td>
+                        <td className="px-3 py-1.5 text-right">{b.free + b.locked}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            )}
+
+          {/* ORDERS */}
+          {bottomPanelTab === 'orders' && !isBinance && (
             <table className="w-full border-collapse text-left text-[12px] tabular-nums">
               <thead>
                 <tr
@@ -422,7 +790,89 @@ export const TradingPanel: React.FC = () => {
             </table>
           )}
 
-          {bottomPanelTab === 'history' && (
+          {bottomPanelTab === 'orders' && isBinance && binanceConfig?.configured && (
+            <table className="w-full border-collapse text-left text-[12px] tabular-nums">
+              <thead>
+                <tr
+                  className="sticky top-0 text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--tv-bg-panel)',
+                    color: 'var(--tv-text-secondary)',
+                    borderBottom: '1px solid var(--tv-border)',
+                  }}
+                >
+                  <th className="px-3 py-1.5 font-medium">Symbol</th>
+                  <th className="px-3 py-1.5 font-medium">Type</th>
+                  <th className="px-3 py-1.5 font-medium">Side</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Qty</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Price / Trigger</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Reduce Only</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bnOrders.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-3 py-8 text-center"
+                      style={{ color: 'var(--tv-text-muted)' }}
+                    >
+                      No open Binance orders.
+                    </td>
+                  </tr>
+                ) : (
+                  bnOrders.map((o) => (
+                    <tr
+                      key={o.id}
+                      className="hover:bg-[var(--tv-bg-hover)]"
+                      style={{ borderBottom: '1px solid var(--tv-border)' }}
+                    >
+                      <td className="px-3 py-1.5 font-semibold">{o.symbol}</td>
+                      <td className="px-3 py-1.5 text-[11px] uppercase">
+                        {o.type}
+                        {o.isAlgo && (
+                          <span
+                            className="ml-1 rounded px-1 py-[1px] text-[9px]"
+                            style={{ backgroundColor: 'var(--tv-bg-elevated)', color: 'var(--tv-text-muted)' }}
+                          >
+                            ALGO
+                          </span>
+                        )}
+                      </td>
+                      <td
+                        className="px-3 py-1.5 font-semibold uppercase"
+                        style={{ color: o.side === 'buy' ? 'var(--tv-up)' : 'var(--tv-down)' }}
+                      >
+                        {o.side}
+                      </td>
+                      <td className="px-3 py-1.5 text-right">{o.qty}</td>
+                      <td className="px-3 py-1.5 text-right">
+                        {formatPrice(o.stopPrice ?? o.price, o.symbol)}
+                      </td>
+                      <td className="px-3 py-1.5 text-right">{o.reduceOnly ? 'Yes' : 'No'}</td>
+                      <td className="px-3 py-1.5 text-right">
+                        <button
+                          disabled={cancelingKey === o.id}
+                          className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--tv-bg-elevated)] disabled:opacity-50"
+                          style={{
+                            color: 'var(--tv-text-secondary)',
+                            border: '1px solid var(--tv-border-strong)',
+                          }}
+                          onClick={() => void handleCancelBinanceOrder(o)}
+                        >
+                          {cancelingKey === o.id ? '...' : 'Cancel'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {/* HISTORY */}
+          {bottomPanelTab === 'history' && !isBinance && (
             <table className="w-full border-collapse text-left text-[12px] tabular-nums">
               <thead>
                 <tr
@@ -484,6 +934,80 @@ export const TradingPanel: React.FC = () => {
                         style={{ color: 'var(--tv-text-secondary)' }}
                       >
                         {new Date(h.closedAt).toLocaleTimeString()}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {bottomPanelTab === 'history' && isBinance && binanceConfig?.configured && (
+            <table className="w-full border-collapse text-left text-[12px] tabular-nums">
+              <thead>
+                <tr
+                  className="sticky top-0 text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--tv-bg-panel)',
+                    color: 'var(--tv-text-secondary)',
+                    borderBottom: '1px solid var(--tv-border)',
+                  }}
+                >
+                  <th className="px-3 py-1.5 font-medium">Symbol</th>
+                  <th className="px-3 py-1.5 font-medium">Side</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Qty</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Price</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Fee</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Realized PnL</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bnTrades.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-3 py-8 text-center"
+                      style={{ color: 'var(--tv-text-muted)' }}
+                    >
+                      No recent Binance fills for this symbol.
+                    </td>
+                  </tr>
+                ) : (
+                  bnTrades.map((t) => (
+                    <tr
+                      key={t.id}
+                      className="hover:bg-[var(--tv-bg-hover)]"
+                      style={{ borderBottom: '1px solid var(--tv-border)' }}
+                    >
+                      <td className="px-3 py-1.5 font-semibold">{t.symbol}</td>
+                      <td
+                        className="px-3 py-1.5 font-semibold uppercase"
+                        style={{ color: t.side === 'buy' ? 'var(--tv-up)' : 'var(--tv-down)' }}
+                      >
+                        {t.side}
+                      </td>
+                      <td className="px-3 py-1.5 text-right">{t.qty}</td>
+                      <td className="px-3 py-1.5 text-right">{formatPrice(t.price, t.symbol)}</td>
+                      <td
+                        className="px-3 py-1.5 text-right text-[11px]"
+                        style={{ color: 'var(--tv-text-secondary)' }}
+                      >
+                        {t.commission} {t.commissionAsset}
+                      </td>
+                      <td
+                        className="px-3 py-1.5 text-right font-semibold"
+                        style={{ color: t.realizedPnl >= 0 ? 'var(--tv-up)' : 'var(--tv-down)' }}
+                      >
+                        {t.realizedPnl === 0
+                          ? '—'
+                          : `${t.realizedPnl >= 0 ? '+' : ''}${formatCurrency(t.realizedPnl)}`}
+                      </td>
+                      <td
+                        className="px-3 py-1.5 text-right text-[11px]"
+                        style={{ color: 'var(--tv-text-secondary)' }}
+                      >
+                        {new Date(t.time).toLocaleTimeString()}
                       </td>
                     </tr>
                   ))

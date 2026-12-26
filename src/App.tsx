@@ -119,6 +119,7 @@ export const App: React.FC = () => {
   // Bootstrap initial 24h tickers + live multi-market ticker streams + preload exchange catalog
   useEffect(() => {
     void fetchExchangeSymbols();
+    void useTradeStore.getState().loadBinanceConfig();
     tickerWS.setSubscribedSymbols(subscribedSymbols);
     if (subscribedSymbols.length > 0) {
       fetch24hTickers(subscribedSymbols).then((initial) => upsertTickers(initial));

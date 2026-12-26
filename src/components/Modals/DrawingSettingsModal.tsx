@@ -18,12 +18,18 @@ import {
   toolSupportsReverse,
 } from '../../constants/drawingTools';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { DrawingObject, DrawingVisibility, FibLevelConfig } from '../../types/trading';
+import type {
+  DrawingObject,
+  DrawingSettingsTabId,
+  DrawingVisibility,
+  FibLevelConfig,
+} from '../../types/trading';
 import { getSymbolCandles } from '../../utils/activeCandlesRegistry';
 import { getPricePrecision } from '../../utils/indicators';
 import { TvColorPicker } from '../Common/TvColorPicker';
+import { PositionOrderSettingsTab } from './PositionOrderSettingsTab';
 
-type TabId = 'style' | 'text' | 'coordinates' | 'visibility';
+type TabId = DrawingSettingsTabId;
 
 const DEFAULT_VIS: DrawingVisibility = {
   minutes: true,
@@ -71,6 +77,7 @@ function barIndexToTime(symbol: string, barIdx: number, fallback: number): numbe
 export const DrawingSettingsModal: React.FC = () => {
   const {
     editingDrawingId,
+    editingDrawingInitialTab,
     setEditingDrawingId,
     drawings,
     updateDrawing,
@@ -84,6 +91,7 @@ export const DrawingSettingsModal: React.FC = () => {
   } = useTradeStore(
     useShallow((s) => ({
       editingDrawingId: s.editingDrawingId,
+      editingDrawingInitialTab: s.editingDrawingInitialTab,
       setEditingDrawingId: s.setEditingDrawingId,
       drawings: s.drawings,
       updateDrawing: s.updateDrawing,
@@ -110,6 +118,11 @@ export const DrawingSettingsModal: React.FC = () => {
   useEffect(() => {
     if (editingDrawingId && drawing) {
       setSnapshot(JSON.parse(JSON.stringify(drawing)) as DrawingObject);
+      if (editingDrawingInitialTab && (editingDrawingInitialTab !== 'order' || isPositionTool(drawing.tool))) {
+        setActiveTab(editingDrawingInitialTab);
+      } else if (activeTab === 'order' && !isPositionTool(drawing.tool)) {
+        setActiveTab('coordinates');
+      }
       setShowLinePicker(false);
       setShowTextPicker(false);
       setShowTplMenu(false);
@@ -117,7 +130,7 @@ export const DrawingSettingsModal: React.FC = () => {
       setDefaultStyleSig(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editingDrawingId]);
+  }, [editingDrawingId, editingDrawingInitialTab]);
 
   useEffect(() => {
     if (!editingDrawingId) return;
@@ -183,6 +196,7 @@ export const DrawingSettingsModal: React.FC = () => {
     { id: 'text', label: 'Text' },
     { id: 'coordinates', label: 'Coordinates' },
     { id: 'visibility', label: 'Visibility' },
+    ...(isPos ? [{ id: 'order' as const, label: 'Order' }] : []),
   ];
 
   const updatePointPrice = (idx: number, raw: string) => {
@@ -212,7 +226,7 @@ export const DrawingSettingsModal: React.FC = () => {
     >
       <form
         onSubmit={confirm}
-        className="tv-modal-enter w-[92vw] max-w-[400px] overflow-visible rounded-xl"
+        className={`tv-modal-enter w-[92vw] ${isPos ? 'max-w-[448px]' : 'max-w-[400px]'} overflow-visible rounded-xl`}
         style={{
           backgroundColor: 'var(--tv-bg-elevated)',
           border: '1px solid var(--tv-border-strong)',
@@ -1218,6 +1232,8 @@ export const DrawingSettingsModal: React.FC = () => {
               ))}
             </div>
           )}
+
+          {activeTab === 'order' && isPos && <PositionOrderSettingsTab drawing={drawing} />}
         </div>
 
         {/* Footer */}

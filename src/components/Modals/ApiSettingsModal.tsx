@@ -1,5 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Eye, EyeOff, KeyRound, Loader2, Send, X, XCircle } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Send,
+  Trash2,
+  X,
+  XCircle,
+} from 'lucide-react';
+import {
+  clearBinanceConfig,
+  saveBinanceConfig,
+  testBinanceConnection,
+} from '../../services/binanceTrade';
 import {
   ensureMt5CatalogLoaded,
   getTwelveDataApiKey,
@@ -12,6 +28,7 @@ import {
 } from '../../services/marketData';
 import { detectTelegramChatId, testTelegramConnection } from '../../services/notifications';
 import { useTradeStore } from '../../store/useTradeStore';
+import type { BinanceEnvMode, BinanceMarginType, BinanceMarketType } from '../../types/trading';
 
 export const ApiSettingsModal: React.FC = () => {
   const apiSettingsModalOpen = useTradeStore((s) => s.apiSettingsModalOpen);
@@ -19,6 +36,24 @@ export const ApiSettingsModal: React.FC = () => {
   const pushNotification = useTradeStore((s) => s.pushNotification);
   const telegramConfig = useTradeStore((s) => s.telegramConfig);
   const setTelegramConfig = useTradeStore((s) => s.setTelegramConfig);
+  const binanceConfig = useTradeStore((s) => s.binanceConfig);
+  const setBinanceConfig = useTradeStore((s) => s.setBinanceConfig);
+  const loadBinanceConfig = useTradeStore((s) => s.loadBinanceConfig);
+  const refreshBinanceAccount = useTradeStore((s) => s.refreshBinanceAccount);
+  const positionOrderSettings = useTradeStore((s) => s.positionOrderSettings);
+  const setPositionOrderSettings = useTradeStore((s) => s.setPositionOrderSettings);
+
+  // Binance Trading API form state
+  const [bnMode, setBnMode] = useState<BinanceEnvMode>('testnet');
+  const [bnMarket, setBnMarket] = useState<BinanceMarketType>('futures');
+  const [bnApiKey, setBnApiKey] = useState('');
+  const [bnApiSecret, setBnApiSecret] = useState('');
+  const [showBnSecret, setShowBnSecret] = useState(false);
+  const [bnLeverage, setBnLeverage] = useState(10);
+  const [bnMarginType, setBnMarginType] = useState<BinanceMarginType>('ISOLATED');
+  const [bnTesting, setBnTesting] = useState(false);
+  const [bnSaving, setBnSaving] = useState(false);
+  const [bnStatus, setBnStatus] = useState<{ ok: boolean; message: string } | null>(null);
 
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
@@ -77,7 +112,24 @@ export const ApiSettingsModal: React.FC = () => {
     setTgChatId(telegramConfig.chatId);
     setShowTgToken(false);
     setTgStatus(null);
+    setBnApiKey('');
+    setBnApiSecret('');
+    setShowBnSecret(false);
+    setBnStatus(null);
+    void loadBinanceConfig().then((cfg) => {
+      if (cfg) {
+        setBnMode(cfg.mode);
+        setBnMarket(cfg.marketType);
+        setBnLeverage(cfg.defaultLeverage);
+        setBnMarginType(cfg.marginType);
+      } else {
+        setBnMarket(positionOrderSettings.marketType);
+        setBnLeverage(positionOrderSettings.leverage);
+        setBnMarginType(positionOrderSettings.marginType);
+      }
+    });
     void checkMt5();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiSettingsModalOpen, telegramConfig.botToken, telegramConfig.chatId]);
 
   if (!apiSettingsModalOpen) return null;
@@ -106,8 +158,89 @@ export const ApiSettingsModal: React.FC = () => {
     }
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleBinanceTest = async () => {
+    setBnTesting(true);
+    setBnStatus(null);
+    try {
+      const res = await testBinanceConnection({
+        apiKey: bnApiKey.trim() || undefined,
+        apiSecret: bnApiSecret.trim() || undefined,
+        mode: bnMode,
+        marketType: bnMarket,
+      });
+      if (res.ok) {
+        const modeTxt = res.mode === 'mainnet' ? 'LIVE' : 'TESTNET';
+        const mktTxt = res.marketType === 'futures' ? 'Futures' : 'Spot';
+        const posMode =
+          res.marketType === 'futures'
+            ? res.dualSidePosition
+              ? ' • Hedge'
+              : ' • One-Way'
+            : '';
+        setBnStatus({
+          ok: true,
+          message: `Connected • ${mktTxt} ${modeTxt}${posMode} • Avail $${(res.availableBalance ?? 0).toFixed(2)}`,
+        });
+      } else {
+        setBnStatus({ ok: false, message: res.error || 'Binance connection failed.' });
+      }
+    } catch (err) {
+      setBnStatus({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Binance connection failed.',
+      });
+    } finally {
+      setBnTesting(false);
+    }
+  };
+
+  const handleBinanceClear = async () => {
+    try {
+      const cleared = await clearBinanceConfig();
+      setBinanceConfig(cleared);
+      setBnApiKey('');
+      setBnApiSecret('');
+      setBnStatus({ ok: false, message: 'Binance API keys cleared.' });
+      void refreshBinanceAccount();
+    } catch (err) {
+      setBnStatus({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Failed to clear Binance keys.',
+      });
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setBnSaving(true);
+    try {
+      const nextBn = await saveBinanceConfig({
+        apiKey: bnApiKey.trim() || undefined,
+        apiSecret: bnApiSecret.trim() || undefined,
+        mode: bnMode,
+        marketType: bnMarket,
+        defaultLeverage: Math.max(1, Math.min(125, Math.round(bnLeverage || 10))),
+        marginType: bnMarginType,
+      });
+      setBinanceConfig(nextBn);
+      setPositionOrderSettings({
+        marketType: bnMarket,
+        leverage: Math.max(1, Math.min(125, Math.round(bnLeverage || 10))),
+        marginType: bnMarginType,
+      });
+      if (nextBn.configured) {
+        void refreshBinanceAccount();
+      }
+    } catch (err) {
+      pushNotification(
+        'Binance config save failed',
+        err instanceof Error ? err.message : 'Unknown error',
+        'info'
+      );
+    } finally {
+      setBnSaving(false);
+    }
+
     setMt5BridgeEnabled(mt5Enabled);
     if (mt5Enabled) {
       void ensureMt5CatalogLoaded(true);
@@ -120,10 +253,10 @@ export const ApiSettingsModal: React.FC = () => {
     });
     const trimmed = apiKey.trim();
     pushNotification(
-      'Data Feed Settings updated',
+      'API Settings updated',
       trimmed
-        ? 'Saved MT5 & Twelve Data preferences. Reload chart if needed.'
-        : `MT5 Local priority ${mt5Enabled ? 'enabled' : 'disabled'}.`,
+        ? 'Saved Binance, MT5, Twelve Data & Telegram preferences.'
+        : `Saved API settings (${bnMarket} ${bnMode}).`,
       'info'
     );
     setApiSettingsModalOpen(false);
@@ -143,8 +276,8 @@ export const ApiSettingsModal: React.FC = () => {
       onMouseDown={() => setApiSettingsModalOpen(false)}
     >
       <form
-        onSubmit={handleSave}
-        className="tv-modal-enter w-[94vw] max-w-[460px] overflow-hidden rounded-xl"
+        onSubmit={(e) => void handleSave(e)}
+        className="tv-modal-enter w-[94vw] max-w-[500px] overflow-hidden rounded-xl"
         style={{
           backgroundColor: 'var(--tv-bg-elevated)',
           border: '1px solid var(--tv-border-strong)',
@@ -173,7 +306,260 @@ export const ApiSettingsModal: React.FC = () => {
           </button>
         </div>
 
-        <div className="space-y-4 px-5 py-4">
+        <div className="max-h-[74vh] space-y-4 overflow-y-auto px-5 py-4">
+          {/* Binance Trading API Section */}
+          <div
+            className="space-y-2.5 rounded-lg p-3"
+            style={{
+              backgroundColor: 'var(--tv-bg-panel)',
+              border: '1px solid var(--tv-border-strong)',
+            }}
+            data-testid="binance-api-section"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className="inline-block h-2.5 w-2.5 rounded-full"
+                  style={{
+                    backgroundColor: binanceConfig?.configured
+                      ? binanceConfig.mode === 'mainnet'
+                        ? '#089981'
+                        : '#F59E0B'
+                      : '#787B86',
+                  }}
+                />
+                <span className="text-[13px] font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
+                  Binance Trading API
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {binanceConfig?.configured && (
+                  <button
+                    type="button"
+                    onClick={() => void handleBinanceClear()}
+                    className="flex h-[26px] items-center gap-1 rounded px-2 text-[11px] font-medium hover:bg-[var(--tv-down-bg)]"
+                    style={{
+                      border: '1px solid var(--tv-border-strong)',
+                      color: 'var(--tv-down)',
+                    }}
+                    title="Clear saved Binance API keys"
+                  >
+                    <Trash2 size={11} />
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleBinanceTest()}
+                  disabled={bnTesting || (!binanceConfig?.configured && (!bnApiKey.trim() || !bnApiSecret.trim()))}
+                  className="flex h-[26px] shrink-0 items-center gap-1 rounded px-2.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--tv-bg-hover)] disabled:opacity-50"
+                  style={{
+                    border: '1px solid var(--tv-border-strong)',
+                    color: 'var(--tv-text-bright)',
+                  }}
+                  data-testid="binance-test-btn"
+                >
+                  {bnTesting && <Loader2 size={12} className="animate-spin" />}
+                  Test
+                </button>
+              </div>
+            </div>
+
+            {/* Mode & Market toggles */}
+            <div className="grid grid-cols-2 gap-2">
+              <div
+                className="grid grid-cols-2 gap-0.5 rounded p-0.5 text-[11.5px] font-medium"
+                style={{ backgroundColor: 'var(--tv-bg-elevated)' }}
+              >
+                <button
+                  type="button"
+                  className="rounded py-1 transition-colors"
+                  style={{
+                    backgroundColor: bnMode === 'testnet' ? '#F59E0B' : 'transparent',
+                    color: bnMode === 'testnet' ? '#131722' : 'var(--tv-text-secondary)',
+                  }}
+                  onClick={() => {
+                    setBnMode('testnet');
+                    setBnStatus(null);
+                  }}
+                >
+                  Testnet
+                </button>
+                <button
+                  type="button"
+                  className="rounded py-1 transition-colors"
+                  style={{
+                    backgroundColor: bnMode === 'mainnet' ? '#F23645' : 'transparent',
+                    color: bnMode === 'mainnet' ? '#FFFFFF' : 'var(--tv-text-secondary)',
+                  }}
+                  onClick={() => {
+                    setBnMode('mainnet');
+                    setBnStatus(null);
+                  }}
+                >
+                  Mainnet
+                </button>
+              </div>
+
+              <div
+                className="grid grid-cols-2 gap-0.5 rounded p-0.5 text-[11.5px] font-medium"
+                style={{ backgroundColor: 'var(--tv-bg-elevated)' }}
+              >
+                <button
+                  type="button"
+                  className="rounded py-1 transition-colors"
+                  style={{
+                    backgroundColor: bnMarket === 'futures' ? '#2962FF' : 'transparent',
+                    color: bnMarket === 'futures' ? '#FFFFFF' : 'var(--tv-text-secondary)',
+                  }}
+                  onClick={() => {
+                    setBnMarket('futures');
+                    setBnStatus(null);
+                  }}
+                >
+                  Futures
+                </button>
+                <button
+                  type="button"
+                  className="rounded py-1 transition-colors"
+                  style={{
+                    backgroundColor: bnMarket === 'spot' ? '#2962FF' : 'transparent',
+                    color: bnMarket === 'spot' ? '#FFFFFF' : 'var(--tv-text-secondary)',
+                  }}
+                  onClick={() => {
+                    setBnMarket('spot');
+                    setBnStatus(null);
+                  }}
+                >
+                  Spot
+                </button>
+              </div>
+            </div>
+
+            {bnMode === 'mainnet' && (
+              <div
+                className="flex items-start gap-2 rounded px-2.5 py-1.5 text-[11.5px]"
+                style={{ backgroundColor: 'var(--tv-down-bg)', color: 'var(--tv-down)' }}
+              >
+                <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                <span>
+                  <strong>Mainnet (Live):</strong> Orders execute with real funds. Only enable Spot/Futures Trading permission and restrict IP if possible.
+                </span>
+              </div>
+            )}
+
+            <input
+              type="text"
+              value={bnApiKey}
+              onChange={(e) => {
+                setBnApiKey(e.target.value);
+                setBnStatus(null);
+              }}
+              placeholder={
+                binanceConfig?.configured
+                  ? `Saved: ${binanceConfig.apiKeyMasked} (leave blank to keep)`
+                  : 'Paste Binance API Key...'
+              }
+              className="h-[32px] w-full rounded px-2.5 text-[12px] outline-none"
+              style={{
+                backgroundColor: 'var(--tv-bg-elevated)',
+                color: 'var(--tv-text-bright)',
+                border: '1px solid var(--tv-border-strong)',
+              }}
+              data-testid="binance-api-key-input"
+            />
+
+            <div className="relative">
+              <input
+                type={showBnSecret ? 'text' : 'password'}
+                value={bnApiSecret}
+                onChange={(e) => {
+                  setBnApiSecret(e.target.value);
+                  setBnStatus(null);
+                }}
+                placeholder={
+                  binanceConfig?.configured
+                    ? 'Secret saved locally (leave blank to keep)'
+                    : 'Paste Binance API Secret...'
+                }
+                className="h-[32px] w-full rounded pl-2.5 pr-8 text-[12px] outline-none"
+                style={{
+                  backgroundColor: 'var(--tv-bg-elevated)',
+                  color: 'var(--tv-text-bright)',
+                  border: '1px solid var(--tv-border-strong)',
+                }}
+                data-testid="binance-api-secret-input"
+              />
+              <button
+                type="button"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 hover:bg-[var(--tv-bg-hover)]"
+                style={{ color: 'var(--tv-text-secondary)' }}
+                onClick={() => setShowBnSecret((v) => !v)}
+              >
+                {showBnSecret ? <EyeOff size={13} /> : <Eye size={13} />}
+              </button>
+            </div>
+
+            {bnMarket === 'futures' && (
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <label className="flex items-center justify-between gap-2 text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                  <span>Leverage</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={125}
+                    value={bnLeverage}
+                    onChange={(e) => setBnLeverage(Math.max(1, Math.min(125, Number(e.target.value) || 1)))}
+                    className="h-[28px] w-[66px] rounded px-2 text-right text-[12px] tabular-nums outline-none"
+                    style={{
+                      backgroundColor: 'var(--tv-bg-elevated)',
+                      color: 'var(--tv-text-bright)',
+                      border: '1px solid var(--tv-border-strong)',
+                    }}
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                  <span>Margin</span>
+                  <select
+                    value={bnMarginType}
+                    onChange={(e) => setBnMarginType(e.target.value as BinanceMarginType)}
+                    className="h-[28px] rounded px-2 text-[11.5px] outline-none"
+                    style={{
+                      backgroundColor: 'var(--tv-bg-elevated)',
+                      color: 'var(--tv-text-bright)',
+                      border: '1px solid var(--tv-border-strong)',
+                    }}
+                  >
+                    <option value="ISOLATED">Isolated</option>
+                    <option value="CROSSED">Cross</option>
+                  </select>
+                </label>
+              </div>
+            )}
+
+            {bnStatus && (
+              <div
+                className="flex items-center gap-2 rounded px-2.5 py-1.5 text-[11.5px]"
+                style={{
+                  backgroundColor: bnStatus.ok ? 'var(--tv-up-bg)' : 'var(--tv-down-bg)',
+                  color: bnStatus.ok ? 'var(--tv-up)' : 'var(--tv-down)',
+                }}
+                data-testid="binance-status-badge"
+              >
+                {bnStatus.ok ? (
+                  <CheckCircle2 size={13} className="shrink-0" />
+                ) : (
+                  <XCircle size={13} className="shrink-0" />
+                )}
+                <span className="truncate">{bnStatus.message}</span>
+              </div>
+            )}
+
+            <p className="text-[11px] leading-snug" style={{ color: 'var(--tv-text-muted)' }}>
+              Stored locally in <code>data/binance-api.json</code> (gitignored). Secret is never sent back to the browser.
+            </p>
+          </div>
+
           {/* MT5 Local Bridge Section */}
           <div
             className="space-y-2.5 rounded-lg p-3"
@@ -477,10 +863,12 @@ export const ApiSettingsModal: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="rounded-md px-4 py-1.5 text-[12.5px] font-semibold text-white hover:opacity-90"
+              disabled={bnSaving}
+              className="flex items-center gap-1.5 rounded-md px-4 py-1.5 text-[12.5px] font-semibold text-white hover:opacity-90 disabled:opacity-60"
               style={{ backgroundColor: 'var(--tv-accent)' }}
               data-testid="twelvedata-save-btn"
             >
+              {bnSaving && <Loader2 size={13} className="animate-spin" />}
               Save
             </button>
           </div>

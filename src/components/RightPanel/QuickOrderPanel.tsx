@@ -1,14 +1,40 @@
 import React, { useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { getSymbolInfo } from '../../constants/markets';
+import { placeBinanceOrder, resolveBinanceTradingSymbol } from '../../services/binanceTrade';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { OrderSide, OrderType } from '../../types/trading';
+import type { BinanceMarginType, OrderSide, OrderType } from '../../types/trading';
 import { formatCurrency, formatPrice, formatPricePlain } from '../../utils/indicators';
+import { playChime } from '../../utils/sound';
 
 export const QuickOrderPanel: React.FC = () => {
-  const { activePaneId, panes, tickers, balance, placeOrder } = useTradeStore();
+  const {
+    activePaneId,
+    panes,
+    tickers,
+    balance,
+    tradingBroker,
+    setTradingBroker,
+    positionOrderSettings,
+    setPositionOrderSettings,
+    binanceConfig,
+    binanceAccount,
+    refreshBinanceAccount,
+    setApiSettingsModalOpen,
+    pushNotification,
+    setBottomPanelOpen,
+    setBottomPanelTab,
+    placeOrder,
+  } = useTradeStore();
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
   const activeInfo = getSymbolInfo(activePane.symbol);
   const livePrice = tickers[activePane.symbol]?.price ?? 0;
+
+  const isBinance = tradingBroker === 'binance';
+  const marketType = positionOrderSettings.marketType;
+  const availableBal = isBinance ? binanceAccount?.availableBalance ?? 0 : balance;
+  const effectiveLeverage =
+    isBinance && marketType === 'futures' ? positionOrderSettings.leverage : 1;
 
   const [side, setSide] = useState<OrderSide>('buy');
   const [type, setType] = useState<OrderType>('market');
@@ -16,6 +42,7 @@ export const QuickOrderPanel: React.FC = () => {
   const [limitPrice, setLimitPrice] = useState('');
   const [tp, setTp] = useState('');
   const [sl, setSl] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (livePrice > 0 && !limitPrice) {
@@ -30,28 +57,89 @@ export const QuickOrderPanel: React.FC = () => {
 
   const effectivePrice = type === 'market' ? livePrice : Number(limitPrice) || livePrice;
   const orderValue = (Number(qty) || 0) * effectivePrice;
+  const estMargin = effectiveLeverage > 0 ? orderValue / effectiveLeverage : orderValue;
 
   const handlePercent = (pct: number) => {
-    if (effectivePrice <= 0) return;
-    const targetUsd = balance * pct;
+    if (effectivePrice <= 0 || availableBal <= 0) return;
+    const targetUsd = availableBal * pct * effectiveLeverage;
     const q = targetUsd / effectivePrice;
     setQty(q >= 1 ? q.toFixed(2) : q.toFixed(4));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (effectivePrice <= 0 || Number(qty) <= 0) return;
-    placeOrder({
-      symbol: activePane.symbol,
-      side,
-      type,
-      qty: Number(qty),
-      price: effectivePrice,
-      takeProfit: tp ? Number(tp) : undefined,
-      stopLoss: sl ? Number(sl) : undefined,
-    });
-    setTp('');
-    setSl('');
+    const numQty = Number(qty);
+    if (effectivePrice <= 0 || numQty <= 0) return;
+
+    if (!isBinance) {
+      placeOrder({
+        symbol: activePane.symbol,
+        side,
+        type,
+        qty: numQty,
+        price: effectivePrice,
+        takeProfit: tp ? Number(tp) : undefined,
+        stopLoss: sl ? Number(sl) : undefined,
+      });
+      setTp('');
+      setSl('');
+      return;
+    }
+
+    if (!binanceConfig?.configured) {
+      pushNotification(
+        'Binance API not connected',
+        'Connect your Binance API key before placing live orders.',
+        'info'
+      );
+      setApiSettingsModalOpen(true);
+      return;
+    }
+
+    const resolved = resolveBinanceTradingSymbol(activePane.symbol);
+    if (!resolved.supported) {
+      pushNotification('Symbol not supported', resolved.reason, 'info');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await placeBinanceOrder({
+        symbol: resolved.binanceSymbol,
+        market: marketType,
+        side: side === 'buy' ? 'BUY' : 'SELL',
+        type: type === 'market' ? 'MARKET' : 'LIMIT',
+        quantity: numQty,
+        price: type === 'limit' ? effectivePrice : undefined,
+        takeProfit: tp ? Number(tp) : undefined,
+        stopLoss: sl ? Number(sl) : undefined,
+        leverage: marketType === 'futures' ? positionOrderSettings.leverage : undefined,
+        marginType: marketType === 'futures' ? positionOrderSettings.marginType : undefined,
+        workingType: marketType === 'futures' ? positionOrderSettings.workingType : undefined,
+      });
+      playChime('order');
+      pushNotification(
+        `Binance ${res.mode === 'mainnet' ? 'LIVE' : 'TESTNET'} ${res.side} · ${res.symbol}`,
+        `${res.quantity} @ ${formatPrice(res.price)}`,
+        'order'
+      );
+      if (res.warnings.length > 0) {
+        pushNotification(`Order notice · ${res.symbol}`, res.warnings.join(' | '), 'info');
+      }
+      setTp('');
+      setSl('');
+      setBottomPanelOpen(true);
+      setBottomPanelTab(type === 'market' ? 'positions' : 'orders');
+      void refreshBinanceAccount(resolved.binanceSymbol);
+    } catch (err) {
+      pushNotification(
+        'Binance order failed',
+        err instanceof Error ? err.message : 'Request failed',
+        'info'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -68,7 +156,42 @@ export const QuickOrderPanel: React.FC = () => {
         </span>
       </div>
 
-      <form onSubmit={handleSubmit} className="flex flex-1 flex-col gap-3 overflow-y-auto p-3">
+      <form
+        onSubmit={(e) => void handleSubmit(e)}
+        className="flex flex-1 flex-col gap-3 overflow-y-auto p-3"
+      >
+        {/* Broker toggle */}
+        <div
+          className="grid grid-cols-2 gap-1 rounded p-0.5 text-[11px] font-medium"
+          style={{ backgroundColor: 'var(--tv-bg-elevated)' }}
+        >
+          <button
+            type="button"
+            className="rounded py-1"
+            style={{
+              backgroundColor: !isBinance ? 'var(--tv-bg-panel)' : 'transparent',
+              color: !isBinance ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
+            }}
+            onClick={() => setTradingBroker('paper')}
+          >
+            Paper
+          </button>
+          <button
+            type="button"
+            className="rounded py-1"
+            style={{
+              backgroundColor: isBinance ? 'var(--tv-bg-panel)' : 'transparent',
+              color: isBinance ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
+            }}
+            onClick={() => {
+              setTradingBroker('binance');
+              void refreshBinanceAccount(activePane.symbol);
+            }}
+          >
+            Binance {isBinance ? `(${marketType === 'futures' ? 'Fut' : 'Spot'})` : ''}
+          </button>
+        </div>
+
         {/* Buy / Sell tabs */}
         <div
           className="grid grid-cols-2 gap-1 rounded p-1"
@@ -120,6 +243,44 @@ export const QuickOrderPanel: React.FC = () => {
             </button>
           ))}
         </div>
+
+        {/* Binance Futures leverage / margin */}
+        {isBinance && marketType === 'futures' && (
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex items-center justify-between rounded px-2 py-1 text-[11px]" style={{ backgroundColor: 'var(--tv-bg-elevated)' }}>
+              <span style={{ color: 'var(--tv-text-secondary)' }}>Lev</span>
+              <input
+                type="number"
+                min={1}
+                max={125}
+                value={positionOrderSettings.leverage}
+                onChange={(e) =>
+                  setPositionOrderSettings({
+                    leverage: Math.max(1, Math.min(125, Math.round(Number(e.target.value) || 1))),
+                  })
+                }
+                className="w-[40px] bg-transparent text-right font-semibold tabular-nums outline-none"
+                style={{ color: 'var(--tv-text-bright)' }}
+              />
+              <span style={{ color: 'var(--tv-text-muted)' }}>x</span>
+            </label>
+            <select
+              value={positionOrderSettings.marginType}
+              onChange={(e) =>
+                setPositionOrderSettings({ marginType: e.target.value as BinanceMarginType })
+              }
+              className="rounded px-2 py-1 text-[11px] outline-none"
+              style={{
+                backgroundColor: 'var(--tv-bg-elevated)',
+                color: 'var(--tv-text-bright)',
+                border: '1px solid var(--tv-border)',
+              }}
+            >
+              <option value="ISOLATED">Isolated</option>
+              <option value="CROSSED">Cross</option>
+            </select>
+          </div>
+        )}
 
         {/* Price */}
         <div>
@@ -239,17 +400,27 @@ export const QuickOrderPanel: React.FC = () => {
             <span style={{ color: 'var(--tv-text-secondary)' }}>Est. Value</span>
             <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(orderValue)}</span>
           </div>
+          {isBinance && marketType === 'futures' && (
+            <div className="flex justify-between">
+              <span style={{ color: 'var(--tv-text-secondary)' }}>Est. Margin</span>
+              <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(estMargin)}</span>
+            </div>
+          )}
           <div className="flex justify-between">
-            <span style={{ color: 'var(--tv-text-secondary)' }}>Paper Balance</span>
-            <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(balance)}</span>
+            <span style={{ color: 'var(--tv-text-secondary)' }}>
+              {isBinance ? 'Binance Avail' : 'Paper Balance'}
+            </span>
+            <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(availableBal)}</span>
           </div>
         </div>
 
         <button
           type="submit"
-          className="mt-auto h-[36px] w-full rounded text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
+          disabled={submitting}
+          className="mt-auto flex h-[36px] w-full items-center justify-center gap-1.5 rounded text-[13px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
           style={{ backgroundColor: side === 'buy' ? '#2962FF' : '#F23645' }}
         >
+          {submitting && <Loader2 size={14} className="animate-spin" />}
           {side === 'buy' ? 'Buy' : 'Sell'} {activePane.symbol}
         </button>
       </form>

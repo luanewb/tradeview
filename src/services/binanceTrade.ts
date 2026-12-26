@@ -1,0 +1,553 @@
+import { getSymbolInfo } from '../constants/markets';
+import { useTradeStore } from '../store/useTradeStore';
+import type {
+  BinanceAccountSnapshot,
+  BinanceConfigStatus,
+  BinanceEnvMode,
+  BinanceMarginType,
+  BinanceMarketType,
+  BinanceSymbolFilters,
+  BinanceWorkingType,
+  DrawingObject,
+  OrderSide,
+  OrderType,
+  PositionOrderSettings,
+} from '../types/trading';
+import { formatPrice } from '../utils/indicators';
+import { playChime } from '../utils/sound';
+
+export const DEFAULT_POSITION_ORDER_SETTINGS: PositionOrderSettings = {
+  broker: 'binance',
+  marketType: 'futures',
+  orderType: 'limit',
+  sizingMode: 'risk_usd',
+  riskUsd: 25,
+  riskPct: 1,
+  marginUsd: 50,
+  quantity: 0.01,
+  leverage: 10,
+  marginType: 'ISOLATED',
+  attachTp: true,
+  attachSl: true,
+  workingType: 'MARK_PRICE',
+};
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export function fetchBinanceConfig(): Promise<BinanceConfigStatus> {
+  return requestJson<BinanceConfigStatus>('/api/binance-trade/config', { method: 'GET' });
+}
+
+export function saveBinanceConfig(payload: {
+  apiKey?: string;
+  apiSecret?: string;
+  mode?: BinanceEnvMode;
+  marketType?: BinanceMarketType;
+  defaultLeverage?: number;
+  marginType?: BinanceMarginType;
+  workingType?: BinanceWorkingType;
+}): Promise<BinanceConfigStatus> {
+  return requestJson<BinanceConfigStatus>('/api/binance-trade/config', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function clearBinanceConfig(): Promise<BinanceConfigStatus> {
+  return requestJson<BinanceConfigStatus>('/api/binance-trade/config', {
+    method: 'DELETE',
+  });
+}
+
+export interface BinanceTestResult {
+  ok: boolean;
+  mode: BinanceEnvMode;
+  marketType: BinanceMarketType;
+  availableBalance?: number;
+  walletBalance?: number;
+  canTrade?: boolean;
+  dualSidePosition?: boolean;
+  error?: string;
+}
+
+export function testBinanceConnection(payload?: {
+  apiKey?: string;
+  apiSecret?: string;
+  mode?: BinanceEnvMode;
+  marketType?: BinanceMarketType;
+}): Promise<BinanceTestResult> {
+  return requestJson<BinanceTestResult>('/api/binance-trade/test', {
+    method: 'POST',
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+const symbolInfoCache = new Map<string, { data: BinanceSymbolFilters; ts: number }>();
+
+export async function fetchBinanceSymbolInfo(
+  symbol: string,
+  market: BinanceMarketType,
+  mode?: BinanceEnvMode,
+  bypassCache = false
+): Promise<BinanceSymbolFilters> {
+  const key = `${symbol.toUpperCase()}:${market}:${mode || 'default'}`;
+  const cached = symbolInfoCache.get(key);
+  if (!bypassCache && cached && Date.now() - cached.ts < 60_000) {
+    return cached.data;
+  }
+  const qs = new URLSearchParams({ symbol: symbol.toUpperCase(), market });
+  if (mode) qs.set('mode', mode);
+  const data = await requestJson<BinanceSymbolFilters>(
+    `/api/binance-trade/symbol-info?${qs.toString()}`,
+    { method: 'GET' }
+  );
+  symbolInfoCache.set(key, { data, ts: Date.now() });
+  return data;
+}
+
+export function fetchBinanceAccount(
+  market?: BinanceMarketType,
+  symbol?: string
+): Promise<BinanceAccountSnapshot> {
+  const qs = new URLSearchParams();
+  if (market) qs.set('market', market);
+  if (symbol) qs.set('symbol', symbol);
+  const query = qs.toString();
+  return requestJson<BinanceAccountSnapshot>(
+    `/api/binance-trade/account${query ? `?${query}` : ''}`,
+    { method: 'GET' }
+  );
+}
+
+export interface BinanceOrderResponse {
+  ok: boolean;
+  market: BinanceMarketType;
+  mode: BinanceEnvMode;
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  type: 'MARKET' | 'LIMIT';
+  quantity: number;
+  price: number;
+  leverage?: number;
+  order: Record<string, unknown>;
+  tpOrder?: Record<string, unknown> | null;
+  slOrder?: Record<string, unknown> | null;
+  warnings: string[];
+}
+
+export function placeBinanceOrder(payload: {
+  symbol: string;
+  market: BinanceMarketType;
+  side: 'BUY' | 'SELL';
+  type: 'MARKET' | 'LIMIT';
+  quantity: number;
+  price?: number;
+  takeProfit?: number;
+  stopLoss?: number;
+  leverage?: number;
+  marginType?: BinanceMarginType;
+  workingType?: BinanceWorkingType;
+}): Promise<BinanceOrderResponse> {
+  return requestJson<BinanceOrderResponse>('/api/binance-trade/order', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function closeBinancePosition(payload: {
+  symbol: string;
+  positionSide?: string;
+  quantity?: number;
+  cancelOpenOrders?: boolean;
+}): Promise<{ ok: boolean; order: Record<string, unknown> }> {
+  return requestJson('/api/binance-trade/close-position', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function cancelBinanceOrder(payload: {
+  symbol: string;
+  market: BinanceMarketType;
+  orderId?: string;
+  algoId?: string;
+}): Promise<{ ok: boolean }> {
+  return requestJson('/api/binance-trade/order', {
+    method: 'DELETE',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function resolveBinanceTradingSymbol(chartSymbol: string):
+  | { supported: true; binanceSymbol: string; suggestedMarket: BinanceMarketType }
+  | { supported: false; reason: string } {
+  const info = getSymbolInfo(chartSymbol);
+  if (info.source === 'binance_fapi') {
+    return {
+      supported: true,
+      binanceSymbol: info.providerSymbol.toUpperCase(),
+      suggestedMarket: 'futures',
+    };
+  }
+  if (info.source === 'binance_spot') {
+    return {
+      supported: true,
+      binanceSymbol: info.providerSymbol.toUpperCase(),
+      suggestedMarket: 'spot',
+    };
+  }
+  return {
+    supported: false,
+    reason: `${chartSymbol} (${info.exchange}) is not a Binance Spot or USDⓈ-M Futures pair.`,
+  };
+}
+
+function getStepDecimals(stepStr: string): number {
+  const raw = String(stepStr || '').trim();
+  if (!raw) return 0;
+  if (/[eE]/.test(raw)) {
+    const expNum = Number(raw.toLowerCase().split('e')[1]);
+    const mantissa = raw.toLowerCase().split('e')[0];
+    const fracLen = (mantissa.split('.')[1] || '').replace(/0+$/, '').length;
+    return Math.max(0, fracLen - expNum);
+  }
+  const dotIdx = raw.indexOf('.');
+  if (dotIdx === -1) return 0;
+  return raw.slice(dotIdx + 1).replace(/0+$/, '').length;
+}
+
+export function roundByStep(
+  value: number,
+  stepStr: string,
+  mode: 'nearest' | 'floor' = 'nearest'
+): number {
+  const step = Number(stepStr);
+  if (!Number.isFinite(value)) return 0;
+  if (!Number.isFinite(step) || step <= 0) return value;
+  const decimals = Math.min(getStepDecimals(stepStr), 12);
+  const factor = Math.pow(10, decimals);
+  const units =
+    mode === 'floor' ? Math.floor(value / step + 1e-9) : Math.round(value / step);
+  return Math.round(units * step * factor) / factor;
+}
+
+export interface ComputedPositionOrder {
+  side: OrderSide;
+  orderType: OrderType;
+  entryPrice: number;
+  takeProfit?: number;
+  stopLoss?: number;
+  rawQty: number;
+  qty: number;
+  notional: number;
+  estMargin: number;
+  estProfitUsd: number;
+  estProfitPct: number;
+  estLossUsd: number;
+  estLossPct: number;
+  rr: number | null;
+  leverage: number;
+  errors: string[];
+  warnings: string[];
+}
+
+export function computePositionOrderParams(
+  drawing: DrawingObject,
+  settings: PositionOrderSettings,
+  livePrice: number,
+  availableBalance: number,
+  filters?: BinanceSymbolFilters | null,
+  overrideOrderType?: OrderType
+): ComputedPositionOrder {
+  const side: OrderSide = drawing.tool === 'long_position' ? 'buy' : 'sell';
+  const orderType: OrderType = overrideOrderType ?? settings.orderType;
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  const drawEntry = drawing.points[0]?.price ?? 0;
+  const drawTp = drawing.points[1]?.price ?? 0;
+  const drawSl = drawing.points[2]?.price ?? 0;
+
+  let entryPrice = orderType === 'market' && livePrice > 0 ? livePrice : drawEntry;
+  let takeProfit = settings.attachTp && drawTp > 0 ? drawTp : undefined;
+  let stopLoss = settings.attachSl && drawSl > 0 ? drawSl : undefined;
+
+  if (filters) {
+    entryPrice = roundByStep(entryPrice, filters.tickSize, 'nearest');
+    if (takeProfit !== undefined) {
+      takeProfit = roundByStep(takeProfit, filters.tickSize, 'nearest');
+    }
+    if (stopLoss !== undefined) {
+      stopLoss = roundByStep(stopLoss, filters.tickSize, 'nearest');
+    }
+  }
+
+  const effectiveLeverage =
+    settings.broker === 'binance' && settings.marketType === 'futures'
+      ? Math.max(1, Math.min(125, Math.round(settings.leverage || 1)))
+      : 1;
+
+  // Risk distance uses actual SL when present, falling back to drawn SL distance
+  const refSl = stopLoss ?? (drawSl > 0 ? drawSl : undefined);
+  const riskPerUnit = refSl !== undefined ? Math.abs(entryPrice - refSl) : 0;
+
+  let rawQty = 0;
+  if (settings.sizingMode === 'risk_usd') {
+    if (riskPerUnit <= 0) {
+      errors.push('Cannot calculate quantity from Risk $: Entry and SL are identical.');
+    } else {
+      rawQty = Math.max(0, settings.riskUsd) / riskPerUnit;
+    }
+  } else if (settings.sizingMode === 'risk_pct') {
+    if (riskPerUnit <= 0) {
+      errors.push('Cannot calculate quantity from Risk %: Entry and SL are identical.');
+    } else if (availableBalance <= 0) {
+      errors.push('Available balance is $0 — cannot calculate Risk %.');
+    } else {
+      rawQty = (availableBalance * (Math.max(0, settings.riskPct) / 100)) / riskPerUnit;
+    }
+  } else if (settings.sizingMode === 'margin_usd') {
+    if (entryPrice <= 0) {
+      errors.push('Invalid entry price.');
+    } else {
+      rawQty = (Math.max(0, settings.marginUsd) * effectiveLeverage) / entryPrice;
+    }
+  } else {
+    rawQty = Math.max(0, settings.quantity);
+  }
+
+  const qty = filters ? roundByStep(rawQty, filters.stepSize, 'floor') : Number(rawQty.toFixed(6));
+  const notional = qty * entryPrice;
+  const estMargin = effectiveLeverage > 0 ? notional / effectiveLeverage : notional;
+
+  const estProfitUsd =
+    takeProfit !== undefined
+      ? Math.max(0, side === 'buy' ? (takeProfit - entryPrice) * qty : (entryPrice - takeProfit) * qty)
+      : 0;
+  const estLossUsd =
+    stopLoss !== undefined
+      ? Math.max(0, side === 'buy' ? (entryPrice - stopLoss) * qty : (stopLoss - entryPrice) * qty)
+      : 0;
+  const estProfitPct = estMargin > 0 ? (estProfitUsd / estMargin) * 100 : 0;
+  const estLossPct = estMargin > 0 ? (estLossUsd / estMargin) * 100 : 0;
+  const rr = estLossUsd > 0 ? estProfitUsd / estLossUsd : null;
+
+  if (settings.broker === 'binance' && settings.marketType === 'spot' && side === 'sell') {
+    errors.push('Spot market does not support Short positions. Switch to Futures.');
+  }
+
+  if (orderType === 'limit' && livePrice > 0) {
+    if (side === 'buy' && entryPrice > livePrice) {
+      warnings.push('Limit BUY is above live price and will fill immediately as taker.');
+    } else if (side === 'sell' && entryPrice < livePrice) {
+      warnings.push('Limit SELL is below live price and will fill immediately as taker.');
+    }
+  }
+
+  if (
+    settings.broker === 'binance' &&
+    settings.marketType === 'spot' &&
+    orderType === 'limit' &&
+    (takeProfit !== undefined || stopLoss !== undefined)
+  ) {
+    warnings.push('Spot TP/SL can only be auto-attached for Market Buy orders.');
+  }
+
+  if (filters) {
+    if (qty <= 0 || qty < filters.minQty) {
+      errors.push(`Qty ${qty} is below minimum lot ${filters.minQty} (${filters.symbol}).`);
+    }
+    if (notional < filters.minNotional) {
+      errors.push(
+        `Order value $${notional.toFixed(2)} is below min notional $${filters.minNotional}.`
+      );
+    }
+  } else if (qty <= 0) {
+    errors.push('Calculated quantity must be greater than 0.');
+  }
+
+  if (availableBalance > 0 && estMargin > availableBalance) {
+    warnings.push(
+      `Est. margin $${estMargin.toFixed(2)} exceeds available balance $${availableBalance.toFixed(2)}.`
+    );
+  }
+
+  return {
+    side,
+    orderType,
+    entryPrice,
+    takeProfit,
+    stopLoss,
+    rawQty,
+    qty,
+    notional,
+    estMargin,
+    estProfitUsd,
+    estProfitPct,
+    estLossUsd,
+    estLossPct,
+    rr,
+    leverage: effectiveLeverage,
+    errors,
+    warnings,
+  };
+}
+
+export async function executePositionDrawingOrder(
+  drawing: DrawingObject,
+  overrideOrderType?: OrderType
+): Promise<{ ok: boolean; error?: string }> {
+  const store = useTradeStore.getState();
+  const settings = store.positionOrderSettings;
+  const orderType = overrideOrderType ?? settings.orderType;
+  const livePrice = store.tickers[drawing.symbol]?.price ?? 0;
+
+  if (drawing.points.length < 3) {
+    store.pushNotification('Order failed', 'Position drawing is missing TP/SL points.', 'info');
+    return { ok: false, error: 'Missing points' };
+  }
+
+  // Paper Trading execution
+  if (settings.broker === 'paper') {
+    const computed = computePositionOrderParams(
+      drawing,
+      settings,
+      livePrice,
+      store.balance,
+      null,
+      orderType
+    );
+    if (computed.errors.length > 0) {
+      store.pushNotification('Paper order failed', computed.errors[0], 'info');
+      return { ok: false, error: computed.errors[0] };
+    }
+    store.setTradingBroker('paper');
+    store.placeOrder({
+      symbol: drawing.symbol,
+      side: computed.side,
+      type: orderType,
+      qty: computed.qty,
+      price: computed.entryPrice,
+      takeProfit: computed.takeProfit,
+      stopLoss: computed.stopLoss,
+    });
+    return { ok: true };
+  }
+
+  // Binance live/testnet execution
+  let cfg = store.binanceConfig;
+  if (!cfg) {
+    try {
+      cfg = await store.loadBinanceConfig();
+    } catch {
+      cfg = null;
+    }
+  }
+  if (!cfg?.configured) {
+    store.pushNotification(
+      'Binance API not connected',
+      'Enter your Binance API Key & Secret to place 1-click orders.',
+      'info'
+    );
+    store.setApiSettingsModalOpen(true);
+    return { ok: false, error: 'Not configured' };
+  }
+
+  const resolved = resolveBinanceTradingSymbol(drawing.symbol);
+  if (!resolved.supported) {
+    store.pushNotification('Symbol not supported on Binance', resolved.reason, 'info');
+    return { ok: false, error: resolved.reason };
+  }
+
+  const market = settings.marketType;
+  let availableBalance = store.binanceAccount?.availableBalance ?? 0;
+  if (
+    settings.sizingMode === 'risk_pct' &&
+    (!store.binanceAccount || store.binanceAccount.market !== market)
+  ) {
+    await store.refreshBinanceAccount(resolved.binanceSymbol);
+    availableBalance = useTradeStore.getState().binanceAccount?.availableBalance ?? 0;
+  }
+
+  let filters: BinanceSymbolFilters | null = null;
+  try {
+    filters = await fetchBinanceSymbolInfo(resolved.binanceSymbol, market, cfg.mode);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to fetch symbol filters';
+    store.pushNotification('Binance order failed', msg, 'info');
+    return { ok: false, error: msg };
+  }
+
+  const refPrice = filters.markPrice && filters.markPrice > 0 ? filters.markPrice : livePrice;
+  const computed = computePositionOrderParams(
+    drawing,
+    settings,
+    refPrice,
+    availableBalance,
+    filters,
+    orderType
+  );
+  if (computed.errors.length > 0) {
+    store.pushNotification('Binance order rejected', computed.errors[0], 'info');
+    return { ok: false, error: computed.errors[0] };
+  }
+
+  try {
+    const res = await placeBinanceOrder({
+      symbol: resolved.binanceSymbol,
+      market,
+      side: computed.side === 'buy' ? 'BUY' : 'SELL',
+      type: orderType === 'market' ? 'MARKET' : 'LIMIT',
+      quantity: computed.qty,
+      price: orderType === 'limit' ? computed.entryPrice : undefined,
+      takeProfit: computed.takeProfit,
+      stopLoss: computed.stopLoss,
+      leverage: market === 'futures' ? settings.leverage : undefined,
+      marginType: market === 'futures' ? settings.marginType : undefined,
+      workingType: market === 'futures' ? settings.workingType : undefined,
+    });
+
+    playChime('order');
+    const envLabel = res.mode === 'mainnet' ? 'LIVE' : 'TESTNET';
+    const sideLabel = computed.side === 'buy' ? 'LONG' : 'SHORT';
+    const tpSlBits: string[] = [];
+    if (computed.takeProfit) tpSlBits.push(res.tpOrder ? `TP ${formatPrice(computed.takeProfit)}` : 'TP ✕');
+    if (computed.stopLoss) tpSlBits.push(res.slOrder ? `SL ${formatPrice(computed.stopLoss)}` : 'SL ✕');
+
+    store.pushNotification(
+      `Binance ${envLabel} ${sideLabel} ${res.type} · ${res.symbol}`,
+      `${res.quantity} @ ${formatPrice(res.price)}${tpSlBits.length ? ` • ${tpSlBits.join(' / ')}` : ''}`,
+      'order'
+    );
+    if (res.warnings.length > 0) {
+      store.pushNotification(
+        `Binance order notice · ${res.symbol}`,
+        res.warnings.join(' | '),
+        'info'
+      );
+    }
+
+    store.setTradingBroker('binance');
+    store.setBottomPanelOpen(true);
+    store.setBottomPanelTab(orderType === 'market' ? 'positions' : 'orders');
+    void store.refreshBinanceAccount(resolved.binanceSymbol);
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Binance order request failed';
+    store.pushNotification('Binance order failed', msg, 'info');
+    return { ok: false, error: msg };
+  }
+}
