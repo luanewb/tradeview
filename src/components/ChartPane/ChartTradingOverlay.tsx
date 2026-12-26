@@ -1,0 +1,1276 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
+import { BellPlus, Settings, Trash2, TrendingDown, TrendingUp, XCircle } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
+import { INTERVAL_SECONDS } from '../../constants/defaults';
+import { isPositionTool } from '../../constants/drawingTools';
+import {
+  cancelBinanceOrder,
+  closeBinancePosition,
+  computeQuickLimitOrderParams,
+  fetchBinanceSymbolInfo,
+  modifyBinanceLimitOrder,
+  placeBinanceOrder,
+  resolveBinanceTradingSymbol,
+  setBinancePositionTpSl,
+} from '../../services/binanceTrade';
+import { useTradeStore } from '../../store/useTradeStore';
+import type {
+  BinanceSymbolFilters,
+  Candle,
+  Interval,
+  OrderSide,
+  ThemeMode,
+} from '../../types/trading';
+import { formatPrice, getPricePrecision } from '../../utils/indicators';
+import { playChime } from '../../utils/sound';
+import { getHandlePositions, pointToXY } from './drawingGeometry';
+import {
+  TradingLinesPrimitive,
+  type TradingLineDragPreview,
+  type TradingLineItem,
+} from './TradingLinesPrimitive';
+
+interface ChartTradingOverlayProps {
+  chart: IChartApi | null;
+  chartRef: React.RefObject<IChartApi | null>;
+  mainSeries: ISeriesApi<SeriesType> | null;
+  chartContainerRef: React.RefObject<HTMLDivElement | null>;
+  candlesRef: React.MutableRefObject<Candle[]>;
+  symbol: string;
+  interval: Interval;
+  theme: ThemeMode;
+  livePrice: number;
+  onActivatePane: () => void;
+}
+
+interface ChartContextMenuState {
+  x: number;
+  y: number;
+  price: number;
+  side: OrderSide;
+  lineHit: TradingLineItem | null;
+}
+
+function roundToChartPrecision(price: number, symbol: string): number {
+  if (!Number.isFinite(price) || price <= 0) return price;
+  const prec = getPricePrecision(price, symbol);
+  return Number(price.toFixed(prec));
+}
+
+function formatPnlUsd(pnl: number): string {
+  const abs = Math.abs(pnl);
+  const sign = pnl >= 0 ? '+' : '-';
+  return `${sign}$${abs >= 100 ? abs.toFixed(1) : abs.toFixed(2)}`;
+}
+
+export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
+  chart,
+  chartRef,
+  mainSeries,
+  chartContainerRef,
+  candlesRef,
+  symbol,
+  interval,
+  theme,
+  livePrice,
+  onActivatePane,
+}) => {
+  const {
+    activeTool,
+    tradingBroker,
+    positionOrderSettings,
+    binanceConfig,
+    binanceAccount,
+    balance,
+    positions,
+    openOrders,
+    drawings,
+    selectedDrawingId,
+    placeOrder,
+    cancelOrder,
+    closePosition,
+    updateOrderPrice,
+    updatePositionTpSl,
+    ensurePositionDrawing,
+    updateDrawing,
+    refreshBinanceAccount,
+    setApiSettingsModalOpen,
+    setOrderSettingsModalOpen,
+    openAlertModal,
+    pushNotification,
+    setBottomPanelOpen,
+    setBottomPanelTab,
+  } = useTradeStore(
+    useShallow((s) => ({
+      activeTool: s.activeTool,
+      tradingBroker: s.tradingBroker,
+      positionOrderSettings: s.positionOrderSettings,
+      binanceConfig: s.binanceConfig,
+      binanceAccount: s.binanceAccount,
+      balance: s.balance,
+      positions: s.positions,
+      openOrders: s.openOrders,
+      drawings: s.drawings,
+      selectedDrawingId: s.selectedDrawingId,
+      placeOrder: s.placeOrder,
+      cancelOrder: s.cancelOrder,
+      closePosition: s.closePosition,
+      updateOrderPrice: s.updateOrderPrice,
+      updatePositionTpSl: s.updatePositionTpSl,
+      ensurePositionDrawing: s.ensurePositionDrawing,
+      updateDrawing: s.updateDrawing,
+      refreshBinanceAccount: s.refreshBinanceAccount,
+      setApiSettingsModalOpen: s.setApiSettingsModalOpen,
+      setOrderSettingsModalOpen: s.setOrderSettingsModalOpen,
+      openAlertModal: s.openAlertModal,
+      pushNotification: s.pushNotification,
+      setBottomPanelOpen: s.setBottomPanelOpen,
+      setBottomPanelTab: s.setBottomPanelTab,
+    }))
+  );
+
+  const primitiveRef = useRef<TradingLinesPrimitive | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const isDraggingRef = useRef(false);
+  const prevBinanceOrderCountRef = useRef<number>(0);
+
+  const [ctxMenu, setCtxMenu] = useState<ChartContextMenuState | null>(null);
+  const [bnFilters, setBnFilters] = useState<BinanceSymbolFilters | null>(null);
+
+  const bnResolved = useMemo(() => resolveBinanceTradingSymbol(symbol), [symbol]);
+  const isBinanceActive = tradingBroker === 'binance' && bnResolved.supported;
+
+  // Build unified list of interactive trading lines for current symbol
+  const tradingLines = useMemo<TradingLineItem[]>(() => {
+    const items: TradingLineItem[] = [];
+
+    if (isBinanceActive && binanceAccount) {
+      const targetBn = bnResolved.binanceSymbol;
+      const bnPositions = binanceAccount.positions.filter(
+        (p) => p.symbol.toUpperCase() === targetBn
+      );
+      for (const p of bnPositions) {
+        if (!Number.isFinite(p.entryPrice) || p.entryPrice <= 0) continue;
+        const posKey = `binance:${p.symbol.toUpperCase()}:${p.positionSide || 'BOTH'}`;
+        items.push({
+          id: posKey,
+          kind: 'position',
+          broker: 'binance',
+          symbol,
+          side: p.side,
+          price: p.entryPrice,
+          qty: p.qty,
+          entryPrice: p.entryPrice,
+          leverage: p.leverage,
+          positionSide: p.positionSide,
+          linkedPositionId: posKey,
+          label: `${p.side === 'buy' ? 'LONG' : 'SHORT'} ${p.qty}`,
+          pnlText: formatPnlUsd(p.unrealizedPnl),
+          color: p.side === 'buy' ? '#2962FF' : '#F23645',
+          closeable: true,
+          draggable: positionOrderSettings.marketType === 'futures',
+        });
+      }
+
+      for (const o of binanceAccount.openOrders) {
+        if (o.symbol.toUpperCase() !== targetBn) continue;
+        const linePrice = o.stopPrice && o.stopPrice > 0 ? o.stopPrice : o.price;
+        if (!Number.isFinite(linePrice) || linePrice <= 0) continue;
+        const isTp = o.type.includes('TAKE_PROFIT');
+        const isSl = o.type.includes('STOP');
+        if (isTp || isSl) {
+          const matchingPos = bnPositions.find(
+            (p) =>
+              !o.positionSide ||
+              o.positionSide === 'BOTH' ||
+              p.positionSide === o.positionSide
+          ) ?? bnPositions[0];
+          const projPnl = matchingPos
+            ? matchingPos.side === 'buy'
+              ? (linePrice - matchingPos.entryPrice) * o.qty
+              : (matchingPos.entryPrice - linePrice) * o.qty
+            : undefined;
+          const kind: 'tp' | 'sl' = isTp ? 'tp' : 'sl';
+          items.push({
+            id: `bn-ord-${o.id}`,
+            kind,
+            broker: 'binance',
+            symbol,
+            side: matchingPos?.side ?? (o.side === 'buy' ? 'sell' : 'buy'),
+            price: linePrice,
+            qty: o.qty,
+            entryPrice: matchingPos?.entryPrice,
+            positionSide: matchingPos?.positionSide ?? o.positionSide,
+            orderId: o.orderId,
+            algoId: o.algoId,
+            isAlgo: o.isAlgo,
+            linkedPositionId: matchingPos
+              ? `binance:${matchingPos.symbol.toUpperCase()}:${matchingPos.positionSide || 'BOTH'}`
+              : undefined,
+            label: isTp ? `TP ${o.qty}` : `SL ${o.qty}`,
+            pnlText: projPnl !== undefined ? formatPnlUsd(projPnl) : undefined,
+            color: isTp ? '#089981' : '#F23645',
+            closeable: true,
+            draggable: Boolean(matchingPos && positionOrderSettings.marketType === 'futures'),
+          });
+        } else {
+          items.push({
+            id: `bn-ord-${o.id}`,
+            kind: 'limit',
+            broker: 'binance',
+            symbol,
+            side: o.side,
+            price: linePrice,
+            qty: o.qty,
+            orderId: o.orderId,
+            algoId: o.algoId,
+            isAlgo: o.isAlgo,
+            label: `${o.side === 'buy' ? 'BUY' : 'SELL'} LIMIT ${o.qty}`,
+            color: o.side === 'buy' ? '#2962FF' : '#F23645',
+            closeable: true,
+            draggable: Boolean(o.orderId && !o.isAlgo),
+          });
+        }
+      }
+      return items;
+    }
+
+    // Paper Trading lines
+    const symPositions = positions.filter((p) => p.symbol === symbol);
+    for (const p of symPositions) {
+      if (!Number.isFinite(p.entryPrice) || p.entryPrice <= 0) continue;
+      const liveP = livePrice > 0 ? livePrice : p.entryPrice;
+      const pnl =
+        p.side === 'buy' ? (liveP - p.entryPrice) * p.qty : (p.entryPrice - liveP) * p.qty;
+      items.push({
+        id: `pos-${p.id}`,
+        kind: 'position',
+        broker: 'paper',
+        symbol,
+        side: p.side,
+        price: p.entryPrice,
+        qty: p.qty,
+        entryPrice: p.entryPrice,
+        linkedPositionId: p.id,
+        label: `${p.side === 'buy' ? 'LONG' : 'SHORT'} ${p.qty}`,
+        pnlText: formatPnlUsd(pnl),
+        color: p.side === 'buy' ? '#2962FF' : '#F23645',
+        closeable: true,
+        draggable: true,
+      });
+
+      if (p.takeProfit && Number.isFinite(p.takeProfit) && p.takeProfit > 0) {
+        const tpPnl =
+          p.side === 'buy'
+            ? (p.takeProfit - p.entryPrice) * p.qty
+            : (p.entryPrice - p.takeProfit) * p.qty;
+        items.push({
+          id: `tp-${p.id}`,
+          kind: 'tp',
+          broker: 'paper',
+          symbol,
+          side: p.side,
+          price: p.takeProfit,
+          qty: p.qty,
+          entryPrice: p.entryPrice,
+          linkedPositionId: p.id,
+          label: `TP`,
+          pnlText: formatPnlUsd(tpPnl),
+          color: '#089981',
+          closeable: true,
+          draggable: true,
+        });
+      }
+      if (p.stopLoss && Number.isFinite(p.stopLoss) && p.stopLoss > 0) {
+        const slPnl =
+          p.side === 'buy'
+            ? (p.stopLoss - p.entryPrice) * p.qty
+            : (p.entryPrice - p.stopLoss) * p.qty;
+        items.push({
+          id: `sl-${p.id}`,
+          kind: 'sl',
+          broker: 'paper',
+          symbol,
+          side: p.side,
+          price: p.stopLoss,
+          qty: p.qty,
+          entryPrice: p.entryPrice,
+          linkedPositionId: p.id,
+          label: `SL`,
+          pnlText: formatPnlUsd(slPnl),
+          color: '#F23645',
+          closeable: true,
+          draggable: true,
+        });
+      }
+    }
+
+    const symOrders = openOrders.filter((o) => o.symbol === symbol);
+    for (const o of symOrders) {
+      if (!Number.isFinite(o.price) || o.price <= 0) continue;
+      items.push({
+        id: `ord-${o.id}`,
+        kind: 'limit',
+        broker: 'paper',
+        symbol,
+        side: o.side,
+        price: o.price,
+        qty: o.qty,
+        orderId: o.id,
+        label: `${o.side === 'buy' ? 'BUY' : 'SELL'} LIMIT ${o.qty}`,
+        color: o.side === 'buy' ? '#2962FF' : '#F23645',
+        closeable: true,
+        draggable: true,
+      });
+    }
+
+    return items;
+  }, [
+    isBinanceActive,
+    binanceAccount,
+    bnResolved,
+    positionOrderSettings.marketType,
+    positions,
+    openOrders,
+    symbol,
+    livePrice,
+  ]);
+
+  // Auto-create/sync linked Long/Short Position drawing for Binance positions when orders fill or TP/SL exist
+  useEffect(() => {
+    if (!isBinanceActive || !binanceAccount || isDraggingRef.current) return;
+    const targetBn = bnResolved.binanceSymbol;
+    const bnPositions = binanceAccount.positions.filter(
+      (p) => p.symbol.toUpperCase() === targetBn
+    );
+    const bnLimitCount = binanceAccount.openOrders.filter(
+      (o) =>
+        o.symbol.toUpperCase() === targetBn &&
+        !o.type.includes('TAKE_PROFIT') &&
+        !o.type.includes('STOP')
+    ).length;
+    const hadLimitDrop = bnLimitCount < prevBinanceOrderCountRef.current;
+    prevBinanceOrderCountRef.current = bnLimitCount;
+
+    for (const p of bnPositions) {
+      const posKey = `binance:${p.symbol.toUpperCase()}:${p.positionSide || 'BOTH'}`;
+      const existingDrw = useTradeStore
+        .getState()
+        .drawings.find((d) => d.linkedPositionId === posKey);
+      const tpOrd = binanceAccount.openOrders.find(
+        (o) =>
+          o.symbol.toUpperCase() === targetBn &&
+          o.type.includes('TAKE_PROFIT') &&
+          (!o.positionSide || o.positionSide === 'BOTH' || o.positionSide === p.positionSide)
+      );
+      const slOrd = binanceAccount.openOrders.find(
+        (o) =>
+          o.symbol.toUpperCase() === targetBn &&
+          o.type.includes('STOP') &&
+          (!o.positionSide || o.positionSide === 'BOTH' || o.positionSide === p.positionSide)
+      );
+      const tpPrice = tpOrd ? tpOrd.stopPrice || tpOrd.price : undefined;
+      const slPrice = slOrd ? slOrd.stopPrice || slOrd.price : undefined;
+
+      if (existingDrw || hadLimitDrop || tpPrice || slPrice) {
+        ensurePositionDrawing({
+          linkedPositionId: posKey,
+          symbol,
+          side: p.side,
+          entryPrice: p.entryPrice,
+          takeProfit: tpPrice,
+          stopLoss: slPrice,
+          stepSec: INTERVAL_SECONDS[interval],
+        });
+      }
+    }
+  }, [isBinanceActive, binanceAccount, bnResolved, symbol, interval, ensurePositionDrawing]);
+
+  // Attach/detach TradingLinesPrimitive on mainSeries
+  useEffect(() => {
+    if (!chart || !mainSeries) return;
+    const primitive = new TradingLinesPrimitive();
+    mainSeries.attachPrimitive(primitive);
+    primitiveRef.current = primitive;
+    primitive.setState(tradingLines, theme, symbol);
+
+    return () => {
+      if (chartRef.current === chart) {
+        try {
+          mainSeries.detachPrimitive(primitive);
+        } catch {
+          // ignore
+        }
+      } else {
+        primitive.detached();
+      }
+      if (primitiveRef.current === primitive) {
+        primitiveRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chart, chartRef, mainSeries]);
+
+  useEffect(() => {
+    primitiveRef.current?.setState(tradingLines, theme, symbol);
+  }, [tradingLines, theme, symbol]);
+
+  // Keep latest values in ref for stable DOM listeners
+  const latestRef = useRef({
+    activeTool,
+    tradingLines,
+    symbol,
+    interval,
+    livePrice,
+    drawings,
+    selectedDrawingId,
+    onActivatePane,
+  });
+  latestRef.current = {
+    activeTool,
+    tradingLines,
+    symbol,
+    interval,
+    livePrice,
+    drawings,
+    selectedDrawingId,
+    onActivatePane,
+  };
+
+  // Close context menu on outside click or Escape
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDown = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
+
+  // Fetch Binance symbol filters when context menu opens in Binance mode
+  useEffect(() => {
+    if (!ctxMenu || !isBinanceActive) {
+      setBnFilters(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchBinanceSymbolInfo(
+      bnResolved.binanceSymbol,
+      positionOrderSettings.marketType,
+      binanceConfig?.mode
+    )
+      .then((info) => {
+        if (!cancelled) setBnFilters(info);
+      })
+      .catch(() => {
+        if (!cancelled) setBnFilters(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    ctxMenu,
+    isBinanceActive,
+    bnResolved,
+    positionOrderSettings.marketType,
+    binanceConfig?.mode,
+  ]);
+
+  const handleCloseAction = useCallback(
+    (item: TradingLineItem) => {
+      if (item.kind === 'limit') {
+        if (item.broker === 'paper' && item.orderId) {
+          cancelOrder(item.orderId);
+          pushNotification(`Canceled Limit Order · ${item.symbol}`, formatPrice(item.price, item.symbol), 'info');
+        } else if (item.broker === 'binance') {
+          void cancelBinanceOrder({
+            symbol: bnResolved.supported ? bnResolved.binanceSymbol : item.symbol,
+            market: binanceAccount?.market ?? positionOrderSettings.marketType,
+            orderId: item.isAlgo ? undefined : item.orderId,
+            algoId: item.isAlgo ? item.algoId : undefined,
+          })
+            .then(() => {
+              pushNotification(`Canceled Binance Limit · ${item.symbol}`, formatPrice(item.price, item.symbol), 'info');
+              void refreshBinanceAccount(bnResolved.supported ? bnResolved.binanceSymbol : item.symbol, { force: true });
+            })
+            .catch((err) => {
+              pushNotification('Cancel failed', err instanceof Error ? err.message : 'Request failed', 'info');
+            });
+        }
+        return;
+      }
+
+      if (item.kind === 'position') {
+        if (item.broker === 'paper' && item.linkedPositionId) {
+          const exitP = livePrice > 0 ? livePrice : item.price;
+          closePosition(item.linkedPositionId, exitP, 'manual');
+        } else if (item.broker === 'binance' && bnResolved.supported) {
+          void closeBinancePosition({
+            symbol: bnResolved.binanceSymbol,
+            positionSide: item.positionSide,
+            cancelOpenOrders: true,
+          })
+            .then(() => {
+              playChime('order');
+              pushNotification(`Closed Binance position · ${bnResolved.binanceSymbol}`, 'Market close submitted.', 'order');
+              void refreshBinanceAccount(bnResolved.binanceSymbol, { force: true });
+            })
+            .catch((err) => {
+              pushNotification('Close failed', err instanceof Error ? err.message : 'Request failed', 'info');
+            });
+        }
+        return;
+      }
+
+      if (item.kind === 'tp' || item.kind === 'sl') {
+        if (item.broker === 'paper' && item.linkedPositionId) {
+          updatePositionTpSl(
+            item.linkedPositionId,
+            item.kind === 'tp' ? { takeProfit: null } : { stopLoss: null }
+          );
+          pushNotification(`Removed ${item.kind.toUpperCase()} · ${item.symbol}`, '', 'info');
+        } else if (item.broker === 'binance' && bnResolved.supported) {
+          void setBinancePositionTpSl({
+            symbol: bnResolved.binanceSymbol,
+            side: item.side,
+            positionSide: item.positionSide,
+            quantity: item.qty,
+            kind: item.kind,
+            price: null,
+            workingType: positionOrderSettings.workingType,
+          })
+            .then(() => {
+              pushNotification(`Removed Binance ${item.kind.toUpperCase()} · ${bnResolved.binanceSymbol}`, '', 'info');
+              void refreshBinanceAccount(bnResolved.binanceSymbol, { force: true });
+            })
+            .catch((err) => {
+              pushNotification('Remove TP/SL failed', err instanceof Error ? err.message : 'Request failed', 'info');
+            });
+        }
+      }
+    },
+    [
+      bnResolved,
+      binanceAccount,
+      positionOrderSettings.marketType,
+      positionOrderSettings.workingType,
+      livePrice,
+      cancelOrder,
+      closePosition,
+      updatePositionTpSl,
+      refreshBinanceAccount,
+      pushNotification,
+    ]
+  );
+
+  // Mouse interaction listeners on chartContainerRef
+  useEffect(() => {
+    const container = chartContainerRef.current;
+    if (!container || !chart || !mainSeries) return;
+
+    const getLocalXY = (e: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+
+    const getPane0Bounds = () => {
+      try {
+        return chart.paneSize(0);
+      } catch {
+        return { width: 0, height: 0 };
+      }
+    };
+
+    // Yield to DrawingOverlay if cursor is directly over a handle of a selected position drawing
+    const isOverSelectedPositionHandle = (x: number, y: number, paneSize: { width: number; height: number }) => {
+      const cur = latestRef.current;
+      if (!cur.selectedDrawingId) return false;
+      const sel = cur.drawings.find((d) => d.id === cur.selectedDrawingId);
+      if (!sel || !isPositionTool(sel.tool)) return false;
+      const stepSec = INTERVAL_SECONDS[cur.interval];
+      const coords = sel.points
+        .map((pt) => pointToXY(pt, chart, mainSeries, candlesRef.current, stepSec))
+        .filter((c): c is { x: number; y: number } => c !== null);
+      const handles = getHandlePositions(sel, coords, paneSize.width, paneSize.height);
+      return handles.some((h) => Math.hypot(x - h.x, y - h.y) <= 9);
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (isDraggingRef.current) return;
+      const cur = latestRef.current;
+      if (cur.activeTool !== 'cursor') {
+        primitiveRef.current?.setHoveredLine(null, null);
+        return;
+      }
+      const paneSize = getPane0Bounds();
+      const { x, y } = getLocalXY(e);
+      if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) {
+        primitiveRef.current?.setHoveredLine(null, null);
+        return;
+      }
+      if (isOverSelectedPositionHandle(x, y, paneSize)) {
+        primitiveRef.current?.setHoveredLine(null, null);
+        return;
+      }
+      const hit = primitiveRef.current?.hitTestLines(x, y);
+      primitiveRef.current?.setHoveredLine(hit?.item.id ?? null, hit?.target ?? null);
+    };
+
+    const onMouseLeave = () => {
+      if (!isDraggingRef.current) {
+        primitiveRef.current?.setHoveredLine(null, null);
+      }
+    };
+
+    const onMouseDownCapture = (e: MouseEvent) => {
+      const cur = latestRef.current;
+      if (e.button !== 0 || cur.activeTool !== 'cursor') return;
+      const paneSize = getPane0Bounds();
+      if (paneSize.width <= 0 || paneSize.height <= 0) return;
+      const { x, y } = getLocalXY(e);
+      if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
+      if (isOverSelectedPositionHandle(x, y, paneSize)) return;
+
+      const hit = primitiveRef.current?.hitTestLines(x, y);
+      if (!hit) return;
+
+      if (hit.target === 'closeBtn') {
+        e.stopPropagation();
+        e.preventDefault();
+        cur.onActivatePane();
+        handleCloseAction(hit.item);
+        return;
+      }
+
+      if (!hit.item.draggable) return;
+
+      e.stopPropagation();
+      e.preventDefault();
+      cur.onActivatePane();
+
+      const item = hit.item;
+      const startY = y;
+      const startEntryY = mainSeries.priceToCoordinate(item.price) ?? y;
+      let activeDrag = false;
+      let currentPrice = item.price;
+      let currentKind: 'limit' | 'tp' | 'sl' = item.kind === 'position' ? 'tp' : item.kind;
+      let activeDrawingId: string | null = null;
+      let origDrawingPoints: { time: number; price: number }[] | null = null;
+      let lastPreview: TradingLineDragPreview | null = null;
+
+      // Snapshot existing linked drawing if any
+      if (item.linkedPositionId) {
+        const existingDrw = useTradeStore
+          .getState()
+          .drawings.find((d) => d.linkedPositionId === item.linkedPositionId);
+        if (existingDrw) {
+          activeDrawingId = existingDrw.id;
+          origDrawingPoints = existingDrw.points.map((pt) => ({ ...pt }));
+        }
+      }
+
+      isDraggingRef.current = true;
+      dragCleanupRef.current?.();
+
+      const restoreDrawing = () => {
+        if (activeDrawingId && origDrawingPoints) {
+          updateDrawing(activeDrawingId, { points: origDrawingPoints }, false);
+        } else if (activeDrawingId && !origDrawingPoints) {
+          useTradeStore.getState().deleteDrawing(activeDrawingId);
+        }
+      };
+
+      const onWindowMove = (ev: MouseEvent) => {
+        const mxy = getLocalXY(ev);
+        const clampedY = Math.max(4, Math.min(paneSize.height - 4, mxy.y));
+        const rawP = mainSeries.coordinateToPrice(clampedY);
+        if (rawP === null || !Number.isFinite(Number(rawP)) || Number(rawP) <= 0) return;
+        let nextPrice = roundToChartPrecision(Number(rawP), cur.symbol);
+
+        if (item.kind === 'limit') {
+          activeDrag = true;
+          currentPrice = nextPrice;
+          let warning: string | undefined;
+          const liveP = latestRef.current.livePrice;
+          if (liveP > 0) {
+            if (item.side === 'buy' && nextPrice >= liveP) {
+              warning = 'Crosses market (fills taker)';
+            } else if (item.side === 'sell' && nextPrice <= liveP) {
+              warning = 'Crosses market (fills taker)';
+            }
+          }
+          lastPreview = {
+            mode: 'move_limit',
+            lineId: item.id,
+            kind: 'limit',
+            side: item.side,
+            qty: item.qty,
+            price: nextPrice,
+            label: `${item.side === 'buy' ? 'BUY' : 'SELL'} LIMIT → ${formatPrice(nextPrice, cur.symbol)}`,
+            color: item.color,
+            warning,
+          };
+          primitiveRef.current?.setDragPreview(lastPreview);
+          return;
+        }
+
+        const entryPrice = item.entryPrice ?? item.price;
+        const minGap = Math.max(Math.abs(entryPrice) * 1e-5, 1e-8);
+
+        if (item.kind === 'position') {
+          if (Math.abs(mxy.y - startEntryY) < 6 && Math.abs(mxy.y - startY) < 6) {
+            primitiveRef.current?.setDragPreview(null);
+            activeDrag = false;
+            return;
+          }
+          activeDrag = true;
+          // MT5 rule: BUY up=TP down=SL; SELL down=TP up=SL
+          const isTp =
+            item.side === 'buy' ? nextPrice > entryPrice : nextPrice < entryPrice;
+          currentKind = isTp ? 'tp' : 'sl';
+          if (isTp) {
+            nextPrice =
+              item.side === 'buy'
+                ? Math.max(entryPrice + minGap, nextPrice)
+                : Math.min(entryPrice - minGap, nextPrice);
+          } else {
+            nextPrice =
+              item.side === 'buy'
+                ? Math.min(entryPrice - minGap, nextPrice)
+                : Math.max(entryPrice + minGap, nextPrice);
+          }
+          currentPrice = roundToChartPrecision(nextPrice, cur.symbol);
+
+          const projPnl =
+            item.side === 'buy'
+              ? (currentPrice - entryPrice) * item.qty
+              : (entryPrice - currentPrice) * item.qty;
+          const pct = entryPrice > 0 ? ((item.side === 'buy' ? currentPrice - entryPrice : entryPrice - currentPrice) / entryPrice) * 100 : 0;
+
+          // Ensure Long/Short Position drawing exists and update it live!
+          if (item.linkedPositionId) {
+            if (!activeDrawingId) {
+              activeDrawingId = ensurePositionDrawing({
+                linkedPositionId: item.linkedPositionId,
+                symbol: cur.symbol,
+                side: item.side,
+                entryPrice,
+                takeProfit: isTp ? currentPrice : undefined,
+                stopLoss: !isTp ? currentPrice : undefined,
+                stepSec: INTERVAL_SECONDS[cur.interval],
+              });
+            }
+            const drw = useTradeStore
+              .getState()
+              .drawings.find((d) => d.id === activeDrawingId);
+            if (drw && drw.points.length >= 3) {
+              const nextPts = drw.points.map((pt) => ({ ...pt }));
+              if (isTp) nextPts[1] = { ...nextPts[1], price: currentPrice };
+              else nextPts[2] = { ...nextPts[2], price: currentPrice };
+              updateDrawing(activeDrawingId, { points: nextPts }, false);
+
+              // Show R:R in preview when both TP and SL are defined
+              const otherPrice = isTp ? nextPts[2].price : nextPts[1].price;
+              const hasOther = Math.abs(otherPrice - entryPrice) > 1e-12;
+              let rrText = '';
+              if (hasOther) {
+                const riskDist = Math.abs(entryPrice - (isTp ? otherPrice : currentPrice));
+                const rewardDist = Math.abs((isTp ? currentPrice : otherPrice) - entryPrice);
+                if (riskDist > 0) {
+                  rrText = ` · R:R ${(rewardDist / riskDist).toFixed(2)}`;
+                }
+              }
+              lastPreview = {
+                mode: 'new_tpsl',
+                lineId: item.id,
+                kind: currentKind,
+                side: item.side,
+                entryPrice,
+                qty: item.qty,
+                price: currentPrice,
+                label: `${isTp ? 'TP' : 'SL'} @ ${formatPrice(currentPrice, cur.symbol)} (${formatPnlUsd(projPnl)} · ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%${rrText})`,
+                color: isTp ? '#089981' : '#F23645',
+              };
+              primitiveRef.current?.setDragPreview(lastPreview);
+              return;
+            }
+          }
+
+          lastPreview = {
+            mode: 'new_tpsl',
+            lineId: item.id,
+            kind: currentKind,
+            side: item.side,
+            entryPrice,
+            qty: item.qty,
+            price: currentPrice,
+            label: `${isTp ? 'TP' : 'SL'} @ ${formatPrice(currentPrice, cur.symbol)} (${formatPnlUsd(projPnl)} · ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`,
+            color: isTp ? '#089981' : '#F23645',
+          };
+          primitiveRef.current?.setDragPreview(lastPreview);
+          return;
+        }
+
+        // Moving existing TP or SL line
+        if (item.kind === 'tp' || item.kind === 'sl') {
+          activeDrag = true;
+          const isTp = item.kind === 'tp';
+          currentKind = item.kind;
+          if (isTp) {
+            nextPrice =
+              item.side === 'buy'
+                ? Math.max(entryPrice + minGap, nextPrice)
+                : Math.min(entryPrice - minGap, nextPrice);
+          } else {
+            nextPrice =
+              item.side === 'buy'
+                ? Math.min(entryPrice - minGap, nextPrice)
+                : Math.max(entryPrice + minGap, nextPrice);
+          }
+          currentPrice = roundToChartPrecision(nextPrice, cur.symbol);
+
+          const projPnl =
+            item.side === 'buy'
+              ? (currentPrice - entryPrice) * item.qty
+              : (entryPrice - currentPrice) * item.qty;
+
+          if (activeDrawingId) {
+            const drw = useTradeStore
+              .getState()
+              .drawings.find((d) => d.id === activeDrawingId);
+            if (drw && drw.points.length >= 3) {
+              const nextPts = drw.points.map((pt) => ({ ...pt }));
+              if (isTp) nextPts[1] = { ...nextPts[1], price: currentPrice };
+              else nextPts[2] = { ...nextPts[2], price: currentPrice };
+              updateDrawing(activeDrawingId, { points: nextPts }, false);
+            }
+          }
+
+          lastPreview = {
+            mode: 'move_tpsl',
+            lineId: item.id,
+            kind: item.kind,
+            side: item.side,
+            entryPrice,
+            qty: item.qty,
+            price: currentPrice,
+            label: `${isTp ? 'TP' : 'SL'} → ${formatPrice(currentPrice, cur.symbol)} (${formatPnlUsd(projPnl)})`,
+            color: isTp ? '#089981' : '#F23645',
+          };
+          primitiveRef.current?.setDragPreview(lastPreview);
+        }
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') {
+          activeDrag = false;
+          restoreDrawing();
+          cleanup();
+        }
+      };
+
+      const cleanup = () => {
+        isDraggingRef.current = false;
+        primitiveRef.current?.setDragPreview(null);
+        window.removeEventListener('mousemove', onWindowMove);
+        window.removeEventListener('mouseup', onWindowUp);
+        window.removeEventListener('keydown', onKeyDown);
+        dragCleanupRef.current = null;
+      };
+
+      const onWindowUp = () => {
+        const shouldCommit = activeDrag && lastPreview !== null;
+        cleanup();
+        if (!shouldCommit) return;
+
+        if (item.kind === 'limit') {
+          if (item.broker === 'paper' && item.orderId) {
+            updateOrderPrice(item.orderId, currentPrice);
+            pushNotification(
+              `Limit moved · ${cur.symbol}`,
+              `${item.side.toUpperCase()} ${item.qty} @ ${formatPrice(currentPrice, cur.symbol)}`,
+              'info'
+            );
+          } else if (item.broker === 'binance' && item.orderId && bnResolved.supported) {
+            void modifyBinanceLimitOrder({
+              symbol: bnResolved.binanceSymbol,
+              market: binanceAccount?.market ?? positionOrderSettings.marketType,
+              orderId: item.orderId,
+              side: item.side === 'buy' ? 'BUY' : 'SELL',
+              quantity: item.qty,
+              price: currentPrice,
+            })
+              .then((res) => {
+                pushNotification(
+                  `Binance Limit moved · ${bnResolved.binanceSymbol}`,
+                  `${item.side.toUpperCase()} ${item.qty} @ ${formatPrice(res.price, cur.symbol)}`,
+                  'info'
+                );
+                void refreshBinanceAccount(bnResolved.binanceSymbol, { force: true });
+              })
+              .catch((err) => {
+                pushNotification(
+                  'Modify limit failed',
+                  err instanceof Error ? err.message : 'Request failed',
+                  'info'
+                );
+              });
+          }
+          return;
+        }
+
+        // Commit TP / SL on Paper or Binance position
+        if (currentKind === 'tp' || currentKind === 'sl') {
+          if (item.broker === 'paper' && item.linkedPositionId) {
+            updatePositionTpSl(
+              item.linkedPositionId,
+              currentKind === 'tp' ? { takeProfit: currentPrice } : { stopLoss: currentPrice }
+            );
+            playChime('order');
+            pushNotification(
+              `${currentKind.toUpperCase()} set · ${cur.symbol}`,
+              formatPrice(currentPrice, cur.symbol),
+              'info'
+            );
+          } else if (item.broker === 'binance' && bnResolved.supported) {
+            void setBinancePositionTpSl({
+              symbol: bnResolved.binanceSymbol,
+              side: item.side,
+              positionSide: item.positionSide,
+              quantity: item.qty,
+              kind: currentKind,
+              price: currentPrice,
+              workingType: positionOrderSettings.workingType,
+            })
+              .then(() => {
+                playChime('order');
+                pushNotification(
+                  `Binance ${currentKind.toUpperCase()} set · ${bnResolved.binanceSymbol}`,
+                  formatPrice(currentPrice, cur.symbol),
+                  'order'
+                );
+                void refreshBinanceAccount(bnResolved.binanceSymbol, { force: true });
+              })
+              .catch((err) => {
+                pushNotification(
+                  `Set ${currentKind.toUpperCase()} failed`,
+                  err instanceof Error ? err.message : 'Request failed',
+                  'info'
+                );
+                restoreDrawing();
+              });
+          }
+        }
+      };
+
+      window.addEventListener('mousemove', onWindowMove);
+      window.addEventListener('mouseup', onWindowUp);
+      window.addEventListener('keydown', onKeyDown);
+      dragCleanupRef.current = cleanup;
+    };
+
+    // Bubble-phase contextmenu so DrawingOverlay's capture-phase handler always gets priority
+    const onContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const cur = latestRef.current;
+      if (cur.activeTool !== 'cursor') return;
+      const paneSize = getPane0Bounds();
+      if (paneSize.width <= 0 || paneSize.height <= 0) return;
+      const { x, y } = getLocalXY(e);
+      if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
+
+      const rawPrice = mainSeries.coordinateToPrice(y);
+      if (rawPrice === null || !Number.isFinite(Number(rawPrice)) || Number(rawPrice) <= 0) return;
+      const clickedPrice = roundToChartPrecision(Number(rawPrice), cur.symbol);
+      const liveP =
+        cur.livePrice > 0
+          ? cur.livePrice
+          : candlesRef.current[candlesRef.current.length - 1]?.close ?? clickedPrice;
+      const side: OrderSide = clickedPrice <= liveP ? 'buy' : 'sell';
+      const lineHit = primitiveRef.current?.hitTestLines(x, y)?.item ?? null;
+
+      e.preventDefault();
+      e.stopPropagation();
+      cur.onActivatePane();
+
+      const menuW = 264;
+      const menuH = lineHit ? 210 : 164;
+      setCtxMenu({
+        x: Math.max(8, Math.min(window.innerWidth - menuW - 8, e.clientX)),
+        y: Math.max(8, Math.min(window.innerHeight - menuH - 8, e.clientY)),
+        price: clickedPrice,
+        side,
+        lineHit,
+      });
+    };
+
+    container.addEventListener('mousedown', onMouseDownCapture, { capture: true });
+    container.addEventListener('mousemove', onMouseMove);
+    container.addEventListener('mouseleave', onMouseLeave);
+    container.addEventListener('contextmenu', onContextMenu, { capture: false });
+
+    return () => {
+      container.removeEventListener('mousedown', onMouseDownCapture, { capture: true });
+      container.removeEventListener('mousemove', onMouseMove);
+      container.removeEventListener('mouseleave', onMouseLeave);
+      container.removeEventListener('contextmenu', onContextMenu, { capture: false });
+      primitiveRef.current?.setHoveredLine(null, null);
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, [
+    chartContainerRef,
+    chart,
+    mainSeries,
+    candlesRef,
+    bnResolved,
+    binanceAccount,
+    positionOrderSettings.marketType,
+    positionOrderSettings.workingType,
+    handleCloseAction,
+    updateOrderPrice,
+    updatePositionTpSl,
+    ensurePositionDrawing,
+    updateDrawing,
+    refreshBinanceAccount,
+    pushNotification,
+  ]);
+
+  const menuCalc = useMemo(() => {
+    if (!ctxMenu) return null;
+    const avail = isBinanceActive ? binanceAccount?.availableBalance ?? 0 : balance;
+    return computeQuickLimitOrderParams({
+      symbol,
+      side: ctxMenu.side,
+      limitPrice: ctxMenu.price,
+      settings: positionOrderSettings,
+      broker: isBinanceActive ? 'binance' : 'paper',
+      availableBalance: avail,
+      filters: isBinanceActive ? bnFilters : null,
+    });
+  }, [ctxMenu, isBinanceActive, binanceAccount, balance, symbol, positionOrderSettings, bnFilters]);
+
+  const executeQuickLimit = useCallback(async () => {
+    if (!ctxMenu || !menuCalc) return;
+    const { side, price } = ctxMenu;
+    setCtxMenu(null);
+
+    if (menuCalc.errors.length > 0) {
+      pushNotification('Limit order rejected', menuCalc.errors[0], 'info');
+      return;
+    }
+
+    if (!isBinanceActive) {
+      placeOrder({
+        symbol,
+        side,
+        type: 'limit',
+        qty: menuCalc.qty,
+        price: menuCalc.price || price,
+      });
+      return;
+    }
+
+    if (!binanceConfig?.configured) {
+      pushNotification(
+        'Binance API not connected',
+        'Connect your Binance API key before placing orders.',
+        'info'
+      );
+      setApiSettingsModalOpen(true);
+      return;
+    }
+
+    try {
+      let filters = bnFilters;
+      if (!filters) {
+        filters = await fetchBinanceSymbolInfo(
+          bnResolved.binanceSymbol,
+          positionOrderSettings.marketType,
+          binanceConfig.mode
+        );
+      }
+      const calc = computeQuickLimitOrderParams({
+        symbol,
+        side,
+        limitPrice: price,
+        settings: positionOrderSettings,
+        broker: 'binance',
+        availableBalance: binanceAccount?.availableBalance ?? 0,
+        filters,
+      });
+      if (calc.errors.length > 0) {
+        pushNotification('Binance Limit rejected', calc.errors[0], 'info');
+        return;
+      }
+      const res = await placeBinanceOrder({
+        symbol: bnResolved.binanceSymbol,
+        market: positionOrderSettings.marketType,
+        side: side === 'buy' ? 'BUY' : 'SELL',
+        type: 'LIMIT',
+        quantity: calc.qty,
+        price: calc.price,
+        leverage:
+          positionOrderSettings.marketType === 'futures'
+            ? positionOrderSettings.leverage
+            : undefined,
+        marginType:
+          positionOrderSettings.marketType === 'futures'
+            ? positionOrderSettings.marginType
+            : undefined,
+      });
+      playChime('order');
+      pushNotification(
+        `Binance ${res.mode === 'mainnet' ? 'LIVE' : 'TESTNET'} ${side === 'buy' ? 'BUY' : 'SELL'} LIMIT · ${res.symbol}`,
+        `${res.quantity} @ ${formatPrice(res.price, symbol)}`,
+        'order'
+      );
+      setBottomPanelOpen(true);
+      setBottomPanelTab('orders');
+      void refreshBinanceAccount(bnResolved.binanceSymbol, { force: true });
+    } catch (err) {
+      pushNotification(
+        'Binance Limit failed',
+        err instanceof Error ? err.message : 'Request failed',
+        'info'
+      );
+    }
+  }, [
+    ctxMenu,
+    menuCalc,
+    isBinanceActive,
+    binanceConfig,
+    bnFilters,
+    bnResolved,
+    binanceAccount,
+    positionOrderSettings,
+    symbol,
+    placeOrder,
+    pushNotification,
+    setApiSettingsModalOpen,
+    setBottomPanelOpen,
+    setBottomPanelTab,
+    refreshBinanceAccount,
+  ]);
+
+  if (!ctxMenu || !menuCalc) return null;
+
+  const isBuyLimit = ctxMenu.side === 'buy';
+  const sideColor = isBuyLimit ? '#089981' : '#F23645';
+  const brokerTag = isBinanceActive
+    ? `Binance ${positionOrderSettings.marketType === 'futures' ? 'Fut' : 'Spot'}`
+    : 'Paper';
+
+  return (
+    <div
+      className="pointer-events-auto fixed z-50 w-[264px] rounded-lg py-1 text-[12.5px]"
+      style={{
+        left: `${ctxMenu.x}px`,
+        top: `${ctxMenu.y}px`,
+        backgroundColor: 'var(--tv-bg-elevated)',
+        border: '1px solid var(--tv-border-strong)',
+        boxShadow: 'var(--tv-shadow)',
+        color: 'var(--tv-text-primary)',
+      }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.preventDefault()}
+      data-testid="chart-trading-context-menu"
+    >
+      <button
+        type="button"
+        onClick={() => void executeQuickLimit()}
+        className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[var(--tv-bg-hover)]"
+        data-testid="ctx-place-limit-btn"
+      >
+        {isBuyLimit ? (
+          <TrendingUp size={15} className="mt-0.5 shrink-0" style={{ color: sideColor }} />
+        ) : (
+          <TrendingDown size={15} className="mt-0.5 shrink-0" style={{ color: sideColor }} />
+        )}
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold" style={{ color: sideColor }}>
+              {isBuyLimit ? 'Buy Limit' : 'Sell Limit'} @ {formatPrice(menuCalc.price, symbol)}
+            </span>
+            <span
+              className="rounded px-1.5 py-[1px] text-[9.5px] font-semibold uppercase"
+              style={{
+                backgroundColor: 'var(--tv-bg-panel)',
+                color: 'var(--tv-text-secondary)',
+                border: '1px solid var(--tv-border)',
+              }}
+            >
+              {brokerTag}
+            </span>
+          </div>
+          <span className="text-[11px] tabular-nums" style={{ color: 'var(--tv-text-secondary)' }}>
+            Qty <strong style={{ color: 'var(--tv-text-bright)' }}>{menuCalc.qty}</strong> · {menuCalc.riskLabel}
+          </span>
+          {menuCalc.errors.length > 0 && (
+            <span className="text-[10.5px]" style={{ color: '#F59E0B' }}>
+              {menuCalc.errors[0]}
+            </span>
+          )}
+        </div>
+      </button>
+
+      {ctxMenu.lineHit && (
+        <>
+          <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+          <button
+            type="button"
+            onClick={() => {
+              const target = ctxMenu.lineHit!;
+              setCtxMenu(null);
+              handleCloseAction(target);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-down-bg)]"
+            style={{ color: 'var(--tv-down)' }}
+          >
+            {ctxMenu.lineHit.kind === 'limit' ? <Trash2 size={13} /> : <XCircle size={13} />}
+            <span>
+              {ctxMenu.lineHit.kind === 'limit'
+                ? `Cancel ${ctxMenu.lineHit.side.toUpperCase()} Limit (${ctxMenu.lineHit.qty})`
+                : ctxMenu.lineHit.kind === 'position'
+                ? `Close Position (${ctxMenu.lineHit.qty})`
+                : `Remove ${ctxMenu.lineHit.kind.toUpperCase()}`}
+            </span>
+          </button>
+        </>
+      )}
+
+      <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+
+      <button
+        type="button"
+        onClick={() => {
+          setCtxMenu(null);
+          setOrderSettingsModalOpen(true);
+        }}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+      >
+        <Settings size={13} style={{ color: 'var(--tv-text-secondary)' }} />
+        <span>Order / Risk Settings...</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          const p = ctxMenu.price;
+          setCtxMenu(null);
+          openAlertModal(p, { symbol, interval });
+        }}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+      >
+        <BellPlus size={13} style={{ color: 'var(--tv-text-secondary)' }} />
+        <span>Add Alert @ {formatPrice(ctxMenu.price, symbol)}</span>
+      </button>
+    </div>
+  );
+};

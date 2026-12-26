@@ -19,7 +19,7 @@ import type {
 import { formatCurrency, formatPrice } from '../../utils/indicators';
 
 interface PositionOrderSettingsTabProps {
-  drawing: DrawingObject;
+  drawing?: DrawingObject | null;
 }
 
 const SIZING_MODES: { id: PositionSizingMode; label: string }[] = [
@@ -36,16 +36,20 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
   const binanceAccount = useTradeStore((s) => s.binanceAccount);
   const balance = useTradeStore((s) => s.balance);
   const tickers = useTradeStore((s) => s.tickers);
+  const activePaneSymbol = useTradeStore(
+    (s) => s.panes.find((p) => p.id === s.activePaneId)?.symbol ?? s.panes[0]?.symbol ?? 'BTCUSDT'
+  );
   const setApiSettingsModalOpen = useTradeStore((s) => s.setApiSettingsModalOpen);
   const loadBinanceConfig = useTradeStore((s) => s.loadBinanceConfig);
 
   const [filters, setFilters] = useState<BinanceSymbolFilters | null>(null);
   const [filterErr, setFilterErr] = useState<string | null>(null);
 
-  const resolved = resolveBinanceTradingSymbol(drawing.symbol);
+  const targetSymbol = drawing?.symbol ?? activePaneSymbol;
+  const resolved = resolveBinanceTradingSymbol(targetSymbol);
   const livePrice =
     (filters?.markPrice && filters.markPrice > 0 ? filters.markPrice : 0) ||
-    tickers[drawing.symbol]?.price ||
+    tickers[targetSymbol]?.price ||
     0;
 
   useEffect(() => {
@@ -85,15 +89,17 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
 
   const availableBalance =
     settings.broker === 'binance' ? binanceAccount?.availableBalance ?? 0 : balance;
-  const computed = computePositionOrderParams(
-    drawing,
-    settings,
-    livePrice,
-    availableBalance,
-    settings.broker === 'binance' ? filters : null
-  );
+  const computed = drawing
+    ? computePositionOrderParams(
+        drawing,
+        settings,
+        livePrice,
+        availableBalance,
+        settings.broker === 'binance' ? filters : null
+      )
+    : null;
 
-  const isLong = drawing.tool === 'long_position';
+  const isLong = drawing ? drawing.tool === 'long_position' : true;
   const sideColor = isLong ? 'var(--tv-up)' : 'var(--tv-down)';
 
   const sizingPresets: number[] =
@@ -302,6 +308,54 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
         </div>
       </div>
 
+      {/* Default SL % for Chart Right-Click Limit Risk sizing */}
+      {(settings.sizingMode === 'risk_usd' || settings.sizingMode === 'risk_pct') && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
+            Default SL % (for Chart Limit Risk)
+          </span>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              step="0.1"
+              min="0.05"
+              max="50"
+              value={settings.defaultSlPct ?? 1}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setSettings({ defaultSlPct: Number.isFinite(v) && v >= 0.05 ? v : 1 });
+              }}
+              className="h-[30px] w-full rounded px-2.5 text-[12px] tabular-nums outline-none"
+              style={{
+                backgroundColor: 'var(--tv-bg-panel)',
+                color: 'var(--tv-text-bright)',
+                border: '1px solid var(--tv-border-strong)',
+              }}
+              data-testid="order-default-sl-pct-input"
+            />
+            <div className="flex shrink-0 gap-1">
+              {[0.5, 1, 2, 3].map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => setSettings({ defaultSlPct: pct })}
+                  className="h-[30px] rounded px-2 text-[11px] font-medium tabular-nums hover:bg-[var(--tv-bg-hover)]"
+                  style={{
+                    border: '1px solid var(--tv-border-strong)',
+                    color: (settings.defaultSlPct ?? 1) === pct ? 'var(--tv-accent)' : 'var(--tv-text-secondary)',
+                  }}
+                >
+                  {pct}%
+                </button>
+              ))}
+            </div>
+          </div>
+          <span className="text-[10.5px]" style={{ color: 'var(--tv-text-muted)' }}>
+            Used to estimate initial Qty when placing right-click Buy/Sell Limit orders without a SL drawn yet.
+          </span>
+        </div>
+      )}
+
       {/* Futures Controls */}
       {settings.broker === 'binance' && settings.marketType === 'futures' && (
         <div className="flex flex-col gap-2">
@@ -406,68 +460,70 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
         </label>
       </div>
 
-      {/* Live Calculation Preview */}
-      <div
-        className="space-y-1.5 rounded-lg p-2.5 text-[11.5px] tabular-nums"
-        style={{
-          backgroundColor: 'var(--tv-bg-panel)',
-          border: '1px solid var(--tv-border)',
-        }}
-      >
-        <div className="flex items-center justify-between pb-1" style={{ borderBottom: '1px solid var(--tv-border)' }}>
-          <span className="font-semibold" style={{ color: sideColor }}>
-            {isLong ? 'LONG' : 'SHORT'} · {resolved.supported ? resolved.binanceSymbol : drawing.symbol}
-          </span>
-          <span style={{ color: 'var(--tv-text-secondary)' }}>
-            R:R {computed.rr !== null ? computed.rr.toFixed(2) : '—'}
-          </span>
-        </div>
+      {/* Live Calculation Preview (only when editing a Long/Short Position drawing) */}
+      {drawing && computed && (
+        <div
+          className="space-y-1.5 rounded-lg p-2.5 text-[11.5px] tabular-nums"
+          style={{
+            backgroundColor: 'var(--tv-bg-panel)',
+            border: '1px solid var(--tv-border)',
+          }}
+        >
+          <div className="flex items-center justify-between pb-1" style={{ borderBottom: '1px solid var(--tv-border)' }}>
+            <span className="font-semibold" style={{ color: sideColor }}>
+              {isLong ? 'LONG' : 'SHORT'} · {resolved.supported ? resolved.binanceSymbol : drawing.symbol}
+            </span>
+            <span style={{ color: 'var(--tv-text-secondary)' }}>
+              R:R {computed.rr !== null ? computed.rr.toFixed(2) : '—'}
+            </span>
+          </div>
 
-        <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-          <div className="flex justify-between">
-            <span style={{ color: 'var(--tv-text-secondary)' }}>Entry</span>
-            <span style={{ color: 'var(--tv-text-bright)' }}>
-              {formatPrice(computed.entryPrice, drawing.symbol)}
-            </span>
-          </div>
-          <div className="flex justify-between">
-            <span style={{ color: 'var(--tv-text-secondary)' }}>Qty</span>
-            <span style={{ color: 'var(--tv-text-bright)' }}>{computed.qty}</span>
-          </div>
-          <div className="flex justify-between">
-            <span style={{ color: 'var(--tv-up)' }}>TP</span>
-            <span style={{ color: 'var(--tv-up)' }}>
-              {computed.takeProfit ? formatPrice(computed.takeProfit, drawing.symbol) : 'Off'}
-            </span>
-          </div>
-          <div className="flex justify-between">
-            <span style={{ color: 'var(--tv-text-secondary)' }}>Notional</span>
-            <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(computed.notional)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span style={{ color: 'var(--tv-down)' }}>SL</span>
-            <span style={{ color: 'var(--tv-down)' }}>
-              {computed.stopLoss ? formatPrice(computed.stopLoss, drawing.symbol) : 'Off'}
-            </span>
-          </div>
-          <div className="flex justify-between">
-            <span style={{ color: 'var(--tv-text-secondary)' }}>Est. Margin</span>
-            <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(computed.estMargin)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span style={{ color: 'var(--tv-up)' }}>Est. Profit</span>
-            <span style={{ color: 'var(--tv-up)' }}>
-              +{formatCurrency(computed.estProfitUsd)} ({computed.estProfitPct.toFixed(1)}%)
-            </span>
-          </div>
-          <div className="flex justify-between">
-            <span style={{ color: 'var(--tv-down)' }}>Est. Loss</span>
-            <span style={{ color: 'var(--tv-down)' }}>
-              -{formatCurrency(computed.estLossUsd)} ({computed.estLossPct.toFixed(1)}%)
-            </span>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-1">
+            <div className="flex justify-between">
+              <span style={{ color: 'var(--tv-text-secondary)' }}>Entry</span>
+              <span style={{ color: 'var(--tv-text-bright)' }}>
+                {formatPrice(computed.entryPrice, drawing.symbol)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span style={{ color: 'var(--tv-text-secondary)' }}>Qty</span>
+              <span style={{ color: 'var(--tv-text-bright)' }}>{computed.qty}</span>
+            </div>
+            <div className="flex justify-between">
+              <span style={{ color: 'var(--tv-up)' }}>TP</span>
+              <span style={{ color: 'var(--tv-up)' }}>
+                {computed.takeProfit ? formatPrice(computed.takeProfit, drawing.symbol) : 'Off'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span style={{ color: 'var(--tv-text-secondary)' }}>Notional</span>
+              <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(computed.notional)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span style={{ color: 'var(--tv-down)' }}>SL</span>
+              <span style={{ color: 'var(--tv-down)' }}>
+                {computed.stopLoss ? formatPrice(computed.stopLoss, drawing.symbol) : 'Off'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span style={{ color: 'var(--tv-text-secondary)' }}>Est. Margin</span>
+              <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(computed.estMargin)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span style={{ color: 'var(--tv-up)' }}>Est. Profit</span>
+              <span style={{ color: 'var(--tv-up)' }}>
+                +{formatCurrency(computed.estProfitUsd)} ({computed.estProfitPct.toFixed(1)}%)
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span style={{ color: 'var(--tv-down)' }}>Est. Loss</span>
+              <span style={{ color: 'var(--tv-down)' }}>
+                -{formatCurrency(computed.estLossUsd)} ({computed.estLossPct.toFixed(1)}%)
+              </span>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Warnings / Errors */}
       {settings.broker === 'binance' && !resolved.supported && (
@@ -488,7 +544,7 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
           <span>{filterErr}</span>
         </div>
       )}
-      {computed.errors.map((err, i) => (
+      {computed?.errors.map((err, i) => (
         <div
           key={`e-${i}`}
           className="flex items-start gap-2 rounded px-2.5 py-1.5 text-[11.5px]"
@@ -498,7 +554,7 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
           <span>{err}</span>
         </div>
       ))}
-      {computed.warnings.map((w, i) => (
+      {computed?.warnings.map((w, i) => (
         <div
           key={`w-${i}`}
           className="flex items-start gap-2 rounded px-2.5 py-1.5 text-[11.5px]"

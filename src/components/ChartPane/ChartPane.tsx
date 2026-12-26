@@ -132,6 +132,7 @@ import {
   formatChartTickMark,
   resolveEffectiveTimezone,
 } from '../../utils/timezones';
+import { ChartTradingOverlay } from './ChartTradingOverlay';
 import { DrawingOverlay } from './DrawingOverlay';
 import { IndicatorFillsPrimitive } from './IndicatorFillsPrimitive';
 import { LineBreakPrimitive } from './LineBreakPrimitive';
@@ -239,7 +240,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       tradingBroker,
       positionOrderSettings,
       binanceConfig,
-      binanceAccount,
       refreshBinanceAccount,
       setApiSettingsModalOpen,
       pushNotification,
@@ -265,7 +265,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         tradingBroker: s.tradingBroker,
         positionOrderSettings: s.positionOrderSettings,
         binanceConfig: s.binanceConfig,
-        binanceAccount: s.binanceAccount,
         refreshBinanceAccount: s.refreshBinanceAccount,
         setApiSettingsModalOpen: s.setApiSettingsModalOpen,
         pushNotification: s.pushNotification,
@@ -286,12 +285,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     symbolRef.current = pane.symbol;
 
     const liveTickerPrice = useTradeStore((s) => s.tickers[pane.symbol]?.price);
-    const symbolPositions = useTradeStore(
-      useShallow((s) => s.positions.filter((p) => p.symbol === pane.symbol))
-    );
-    const symbolOrders = useTradeStore(
-      useShallow((s) => s.openOrders.filter((o) => o.symbol === pane.symbol))
-    );
 
     const containerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
@@ -305,7 +298,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const legendValueDomRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
     const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
     const subMarkersPluginsRef = useRef<ISeriesMarkersPluginApi<Time>[]>([]);
-    const priceLinesRef = useRef<IPriceLine[]>([]);
     const candlesRef = useRef<Candle[]>([]);
     const isDemoRef = useRef(false);
     const lastAlertEvalRef = useRef<number>(0);
@@ -1935,7 +1927,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         indicatorPriceLinesRef.current = [];
         markersPluginRef.current = null;
         subMarkersPluginsRef.current = [];
-        priceLinesRef.current = [];
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -2036,7 +2027,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           } catch {
             // ignore
           }
-          priceLinesRef.current = [];
           indicatorPriceLinesRef.current = [];
           markersPluginRef.current = null;
         }
@@ -2184,7 +2174,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         } catch {
           // ignore
         }
-        priceLinesRef.current = [];
         indicatorPriceLinesRef.current = [];
         markersPluginRef.current = null;
       }
@@ -2204,137 +2193,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       if (!chart || candlesRef.current.length === 0) return;
       syncIndicatorsToChart(chart, candlesRef.current, pane.indicators);
     }, [pane.indicators, oscillatorKey, syncIndicatorsToChart]);
-
-    // Draw price lines for active Alerts, open Paper Positions, TP/SL, and Limit Orders
-    useEffect(() => {
-      const series = mainSeriesRef.current;
-      if (!series) return;
-
-      for (const pl of priceLinesRef.current) {
-        try {
-          series.removePriceLine(pl);
-        } catch {
-          // ignore
-        }
-      }
-      priceLinesRef.current = [];
-
-      const livePrice = liveTickerPrice ?? lastCandle?.close;
-
-      // Open Positions & Pending Orders (Binance or Paper)
-      const bnSym = resolveBinanceTradingSymbol(pane.symbol);
-      if (tradingBroker === 'binance' && bnSym.supported && binanceAccount) {
-        for (const p of binanceAccount.positions) {
-          if (p.symbol.toUpperCase() !== bnSym.binanceSymbol) continue;
-          if (!Number.isFinite(p.entryPrice) || p.entryPrice <= 0) continue;
-          priceLinesRef.current.push(
-            series.createPriceLine({
-              price: p.entryPrice,
-              color: p.side === 'buy' ? '#2962FF' : '#F23645',
-              lineWidth: 2,
-              lineStyle: LineStyle.Solid,
-              axisLabelVisible: true,
-              title: `BN ${p.side.toUpperCase()} ${p.leverage}x ${p.qty} (${p.unrealizedPnl >= 0 ? '+' : ''}$${p.unrealizedPnl.toFixed(1)})`,
-            })
-          );
-        }
-        for (const o of binanceAccount.openOrders) {
-          if (o.symbol.toUpperCase() !== bnSym.binanceSymbol) continue;
-          const linePrice = o.stopPrice && o.stopPrice > 0 ? o.stopPrice : o.price;
-          if (!Number.isFinite(linePrice) || linePrice <= 0) continue;
-          const isTp = o.type.includes('TAKE_PROFIT');
-          const isSl = o.type.includes('STOP');
-          const lineColor = isTp
-            ? '#089981'
-            : isSl
-            ? '#F23645'
-            : o.side === 'buy'
-            ? '#2962FF'
-            : '#F23645';
-          const label = isTp
-            ? `BN TP ${o.qty}`
-            : isSl
-            ? `BN SL ${o.qty}`
-            : `BN LMT ${o.side.toUpperCase()} ${o.qty}`;
-          priceLinesRef.current.push(
-            series.createPriceLine({
-              price: linePrice,
-              color: lineColor,
-              lineWidth: 1,
-              lineStyle: isTp || isSl ? LineStyle.Dotted : LineStyle.Dashed,
-              axisLabelVisible: true,
-              title: label,
-            })
-          );
-        }
-      } else {
-        for (const p of symbolPositions) {
-          if (!Number.isFinite(p.entryPrice) || p.entryPrice <= 0) continue;
-          const pnl =
-            livePrice !== undefined
-              ? p.side === 'buy'
-                ? (livePrice - p.entryPrice) * p.qty
-                : (p.entryPrice - livePrice) * p.qty
-              : 0;
-          priceLinesRef.current.push(
-            series.createPriceLine({
-              price: p.entryPrice,
-              color: p.side === 'buy' ? '#2962FF' : '#F23645',
-              lineWidth: 2,
-              lineStyle: LineStyle.Solid,
-              axisLabelVisible: true,
-              title: `${p.side.toUpperCase()} ${p.qty} (${pnl >= 0 ? '+' : ''}$${pnl.toFixed(1)})`,
-            })
-          );
-          if (p.takeProfit && Number.isFinite(p.takeProfit) && p.takeProfit > 0) {
-            priceLinesRef.current.push(
-              series.createPriceLine({
-                price: p.takeProfit,
-                color: '#089981',
-                lineWidth: 1,
-                lineStyle: LineStyle.Dotted,
-                axisLabelVisible: true,
-                title: 'TP',
-              })
-            );
-          }
-          if (p.stopLoss && Number.isFinite(p.stopLoss) && p.stopLoss > 0) {
-            priceLinesRef.current.push(
-              series.createPriceLine({
-                price: p.stopLoss,
-                color: '#F23645',
-                lineWidth: 1,
-                lineStyle: LineStyle.Dotted,
-                axisLabelVisible: true,
-                title: 'SL',
-              })
-            );
-          }
-        }
-
-        for (const o of symbolOrders) {
-          if (!Number.isFinite(o.price) || o.price <= 0) continue;
-          priceLinesRef.current.push(
-            series.createPriceLine({
-              price: o.price,
-              color: o.side === 'buy' ? '#2962FF' : '#F23645',
-              lineWidth: 1,
-              lineStyle: LineStyle.Dashed,
-              axisLabelVisible: true,
-              title: `LMT ${o.side.toUpperCase()} ${o.qty}`,
-            })
-          );
-        }
-      }
-    }, [
-      symbolPositions,
-      symbolOrders,
-      tradingBroker,
-      binanceAccount,
-      pane.symbol,
-      lastCandle?.close,
-      liveTickerPrice,
-    ]);
 
     const applyRangeShortcut = (label: string, seconds: number | 'all') => {
       setActiveRange(label);
@@ -2656,6 +2514,22 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           onWheel={() => window.requestAnimationFrame(syncAutoScaleFromChart)}
         >
           <div ref={containerRef} className="h-full w-full" />
+
+          {/* Interactive MT5-style Trading Lines & Right-Click Limit Order Overlay */}
+          <ChartTradingOverlay
+            chart={chartInstance}
+            chartRef={chartRef}
+            mainSeries={seriesInstance}
+            chartContainerRef={containerRef}
+            candlesRef={candlesRef}
+            symbol={pane.symbol}
+            interval={pane.interval}
+            theme={theme}
+            livePrice={livePrice}
+            onActivatePane={() => {
+              if (!isActive) setActivePaneId(pane.id);
+            }}
+          />
 
           {/* Canvas2D Drawing Interaction Controller (rendering runs inside Lightweight Charts primitive) */}
           <DrawingOverlay

@@ -16,6 +16,7 @@ import { DrawingSettingsModal } from './components/Modals/DrawingSettingsModal';
 import { IndicatorsModal } from './components/Modals/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/Modals/IndicatorSettingsModal';
 import { LayoutManagerModal } from './components/Modals/LayoutManagerModal';
+import { OrderSettingsModal } from './components/Modals/OrderSettingsModal';
 import { SymbolSearchModal } from './components/Modals/SymbolSearchModal';
 import { ToastContainer } from './components/Modals/ToastContainer';
 import { WatchlistManagerModal } from './components/Modals/WatchlistManagerModal';
@@ -562,6 +563,7 @@ export const App: React.FC = () => {
       <WatchlistManagerModal />
       <LayoutManagerModal />
       <ApiSettingsModal />
+      <OrderSettingsModal />
       <AuthModal />
       <AlertPopupModal />
       <ToastContainer />

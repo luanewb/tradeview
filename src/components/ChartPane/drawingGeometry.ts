@@ -1003,13 +1003,14 @@ function getDrawingBodyHitDistance(
     const x2 = Math.max(coords[0].x, coords[1].x);
     const yMin = Math.min(coords[0].y, coords[1].y, coords[2].y);
     const yMax = Math.max(coords[0].y, coords[1].y, coords[2].y);
+    const padY = yMax - yMin < 8 ? 8 : 4;
     return pointInRect(
       x,
       y,
       x1 - 4,
-      yMin - 4,
-      Math.max(4, x2 - x1) + 8,
-      Math.max(4, yMax - yMin) + 8
+      yMin - padY,
+      Math.max(12, x2 - x1) + 8,
+      Math.max(4, yMax - yMin) + padY * 2
     )
       ? 2
       : null;
@@ -1589,8 +1590,10 @@ export function simulatePositionTrade(
         }
       }
 
-      const hitTp = containsPrice(segStart, b, tpPrice);
-      const hitSl = containsPrice(segStart, b, slPrice);
+      const hasTp = Math.abs(tpPrice - entryPrice) > 1e-12;
+      const hasSl = Math.abs(slPrice - entryPrice) > 1e-12;
+      const hitTp = hasTp && containsPrice(segStart, b, tpPrice);
+      const hitSl = hasSl && containsPrice(segStart, b, slPrice);
       if (hitTp || hitSl) {
         const winnerIsTp =
           hitTp && hitSl

@@ -1621,7 +1621,261 @@ function createBinanceTradeMiddleware() {
         return;
       }
 
-      // 9. DELETE order
+      // 9. PUT order (modify pending Limit order price)
+      if (pathname === '/api/binance-trade/order' && method === 'PUT') {
+        const cfg = readConfig();
+        if (!cfg.apiKey || !cfg.apiSecret) {
+          sendJson(res, 400, { error: 'Binance API is not configured.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const symbol = normalizeSymbol(body.symbol || '');
+        const market = body.market ? normalizeMarket(body.market) : cfg.marketType;
+        const orderId = body.orderId ? String(body.orderId) : '';
+        const side = String(body.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+        const rawQty = Number(body.quantity);
+        const rawPrice = Number(body.price);
+
+        if (!symbol || !orderId) {
+          sendJson(res, 400, { error: 'Missing symbol or orderId.' });
+          return;
+        }
+        if (!Number.isFinite(rawQty) || rawQty <= 0 || !Number.isFinite(rawPrice) || rawPrice <= 0) {
+          sendJson(res, 400, { error: 'Invalid quantity or price.' });
+          return;
+        }
+
+        const filters = await getSymbolFilters(symbol, market, cfg.mode);
+        const qtyStr = formatByStep(rawQty, filters.stepSize, 'floor');
+        const priceStr = formatByStep(rawPrice, filters.tickSize, 'nearest');
+        const qtyNum = Number(qtyStr);
+        const priceNum = Number(priceStr);
+        if (qtyNum < filters.minQty || qtyNum <= 0) {
+          sendJson(res, 400, {
+            error: `Quantity ${qtyStr} is below minimum ${filters.minQty} for ${symbol}.`,
+          });
+          return;
+        }
+
+        let order = null;
+        if (market === 'futures') {
+          try {
+            order = await binanceSignedRequest({
+              market: 'futures',
+              mode: cfg.mode,
+              apiKey: cfg.apiKey,
+              apiSecret: cfg.apiSecret,
+              method: 'PUT',
+              endpoint: '/fapi/v1/order',
+              params: { symbol, orderId, side, quantity: qtyStr, price: priceStr },
+            });
+          } catch {
+            // Fallback: cancel & replace
+            const dualSidePosition = await getDualSidePosition(cfg);
+            const positionSide = side === 'BUY' ? 'LONG' : 'SHORT';
+            await binanceSignedRequest({
+              market: 'futures',
+              mode: cfg.mode,
+              apiKey: cfg.apiKey,
+              apiSecret: cfg.apiSecret,
+              method: 'DELETE',
+              endpoint: '/fapi/v1/order',
+              params: { symbol, orderId },
+            }).catch(() => null);
+            const replaceParams = {
+              symbol,
+              side,
+              type: 'LIMIT',
+              timeInForce: 'GTC',
+              quantity: qtyStr,
+              price: priceStr,
+            };
+            if (dualSidePosition) replaceParams.positionSide = positionSide;
+            order = await binanceSignedRequest({
+              market: 'futures',
+              mode: cfg.mode,
+              apiKey: cfg.apiKey,
+              apiSecret: cfg.apiSecret,
+              method: 'POST',
+              endpoint: '/fapi/v1/order',
+              params: replaceParams,
+            });
+          }
+        } else {
+          await binanceSignedRequest({
+            market: 'spot',
+            mode: cfg.mode,
+            apiKey: cfg.apiKey,
+            apiSecret: cfg.apiSecret,
+            method: 'DELETE',
+            endpoint: '/api/v3/order',
+            params: { symbol, orderId },
+          });
+          order = await binanceSignedRequest({
+            market: 'spot',
+            mode: cfg.mode,
+            apiKey: cfg.apiKey,
+            apiSecret: cfg.apiSecret,
+            method: 'POST',
+            endpoint: '/api/v3/order',
+            params: {
+              symbol,
+              side,
+              type: 'LIMIT',
+              timeInForce: 'GTC',
+              quantity: qtyStr,
+              price: priceStr,
+            },
+          });
+        }
+
+        invalidateAccountCaches(cfg.mode, market);
+        sendJson(res, 200, { ok: true, order, price: priceNum });
+        return;
+      }
+
+      // 10. POST position-tpsl (Futures: set, move, or remove conditional TP/SL order)
+      if (pathname === '/api/binance-trade/position-tpsl' && method === 'POST') {
+        const cfg = readConfig();
+        if (!cfg.apiKey || !cfg.apiSecret) {
+          sendJson(res, 400, { error: 'Binance API is not configured.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const symbol = normalizeSymbol(body.symbol || '');
+        const market = body.market ? normalizeMarket(body.market) : 'futures';
+        if (market !== 'futures') {
+          sendJson(res, 400, {
+            error: 'Setting/moving position TP/SL from chart is only supported for Binance Futures.',
+          });
+          return;
+        }
+        const posSide = String(body.side || 'buy').toLowerCase() === 'sell' ? 'sell' : 'buy';
+        const kind = body.kind === 'sl' ? 'sl' : 'tp';
+        const rawQty = Number(body.quantity);
+        const rawPrice = body.price === null || body.price === undefined ? null : Number(body.price);
+        const workingType = body.workingType ? normalizeWorkingType(body.workingType) : cfg.workingType;
+
+        if (!symbol) {
+          sendJson(res, 400, { error: 'Missing symbol.' });
+          return;
+        }
+        if (rawPrice !== null && (!Number.isFinite(rawPrice) || rawPrice <= 0)) {
+          sendJson(res, 400, { error: 'Invalid TP/SL price.' });
+          return;
+        }
+        if (rawPrice !== null && (!Number.isFinite(rawQty) || rawQty <= 0)) {
+          sendJson(res, 400, { error: 'Invalid position quantity.' });
+          return;
+        }
+
+        const filters = await getSymbolFilters(symbol, 'futures', cfg.mode);
+        const dualSidePosition = await getDualSidePosition(cfg);
+        const hedgePositionSide =
+          body.positionSide && String(body.positionSide) !== 'BOTH'
+            ? String(body.positionSide)
+            : posSide === 'buy'
+            ? 'LONG'
+            : 'SHORT';
+
+        // Cancel existing conditional orders of the same kind & side
+        const matchType = (t) => {
+          const upper = String(t || '').toUpperCase();
+          return kind === 'tp'
+            ? upper.includes('TAKE_PROFIT')
+            : upper === 'STOP' || upper === 'STOP_MARKET' || upper === 'STOP_LOSS';
+        };
+        const matchPosSide = (pSide) => {
+          if (!dualSidePosition) return true;
+          return !pSide || String(pSide) === 'BOTH' || String(pSide) === hedgePositionSide;
+        };
+
+        const [regularOpen, algoOpen] = await Promise.all([
+          binanceSignedRequest({
+            market: 'futures',
+            mode: cfg.mode,
+            apiKey: cfg.apiKey,
+            apiSecret: cfg.apiSecret,
+            method: 'GET',
+            endpoint: '/fapi/v1/openOrders',
+            params: { symbol },
+          }).catch(() => []),
+          binanceSignedRequest({
+            market: 'futures',
+            mode: cfg.mode,
+            apiKey: cfg.apiKey,
+            apiSecret: cfg.apiSecret,
+            method: 'GET',
+            endpoint: '/fapi/v1/openAlgoOrders',
+            params: { symbol },
+          }).catch(() => []),
+        ]);
+
+        const regList = Array.isArray(regularOpen) ? regularOpen : [];
+        const algoList = Array.isArray(algoOpen?.orders)
+          ? algoOpen.orders
+          : Array.isArray(algoOpen)
+          ? algoOpen
+          : [];
+
+        await Promise.all([
+          ...regList
+            .filter((o) => matchType(o?.type) && matchPosSide(o?.positionSide))
+            .map((o) =>
+              binanceSignedRequest({
+                market: 'futures',
+                mode: cfg.mode,
+                apiKey: cfg.apiKey,
+                apiSecret: cfg.apiSecret,
+                method: 'DELETE',
+                endpoint: '/fapi/v1/order',
+                params: { symbol, orderId: o.orderId },
+              }).catch(() => null)
+            ),
+          ...algoList
+            .filter((o) => matchType(o?.orderType || o?.type) && matchPosSide(o?.positionSide))
+            .map((o) =>
+              binanceSignedRequest({
+                market: 'futures',
+                mode: cfg.mode,
+                apiKey: cfg.apiKey,
+                apiSecret: cfg.apiSecret,
+                method: 'DELETE',
+                endpoint: '/fapi/v1/algoOrder',
+                params: { symbol, algoId: o.algoId },
+              }).catch(() => null)
+            ),
+        ]);
+
+        let placedOrder = null;
+        if (rawPrice !== null) {
+          const triggerPriceStr = formatByStep(rawPrice, filters.tickSize, 'nearest');
+          const qtyStr = formatByStep(rawQty, filters.stepSize, 'floor');
+          const closeSide = posSide === 'buy' ? 'SELL' : 'BUY';
+          const placeRes = await placeFuturesConditionalOrder({
+            cfg,
+            symbol,
+            side: closeSide,
+            type: kind === 'tp' ? 'TAKE_PROFIT_MARKET' : 'STOP_MARKET',
+            triggerPriceStr,
+            quantityStr: qtyStr,
+            workingType,
+            dualSidePosition,
+            positionSide: hedgePositionSide,
+          });
+          if (!placeRes.ok) {
+            sendJson(res, 400, { error: placeRes.error || `Failed to place ${kind.toUpperCase()} order.` });
+            return;
+          }
+          placedOrder = placeRes.data;
+        }
+
+        invalidateAccountCaches(cfg.mode, 'futures');
+        sendJson(res, 200, { ok: true, order: placedOrder });
+        return;
+      }
+
+      // 11. DELETE order
       if (pathname === '/api/binance-trade/order' && method === 'DELETE') {
         const cfg = readConfig();
         if (!cfg.apiKey || !cfg.apiSecret) {

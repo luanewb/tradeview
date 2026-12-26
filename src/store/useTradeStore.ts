@@ -3,13 +3,14 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import {
   DEFAULT_PANES,
   DEFAULT_WATCHLIST,
+  INTERVAL_SECONDS,
   createFreshPanes,
   createIndicatorConfig,
   createPineIndicatorConfig,
   isOscillatorIndicator,
 } from '../constants/defaults';
 import { PINE_TEMPLATES } from '../constants/pineTemplates';
-import { extractDrawingStyleDefaults } from '../constants/drawingTools';
+import { extractDrawingStyleDefaults, resolveDrawingStyle } from '../constants/drawingTools';
 import { resolveUserSymbolInput } from '../constants/markets';
 import { getLayoutIdFromUrl, syncLayoutIdInUrl } from '../utils/layoutShare';
 import {
@@ -410,6 +411,7 @@ interface TradeStore {
   watchlistManagerOpen: boolean;
   layoutManagerOpen: boolean;
   apiSettingsModalOpen: boolean;
+  orderSettingsModalOpen: boolean;
   editingIndicator: { paneId: string; indicatorId: string } | null;
   editingDrawingId: string | null;
   editingDrawingInitialTab: DrawingSettingsTabId | null;
@@ -513,6 +515,7 @@ interface TradeStore {
   setWatchlistManagerOpen: (open: boolean) => void;
   setLayoutManagerOpen: (open: boolean) => void;
   setApiSettingsModalOpen: (open: boolean) => void;
+  setOrderSettingsModalOpen: (open: boolean) => void;
   setEditingIndicator: (payload: { paneId: string; indicatorId: string } | null) => void;
   setEditingDrawingId: (id: string | null, initialTab?: DrawingSettingsTabId | null) => void;
 
@@ -659,6 +662,21 @@ interface TradeStore {
   }) => void;
   closePosition: (positionId: string, exitPrice: number, reason?: PaperTradeHistory['reason']) => void;
   cancelOrder: (orderId: string) => void;
+  updateOrderPrice: (orderId: string, newPrice: number) => void;
+  updatePositionTpSl: (
+    positionId: string,
+    patch: { takeProfit?: number | null; stopLoss?: number | null }
+  ) => void;
+  ensurePositionDrawing: (params: {
+    linkedPositionId: string;
+    symbol: string;
+    side: OrderSide;
+    entryPrice: number;
+    takeProfit?: number;
+    stopLoss?: number;
+    entryTime?: number;
+    stepSec?: number;
+  }) => string;
   resetPaperAccount: () => void;
   processPriceTick: (symbol: string, price: number) => void;
   hydrateFromAccountSnapshot: (
@@ -917,6 +935,7 @@ export const useTradeStore = create<TradeStore>()(
       watchlistManagerOpen: false,
       layoutManagerOpen: false,
       apiSettingsModalOpen: false,
+      orderSettingsModalOpen: false,
       editingIndicator: null,
       editingDrawingId: null,
       editingDrawingInitialTab: null,
@@ -970,19 +989,7 @@ export const useTradeStore = create<TradeStore>()(
 
       tradingBroker: 'paper',
       positionOrderSettings: {
-        broker: 'binance',
-        marketType: 'futures',
-        orderType: 'limit',
-        sizingMode: 'risk_usd',
-        riskUsd: 25,
-        riskPct: 1,
-        marginUsd: 50,
-        quantity: 0.01,
-        leverage: 10,
-        marginType: 'ISOLATED',
-        attachTp: true,
-        attachSl: true,
-        workingType: 'MARK_PRICE',
+        ...DEFAULT_POSITION_ORDER_SETTINGS,
       },
       binanceConfig: null,
       binanceAccount: null,
@@ -1103,6 +1110,7 @@ export const useTradeStore = create<TradeStore>()(
       setWatchlistManagerOpen: (watchlistManagerOpen) => set({ watchlistManagerOpen }),
       setLayoutManagerOpen: (layoutManagerOpen) => set({ layoutManagerOpen }),
       setApiSettingsModalOpen: (apiSettingsModalOpen) => set({ apiSettingsModalOpen }),
+      setOrderSettingsModalOpen: (orderSettingsModalOpen) => set({ orderSettingsModalOpen }),
       setEditingIndicator: (editingIndicator) => set({ editingIndicator }),
       setEditingDrawingId: (editingDrawingId, initialTab = null) =>
         set({
@@ -2888,12 +2896,33 @@ export const useTradeStore = create<TradeStore>()(
           openedAt: pos.openedAt,
           closedAt: Date.now(),
         };
-        set((s) => ({
-          positions: s.positions.filter((p) => p.id !== positionId),
-          orderHistory: [record, ...s.orderHistory].slice(0, 200),
-          balance: s.balance + pnl,
-          realizedPnl: s.realizedPnl + pnl,
-        }));
+        set((s) => {
+          const nextDrawings: DrawingObject[] = [];
+          let drawingsChanged = false;
+          for (const d of s.drawings) {
+            if (d.linkedPositionId === positionId || (pos.linkedDrawingId && d.id === pos.linkedDrawingId)) {
+              drawingsChanged = true;
+              const entryP = d.points[0]?.price ?? 0;
+              const tpP = d.points[1]?.price ?? entryP;
+              const slP = d.points[2]?.price ?? entryP;
+              const hasTp = Math.abs(tpP - entryP) > 1e-12;
+              const hasSl = Math.abs(slP - entryP) > 1e-12;
+              if (!hasTp && !hasSl) {
+                continue; // remove empty placeholder drawing
+              }
+              nextDrawings.push({ ...d, linkedPositionId: undefined });
+            } else {
+              nextDrawings.push(d);
+            }
+          }
+          const basePatch: Partial<TradeStore> = {
+            positions: s.positions.filter((p) => p.id !== positionId),
+            orderHistory: [record, ...s.orderHistory].slice(0, 200),
+            balance: s.balance + pnl,
+            realizedPnl: s.realizedPnl + pnl,
+          };
+          return drawingsChanged ? withLayoutSync(s, { ...basePatch, drawings: nextDrawings }) : basePatch;
+        });
         playChime('order');
         const reasonText = reason === 'tp' ? 'Take Profit' : reason === 'sl' ? 'Stop Loss' : 'Closed';
         get().pushNotification(
@@ -2904,23 +2933,162 @@ export const useTradeStore = create<TradeStore>()(
       },
       cancelOrder: (orderId) =>
         set((s) => ({ openOrders: s.openOrders.filter((o) => o.id !== orderId) })),
+      updateOrderPrice: (orderId, newPrice) => {
+        if (!Number.isFinite(newPrice) || newPrice <= 0) return;
+        set((s) => ({
+          openOrders: s.openOrders.map((o) =>
+            o.id === orderId ? { ...o, price: newPrice } : o
+          ),
+        }));
+      },
+      updatePositionTpSl: (positionId, patch) => {
+        set((s) => {
+          const pos = s.positions.find((p) => p.id === positionId);
+          if (!pos) return {};
+          const nextTp =
+            patch.takeProfit === undefined
+              ? pos.takeProfit
+              : patch.takeProfit === null || !Number.isFinite(patch.takeProfit) || patch.takeProfit <= 0
+              ? undefined
+              : patch.takeProfit;
+          const nextSl =
+            patch.stopLoss === undefined
+              ? pos.stopLoss
+              : patch.stopLoss === null || !Number.isFinite(patch.stopLoss) || patch.stopLoss <= 0
+              ? undefined
+              : patch.stopLoss;
+          const nextPositions = s.positions.map((p) =>
+            p.id === positionId ? { ...p, takeProfit: nextTp, stopLoss: nextSl } : p
+          );
+          let drawingsChanged = false;
+          const nextDrawings = s.drawings.map((d) => {
+            if (
+              d.linkedPositionId === positionId ||
+              (pos.linkedDrawingId && d.id === pos.linkedDrawingId)
+            ) {
+              if (d.points.length < 3) return d;
+              drawingsChanged = true;
+              const entryP = pos.entryPrice;
+              return {
+                ...d,
+                linkedPositionId: positionId,
+                points: [
+                  { ...d.points[0], price: entryP },
+                  { ...d.points[1], price: nextTp ?? entryP },
+                  { ...d.points[2], price: nextSl ?? entryP },
+                ],
+              };
+            }
+            return d;
+          });
+          if (drawingsChanged) {
+            return withLayoutSync(s, { positions: nextPositions, drawings: nextDrawings });
+          }
+          return { positions: nextPositions };
+        });
+      },
+      ensurePositionDrawing: ({
+        linkedPositionId,
+        symbol,
+        side,
+        entryPrice,
+        takeProfit,
+        stopLoss,
+        entryTime,
+        stepSec,
+      }) => {
+        const sym = symbol.toUpperCase();
+        const state = get();
+        const existing = state.drawings.find((d) => d.linkedPositionId === linkedPositionId);
+        if (existing) {
+          const nextTp = takeProfit && takeProfit > 0 ? takeProfit : entryPrice;
+          const nextSl = stopLoss && stopLoss > 0 ? stopLoss : entryPrice;
+          const needUpdate =
+            existing.points.length < 3 ||
+            Math.abs(existing.points[0].price - entryPrice) > 1e-12 ||
+            Math.abs(existing.points[1].price - nextTp) > 1e-12 ||
+            Math.abs(existing.points[2].price - nextSl) > 1e-12;
+          if (needUpdate) {
+            set((s) => {
+              const nextDrawings = s.drawings.map((d) => {
+                if (d.id !== existing.id || d.points.length < 3) return d;
+                return {
+                  ...d,
+                  points: [
+                    { ...d.points[0], price: entryPrice },
+                    { ...d.points[1], price: nextTp },
+                    { ...d.points[2], price: nextSl },
+                  ],
+                };
+              });
+              const nextPositions = linkedPositionId.startsWith('binance:')
+                ? s.positions
+                : s.positions.map((p) =>
+                    p.id === linkedPositionId ? { ...p, linkedDrawingId: existing.id } : p
+                  );
+              return withLayoutSync(s, { drawings: nextDrawings, positions: nextPositions });
+            });
+          }
+          return existing.id;
+        }
+
+        const tool: 'long_position' | 'short_position' =
+          side === 'buy' ? 'long_position' : 'short_position';
+        const resolvedStyle = resolveDrawingStyle(tool, state.drawingToolDefaults[tool]);
+        const pane =
+          state.panes.find((p) => p.symbol === sym) ??
+          state.panes.find((p) => p.id === state.activePaneId) ??
+          state.panes[0];
+        const candleEntry = getSymbolCandles(sym, pane?.interval);
+        const resolvedStep =
+          stepSec && stepSec > 0
+            ? stepSec
+            : candleEntry?.interval
+            ? INTERVAL_SECONDS[candleEntry.interval]
+            : pane?.interval
+            ? INTERVAL_SECONDS[pane.interval]
+            : 3600;
+        const lastBarTime =
+          candleEntry && candleEntry.candles.length > 0
+            ? candleEntry.candles[candleEntry.candles.length - 1].time
+            : Math.floor(Date.now() / 1000);
+        const startT = entryTime && entryTime > 0 ? entryTime : lastBarTime;
+        const endT = startT + 20 * resolvedStep;
+        const tpPrice = takeProfit && takeProfit > 0 ? takeProfit : entryPrice;
+        const slPrice = stopLoss && stopLoss > 0 ? stopLoss : entryPrice;
+        const newId = `drw-pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const drawing: DrawingObject = {
+          id: newId,
+          symbol: sym,
+          tool,
+          points: [
+            { time: startT, price: entryPrice },
+            { time: endT, price: tpPrice },
+            { time: startT, price: slPrice },
+          ],
+          ...resolvedStyle,
+          linkedPositionId,
+          visible: true,
+          locked: false,
+        };
+        set((s) => {
+          const nextPositions = linkedPositionId.startsWith('binance:')
+            ? s.positions
+            : s.positions.map((p) =>
+                p.id === linkedPositionId ? { ...p, linkedDrawingId: newId } : p
+              );
+          return withLayoutSync(s, {
+            drawings: [...s.drawings, drawing],
+            positions: nextPositions,
+          });
+        });
+        return newId;
+      },
       resetPaperAccount: () => {
         set({
           tradingBroker: 'paper',
       positionOrderSettings: {
-        broker: 'binance',
-        marketType: 'futures',
-        orderType: 'limit',
-        sizingMode: 'risk_usd',
-        riskUsd: 25,
-        riskPct: 1,
-        marginUsd: 50,
-        quantity: 0.01,
-        leverage: 10,
-        marginType: 'ISOLATED',
-        attachTp: true,
-        attachSl: true,
-        workingType: 'MARK_PRICE',
+        ...DEFAULT_POSITION_ORDER_SETTINGS,
       },
       binanceConfig: null,
       binanceAccount: null,
@@ -3088,22 +3256,63 @@ export const useTradeStore = create<TradeStore>()(
             const fillBuy = o.side === 'buy' && price <= o.price;
             const fillSell = o.side === 'sell' && price >= o.price;
             if (fillBuy || fillSell) {
-              set((s) => ({
-                openOrders: s.openOrders.filter((x) => x.id !== o.id),
-                positions: [
-                  {
-                    id: `pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                    symbol: o.symbol,
-                    side: o.side,
-                    qty: o.qty,
-                    entryPrice: o.price,
-                    takeProfit: o.takeProfit,
-                    stopLoss: o.stopLoss,
-                    openedAt: Date.now(),
-                  },
-                  ...s.positions,
+              const posId = `pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+              const drwId = `drw-pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+              const tool: 'long_position' | 'short_position' =
+                o.side === 'buy' ? 'long_position' : 'short_position';
+              const curState = get();
+              const resolvedStyle = resolveDrawingStyle(tool, curState.drawingToolDefaults[tool]);
+              const pane =
+                curState.panes.find((p) => p.symbol === o.symbol) ??
+                curState.panes.find((p) => p.id === curState.activePaneId) ??
+                curState.panes[0];
+              const candleEntry = getSymbolCandles(o.symbol, pane?.interval);
+              const stepSec = candleEntry?.interval
+                ? INTERVAL_SECONDS[candleEntry.interval]
+                : pane?.interval
+                ? INTERVAL_SECONDS[pane.interval]
+                : 3600;
+              const startT =
+                candleEntry && candleEntry.candles.length > 0
+                  ? candleEntry.candles[candleEntry.candles.length - 1].time
+                  : Math.floor(Date.now() / 1000);
+              const endT = startT + 20 * stepSec;
+              const tpPrice = o.takeProfit && o.takeProfit > 0 ? o.takeProfit : o.price;
+              const slPrice = o.stopLoss && o.stopLoss > 0 ? o.stopLoss : o.price;
+              const linkedDrawing: DrawingObject = {
+                id: drwId,
+                symbol: o.symbol,
+                tool,
+                points: [
+                  { time: startT, price: o.price },
+                  { time: endT, price: tpPrice },
+                  { time: startT, price: slPrice },
                 ],
-              }));
+                ...resolvedStyle,
+                linkedPositionId: posId,
+                visible: true,
+                locked: false,
+              };
+              set((s) =>
+                withLayoutSync(s, {
+                  openOrders: s.openOrders.filter((x) => x.id !== o.id),
+                  positions: [
+                    {
+                      id: posId,
+                      symbol: o.symbol,
+                      side: o.side,
+                      qty: o.qty,
+                      entryPrice: o.price,
+                      takeProfit: o.takeProfit,
+                      stopLoss: o.stopLoss,
+                      linkedDrawingId: drwId,
+                      openedAt: Date.now(),
+                    },
+                    ...s.positions,
+                  ],
+                  drawings: [...s.drawings, linkedDrawing],
+                })
+              );
               playChime('order');
               get().pushNotification(
                 `Limit filled · ${o.symbol}`,
@@ -3222,19 +3431,7 @@ export const useTradeStore = create<TradeStore>()(
           pineDraftCode: defaultPine.code,
           tradingBroker: 'paper',
       positionOrderSettings: {
-        broker: 'binance',
-        marketType: 'futures',
-        orderType: 'limit',
-        sizingMode: 'risk_usd',
-        riskUsd: 25,
-        riskPct: 1,
-        marginUsd: 50,
-        quantity: 0.01,
-        leverage: 10,
-        marginType: 'ISOLATED',
-        attachTp: true,
-        attachSl: true,
-        workingType: 'MARK_PRICE',
+        ...DEFAULT_POSITION_ORDER_SETTINGS,
       },
       binanceConfig: null,
       binanceAccount: null,

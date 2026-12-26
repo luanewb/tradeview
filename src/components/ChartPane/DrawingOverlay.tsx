@@ -11,7 +11,10 @@ import {
   isPositionTool,
   resolveDrawingStyle,
 } from '../../constants/drawingTools';
-import { executePositionDrawingOrder } from '../../services/binanceTrade';
+import {
+  executePositionDrawingOrder,
+  setBinancePositionTpSl,
+} from '../../services/binanceTrade';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
   Candle,
@@ -658,6 +661,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       const originalPoints = hit.drawing.points.map((p) => ({ ...p }));
       const drawingId = hit.drawing.id;
       const drawingTool = hit.drawing.tool;
+      const linkedPositionId = hit.drawing.linkedPositionId;
       const handleIdx = hit.handleIdx;
 
       // Record undo history snapshot once before dragging
@@ -667,6 +671,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       dragCleanupRef.current?.();
 
       let lastDragXY: { x: number; y: number } | null = null;
+      let lastLinkedTpSlPrice: number | null = null;
 
       const applyHandleDrag = (mxy: { x: number; y: number }, shiftKey: boolean) => {
         const latest = latestRef.current;
@@ -716,28 +721,42 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           const minGap = Math.max(Math.abs(originalPoints[0].price) * 1e-5, 1e-8);
           if (handleIdx === 0) {
             const nextTime = Math.min(pt.time, originalPoints[1].time - latest.stepSec);
-            const lo = isLong
-              ? originalPoints[2].price + minGap
-              : originalPoints[1].price + minGap;
-            const hi = isLong
-              ? originalPoints[1].price - minGap
-              : originalPoints[2].price - minGap;
-            nextPts[0] = { time: nextTime, price: Math.max(lo, Math.min(hi, pt.price)) };
-            nextPts[2] = { ...nextPts[2], time: nextTime };
+            if (linkedPositionId) {
+              // Pin entry price on filled positions; allow shifting time horizontally
+              nextPts[0] = { time: nextTime, price: originalPoints[0].price };
+              nextPts[2] = { ...nextPts[2], time: nextTime };
+            } else {
+              const lo = isLong
+                ? originalPoints[2].price + minGap
+                : originalPoints[1].price + minGap;
+              const hi = isLong
+                ? originalPoints[1].price - minGap
+                : originalPoints[2].price - minGap;
+              nextPts[0] = { time: nextTime, price: Math.max(lo, Math.min(hi, pt.price)) };
+              nextPts[2] = { ...nextPts[2], time: nextTime };
+            }
           } else if (handleIdx === 1) {
+            const nextTp = isLong
+              ? Math.max(originalPoints[0].price + minGap, pt.price)
+              : Math.min(originalPoints[0].price - minGap, pt.price);
             nextPts[1] = {
               ...nextPts[1],
-              price: isLong
-                ? Math.max(originalPoints[0].price + minGap, pt.price)
-                : Math.min(originalPoints[0].price - minGap, pt.price),
+              price: nextTp,
             };
+            if (linkedPositionId) {
+              lastLinkedTpSlPrice = nextTp;
+            }
           } else if (handleIdx === 2) {
+            const nextSl = isLong
+              ? Math.min(originalPoints[0].price - minGap, pt.price)
+              : Math.max(originalPoints[0].price + minGap, pt.price);
             nextPts[2] = {
               ...nextPts[2],
-              price: isLong
-                ? Math.min(originalPoints[0].price - minGap, pt.price)
-                : Math.max(originalPoints[0].price + minGap, pt.price),
+              price: nextSl,
             };
+            if (linkedPositionId) {
+              lastLinkedTpSlPrice = nextSl;
+            }
           } else if (handleIdx === 3) {
             nextPts[1] = {
               ...nextPts[1],
@@ -815,7 +834,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           );
           if (!pt) return;
           const dt = pt.time - startPoint.time;
-          const dp = pt.price - startPoint.price;
+          const dp = linkedPositionId ? 0 : pt.price - startPoint.price;
           updateDrawing(
             drawingId,
             {
@@ -847,6 +866,62 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         window.removeEventListener('mousemove', onWindowMove);
         window.removeEventListener('mouseup', onWindowUp);
         dragCleanupRef.current = null;
+
+        // Sync TP/SL back to linked real/paper position after dragging handle 1 (TP) or 2 (SL)
+        if (
+          linkedPositionId &&
+          isPositionTool(drawingTool) &&
+          (handleIdx === 1 || handleIdx === 2) &&
+          lastLinkedTpSlPrice !== null &&
+          Number.isFinite(lastLinkedTpSlPrice) &&
+          lastLinkedTpSlPrice > 0
+        ) {
+          const committedPrice = lastLinkedTpSlPrice;
+          const kind: 'tp' | 'sl' = handleIdx === 1 ? 'tp' : 'sl';
+          const st = useTradeStore.getState();
+          if (!linkedPositionId.startsWith('binance:')) {
+            st.updatePositionTpSl(
+              linkedPositionId,
+              kind === 'tp' ? { takeProfit: committedPrice } : { stopLoss: committedPrice }
+            );
+          } else {
+            const parts = linkedPositionId.split(':');
+            const bnSymbol = parts[1];
+            const bnPosSide = parts[2] || 'BOTH';
+            const bnPos = st.binanceAccount?.positions.find(
+              (p) =>
+                p.symbol.toUpperCase() === bnSymbol.toUpperCase() &&
+                (p.positionSide || 'BOTH') === bnPosSide
+            );
+            if (bnPos) {
+              void setBinancePositionTpSl({
+                symbol: bnPos.symbol,
+                side: bnPos.side,
+                positionSide: bnPos.positionSide,
+                quantity: bnPos.qty,
+                kind,
+                price: committedPrice,
+                workingType: st.positionOrderSettings.workingType,
+              })
+                .then(() => {
+                  st.pushNotification(
+                    `Binance ${kind.toUpperCase()} updated · ${bnPos.symbol}`,
+                    `${committedPrice}`,
+                    'order'
+                  );
+                  void st.refreshBinanceAccount(bnPos.symbol, { force: true });
+                })
+                .catch((err) => {
+                  st.pushNotification(
+                    `Failed to update ${kind.toUpperCase()}`,
+                    err instanceof Error ? err.message : 'Request failed',
+                    'info'
+                  );
+                  updateDrawing(drawingId, { points: originalPoints }, false);
+                });
+            }
+          }
+        }
       };
 
       window.addEventListener('mousemove', onWindowMove);

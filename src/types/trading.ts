@@ -338,6 +338,7 @@ export interface DrawingObject {
   vpShowVa?: boolean; // default true
   visibility?: DrawingVisibility;
   closed?: boolean;
+  linkedPositionId?: string;
   visible: boolean;
   locked: boolean;
 }
@@ -497,6 +498,7 @@ export interface PositionOrderSettings {
   sizingMode: PositionSizingMode;
   riskUsd: number;
   riskPct: number;
+  defaultSlPct?: number;
   marginUsd: number;
   quantity: number;
   leverage: number;
@@ -604,6 +606,7 @@ export interface PaperPosition {
   entryPrice: number;
   takeProfit?: number;
   stopLoss?: number;
+  linkedDrawingId?: string;
   openedAt: number;
 }
 

@@ -23,6 +23,7 @@ export const DEFAULT_POSITION_ORDER_SETTINGS: PositionOrderSettings = {
   sizingMode: 'risk_usd',
   riskUsd: 25,
   riskPct: 1,
+  defaultSlPct: 1,
   marginUsd: 50,
   quantity: 0.01,
   leverage: 10,
@@ -217,6 +218,35 @@ export function cancelBinanceOrder(payload: {
 }): Promise<{ ok: boolean }> {
   return requestJson('/api/binance-trade/order', {
     method: 'DELETE',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function modifyBinanceLimitOrder(payload: {
+  symbol: string;
+  market: BinanceMarketType;
+  orderId: string;
+  side: 'BUY' | 'SELL';
+  quantity: number;
+  price: number;
+}): Promise<{ ok: boolean; order: Record<string, unknown>; price: number }> {
+  return requestJson('/api/binance-trade/order', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function setBinancePositionTpSl(payload: {
+  symbol: string;
+  side: OrderSide;
+  positionSide?: string;
+  quantity: number;
+  kind: 'tp' | 'sl';
+  price: number | null;
+  workingType?: BinanceWorkingType;
+}): Promise<{ ok: boolean; order?: Record<string, unknown> | null }> {
+  return requestJson('/api/binance-trade/position-tpsl', {
+    method: 'POST',
     body: JSON.stringify(payload),
   });
 }
@@ -433,6 +463,111 @@ export function computePositionOrderParams(
     leverage: effectiveLeverage,
     errors,
     warnings,
+  };
+}
+
+export interface QuickLimitOrderCalc {
+  qty: number;
+  price: number;
+  slDist: number;
+  riskLabel: string;
+  notional: number;
+  estMargin: number;
+  errors: string[];
+}
+
+export function computeQuickLimitOrderParams(params: {
+  symbol: string;
+  side: OrderSide;
+  limitPrice: number;
+  settings: PositionOrderSettings;
+  broker: 'paper' | 'binance';
+  availableBalance: number;
+  filters?: BinanceSymbolFilters | null;
+}): QuickLimitOrderCalc {
+  const { symbol, side, limitPrice, settings, broker, availableBalance, filters } = params;
+  const errors: string[] = [];
+  const price = filters ? roundByStep(limitPrice, filters.tickSize, 'nearest') : limitPrice;
+  const defaultSlPct = Math.max(0.05, Number(settings.defaultSlPct ?? 1) || 1);
+  const slDist = price > 0 ? price * (defaultSlPct / 100) : 0;
+  const lev =
+    broker === 'binance' && settings.marketType === 'futures'
+      ? Math.max(1, Math.min(125, Math.round(settings.leverage || 1)))
+      : 1;
+
+  let rawQty = 0;
+  let riskLabel = '';
+  if (settings.sizingMode === 'risk_usd') {
+    riskLabel = `Risk $${settings.riskUsd} (SL ${defaultSlPct}%)`;
+    if (slDist <= 0) {
+      errors.push('Invalid price for risk calculation.');
+    } else {
+      rawQty = Math.max(0, settings.riskUsd) / slDist;
+    }
+  } else if (settings.sizingMode === 'risk_pct') {
+    riskLabel = `Risk ${settings.riskPct}% (SL ${defaultSlPct}%)`;
+    if (slDist <= 0) {
+      errors.push('Invalid price for risk calculation.');
+    } else if (availableBalance <= 0) {
+      errors.push('Available balance is $0 — cannot calculate Risk %.');
+    } else {
+      rawQty = ((availableBalance * Math.max(0, settings.riskPct)) / 100) / slDist;
+    }
+  } else if (settings.sizingMode === 'margin_usd') {
+    riskLabel = `Margin $${settings.marginUsd}${lev > 1 ? ` × ${lev}x` : ''}`;
+    if (price <= 0) {
+      errors.push('Invalid limit price.');
+    } else {
+      rawQty = (Math.max(0, settings.marginUsd) * lev) / price;
+    }
+  } else {
+    riskLabel = `Fixed Qty ${settings.quantity}`;
+    rawQty = Math.max(0, settings.quantity);
+  }
+
+  let qty = 0;
+  if (filters) {
+    qty = roundByStep(rawQty, filters.stepSize, 'floor');
+  } else if (price >= 10000) {
+    qty = Number(rawQty.toFixed(5));
+  } else if (price >= 1000) {
+    qty = Number(rawQty.toFixed(4));
+  } else if (price >= 10) {
+    qty = Number(rawQty.toFixed(3));
+  } else if (price >= 1) {
+    qty = Number(rawQty.toFixed(2));
+  } else {
+    qty = Number(rawQty.toFixed(0));
+  }
+  if (!Number.isFinite(qty) || qty < 0) qty = 0;
+
+  const notional = qty * price;
+  const estMargin = lev > 0 ? notional / lev : notional;
+
+  if (broker === 'binance' && settings.marketType === 'spot' && side === 'sell') {
+    errors.push('Spot market does not support Short Limit orders. Switch to Futures.');
+  }
+  if (filters) {
+    if (qty <= 0 || qty < filters.minQty) {
+      errors.push(`Qty ${qty} is below minimum lot ${filters.minQty} (${filters.symbol}).`);
+    }
+    if (notional < filters.minNotional) {
+      errors.push(
+        `Order value $${notional.toFixed(2)} is below min notional $${filters.minNotional}.`
+      );
+    }
+  } else if (qty <= 0) {
+    errors.push(`Calculated quantity is 0 for ${symbol}. Check Risk/Size settings.`);
+  }
+
+  return {
+    qty,
+    price,
+    slDist,
+    riskLabel,
+    notional,
+    estMargin,
+    errors,
   };
 }
 

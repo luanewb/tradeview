@@ -775,24 +775,35 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
             opacity: d.opacity ?? 100,
           });
         } else if (isPositionTool(d.tool) && d.points.length >= 3) {
-          items.push({
-            id: `${d.id}-tp`,
-            price: d.points[1].price,
-            color: d.profitColor ?? '#089981',
-            opacity: 100,
-          });
-          items.push({
-            id: `${d.id}-entry`,
-            price: d.points[0].price,
-            color: d.color || '#787B86',
-            opacity: 100,
-          });
-          items.push({
-            id: `${d.id}-sl`,
-            price: d.points[2].price,
-            color: d.stopColor ?? '#F23645',
-            opacity: 100,
-          });
+          const entryP = d.points[0].price;
+          const tpP = d.points[1].price;
+          const slP = d.points[2].price;
+          const hasTp = Math.abs(tpP - entryP) > 1e-12;
+          const hasSl = Math.abs(slP - entryP) > 1e-12;
+          if (hasTp) {
+            items.push({
+              id: `${d.id}-tp`,
+              price: tpP,
+              color: d.profitColor ?? '#089981',
+              opacity: 100,
+            });
+          }
+          if (!d.linkedPositionId) {
+            items.push({
+              id: `${d.id}-entry`,
+              price: entryP,
+              color: d.color || '#787B86',
+              opacity: 100,
+            });
+          }
+          if (hasSl) {
+            items.push({
+              id: `${d.id}-sl`,
+              price: slP,
+              color: d.stopColor ?? '#F23645',
+              opacity: 100,
+            });
+          }
         } else if (
           d.tool === 'volume_profile' &&
           d.vpShowPoc !== false &&
@@ -1346,30 +1357,40 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       const profitColor = d.profitColor ?? '#089981';
       const stopColor = d.stopColor ?? '#F23645';
       const bgAlpha = Math.max(0, Math.min(0.8, (d.bgOpacity ?? 20) / 100)) * strokeOpacity;
+      const hasTp = Math.abs(tpPt.price - entryPt.price) > 1e-12;
+      const hasSl = Math.abs(slPt.price - entryPt.price) > 1e-12;
 
       ctx.save();
       if (d.showBackground !== false) {
-        ctx.fillStyle = hexToRgba(profitColor, bgAlpha);
-        ctx.fillRect(x1, Math.min(yEntry, yTp), boxW, Math.max(1, Math.abs(yTp - yEntry)));
-        ctx.fillStyle = hexToRgba(stopColor, bgAlpha);
-        ctx.fillRect(x1, Math.min(yEntry, ySl), boxW, Math.max(1, Math.abs(ySl - yEntry)));
+        if (hasTp) {
+          ctx.fillStyle = hexToRgba(profitColor, bgAlpha);
+          ctx.fillRect(x1, Math.min(yEntry, yTp), boxW, Math.max(1, Math.abs(yTp - yEntry)));
+        }
+        if (hasSl) {
+          ctx.fillStyle = hexToRgba(stopColor, bgAlpha);
+          ctx.fillRect(x1, Math.min(yEntry, ySl), boxW, Math.max(1, Math.abs(ySl - yEntry)));
+        }
       }
 
       // Subtle TP / SL edge lines
       ctx.globalAlpha = 0.75 * strokeOpacity;
       ctx.lineWidth = 1;
       ctx.setLineDash([]);
-      ctx.strokeStyle = profitColor;
-      ctx.beginPath();
-      ctx.moveTo(x1, yTp);
-      ctx.lineTo(x1 + boxW, yTp);
-      ctx.stroke();
+      if (hasTp) {
+        ctx.strokeStyle = profitColor;
+        ctx.beginPath();
+        ctx.moveTo(x1, yTp);
+        ctx.lineTo(x1 + boxW, yTp);
+        ctx.stroke();
+      }
 
-      ctx.strokeStyle = stopColor;
-      ctx.beginPath();
-      ctx.moveTo(x1, ySl);
-      ctx.lineTo(x1 + boxW, ySl);
-      ctx.stroke();
+      if (hasSl) {
+        ctx.strokeStyle = stopColor;
+        ctx.beginPath();
+        ctx.moveTo(x1, ySl);
+        ctx.lineTo(x1 + boxW, ySl);
+        ctx.stroke();
+      }
 
       // Entry horizontal line
       ctx.globalAlpha = strokeOpacity;
@@ -1547,9 +1568,13 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
           midBorder = activeBorder;
         }
 
-        drawPill(tpText, yTp < yEntry ? yTp - 14 : yTp + 14, profitColor, getContrastTextColor(profitColor));
+        if (hasTp) {
+          drawPill(tpText, yTp < yEntry ? yTp - 14 : yTp + 14, profitColor, getContrastTextColor(profitColor));
+        }
         drawTwoLineBadge(midLine1, rrLine, yEntry, midBg, midFg, midBorder);
-        drawPill(slText, ySl < yEntry ? ySl - 14 : ySl + 14, stopColor, getContrastTextColor(stopColor));
+        if (hasSl) {
+          drawPill(slText, ySl < yEntry ? ySl - 14 : ySl + 14, stopColor, getContrastTextColor(stopColor));
+        }
       }
       ctx.restore();
 
