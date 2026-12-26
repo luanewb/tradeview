@@ -11,8 +11,10 @@ import type {
   SeriesType,
   Time,
 } from 'lightweight-charts';
-import type { OrderSide, ThemeMode } from '../../types/trading';
+import { INTERVAL_SECONDS } from '../../constants/defaults';
+import type { Candle, DrawingPoint, Interval, OrderSide, ThemeMode } from '../../types/trading';
 import { formatPrice } from '../../utils/indicators';
+import { pointToXY } from './drawingGeometry';
 
 type CanvasRenderTarget = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
@@ -51,6 +53,7 @@ export interface TradingLineDragPreview {
   label: string;
   color: string;
   warning?: string;
+  snapPoint?: DrawingPoint | null;
 }
 
 export interface TradingLineHitResult {
@@ -195,6 +198,8 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
   private _lines: TradingLineItem[] = [];
   private _theme: ThemeMode = 'dark';
   private _symbol = '';
+  private _interval: Interval = '1h';
+  private _getCandles: () => Candle[] = () => [];
   private _dragPreview: TradingLineDragPreview | null = null;
   private _hoveredLineId: string | null = null;
   private _hoveredTarget: 'line' | 'closeBtn' | null = null;
@@ -230,10 +235,18 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
     this._requestUpdate = null;
   }
 
-  setState(lines: TradingLineItem[], theme: ThemeMode, symbol: string): void {
+  setState(
+    lines: TradingLineItem[],
+    theme: ThemeMode,
+    symbol: string,
+    interval?: Interval,
+    getCandles?: () => Candle[]
+  ): void {
     this._lines = lines;
     this._theme = theme;
     this._symbol = symbol;
+    if (interval !== undefined) this._interval = interval;
+    if (getCandles !== undefined) this._getCandles = getCandles;
     this._syncAxisViews(false);
     this._requestUpdate?.();
   }
@@ -678,6 +691,33 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(preview.warning, wx + warnW / 2, boxY + 12.5);
+          }
+
+          // Blue magnet snap dot indicator matching DrawingsPrimitive
+          if (preview.snapPoint) {
+            const candles = this._getCandles();
+            const snapXY = pointToXY(
+              preview.snapPoint,
+              chart,
+              series,
+              candles,
+              INTERVAL_SECONDS[this._interval]
+            );
+            if (snapXY) {
+              ctx.globalAlpha = 1;
+              ctx.beginPath();
+              ctx.arc(snapXY.x, snapXY.y, 9, 0, Math.PI * 2);
+              ctx.fillStyle = 'rgba(41, 98, 255, 0.22)';
+              ctx.fill();
+              ctx.beginPath();
+              ctx.arc(snapXY.x, snapXY.y, 5, 0, Math.PI * 2);
+              ctx.fillStyle = '#2962FF';
+              ctx.fill();
+              ctx.beginPath();
+              ctx.arc(snapXY.x, snapXY.y, 2.5, 0, Math.PI * 2);
+              ctx.fillStyle = isDark ? '#131722' : '#ffffff';
+              ctx.fill();
+            }
           }
 
           ctx.restore();

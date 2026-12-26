@@ -18,13 +18,15 @@ import { useTradeStore } from '../../store/useTradeStore';
 import type {
   BinanceSymbolFilters,
   Candle,
+  ChartStyle,
+  DrawingPoint,
   Interval,
   OrderSide,
   ThemeMode,
 } from '../../types/trading';
-import { formatPrice, getPricePrecision } from '../../utils/indicators';
+import { calculateHeikinAshi, formatPrice, getPricePrecision } from '../../utils/indicators';
 import { playChime } from '../../utils/sound';
-import { getHandlePositions, pointToXY } from './drawingGeometry';
+import { getHandlePositions, pointToXY, xyToPointWithSnap } from './drawingGeometry';
 import {
   TradingLinesPrimitive,
   type TradingLineDragPreview,
@@ -39,6 +41,7 @@ interface ChartTradingOverlayProps {
   candlesRef: React.MutableRefObject<Candle[]>;
   symbol: string;
   interval: Interval;
+  chartStyle: ChartStyle;
   theme: ThemeMode;
   livePrice: number;
   onActivatePane: () => void;
@@ -72,6 +75,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
   candlesRef,
   symbol,
   interval,
+  chartStyle,
   theme,
   livePrice,
   onActivatePane,
@@ -87,6 +91,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     openOrders,
     drawings,
     selectedDrawingId,
+    magnetMode,
+    magnetStrength,
     placeOrder,
     cancelOrder,
     closePosition,
@@ -99,8 +105,6 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     setOrderSettingsModalOpen,
     openAlertModal,
     pushNotification,
-    setBottomPanelOpen,
-    setBottomPanelTab,
   } = useTradeStore(
     useShallow((s) => ({
       activeTool: s.activeTool,
@@ -113,6 +117,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       openOrders: s.openOrders,
       drawings: s.drawings,
       selectedDrawingId: s.selectedDrawingId,
+      magnetMode: s.magnetMode,
+      magnetStrength: s.magnetStrength,
       placeOrder: s.placeOrder,
       cancelOrder: s.cancelOrder,
       closePosition: s.closePosition,
@@ -125,8 +131,6 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       setOrderSettingsModalOpen: s.setOrderSettingsModalOpen,
       openAlertModal: s.openAlertModal,
       pushNotification: s.pushNotification,
-      setBottomPanelOpen: s.setBottomPanelOpen,
-      setBottomPanelTab: s.setBottomPanelTab,
     }))
   );
 
@@ -393,7 +397,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     const primitive = new TradingLinesPrimitive();
     mainSeries.attachPrimitive(primitive);
     primitiveRef.current = primitive;
-    primitive.setState(tradingLines, theme, symbol);
+    primitive.setState(tradingLines, theme, symbol, interval, () => candlesRef.current);
 
     return () => {
       if (chartRef.current === chart) {
@@ -413,8 +417,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
   }, [chart, chartRef, mainSeries]);
 
   useEffect(() => {
-    primitiveRef.current?.setState(tradingLines, theme, symbol);
-  }, [tradingLines, theme, symbol]);
+    primitiveRef.current?.setState(tradingLines, theme, symbol, interval, () => candlesRef.current);
+  }, [tradingLines, theme, symbol, interval, candlesRef]);
 
   // Keep latest values in ref for stable DOM listeners
   const latestRef = useRef({
@@ -422,6 +426,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     tradingLines,
     symbol,
     interval,
+    chartStyle,
+    magnetMode,
+    magnetStrength,
     livePrice,
     drawings,
     selectedDrawingId,
@@ -432,6 +439,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     tradingLines,
     symbol,
     interval,
+    chartStyle,
+    magnetMode,
+    magnetStrength,
     livePrice,
     drawings,
     selectedDrawingId,
@@ -687,17 +697,43 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       };
 
       const onWindowMove = (ev: MouseEvent) => {
+        const latest = latestRef.current;
         const mxy = getLocalXY(ev);
         const clampedY = Math.max(4, Math.min(paneSize.height - 4, mxy.y));
         const rawP = mainSeries.coordinateToPrice(clampedY);
         if (rawP === null || !Number.isFinite(Number(rawP)) || Number(rawP) <= 0) return;
-        let nextPrice = roundToChartPrecision(Number(rawP), cur.symbol);
+        const rawPrice = Number(rawP);
+
+        let resolvedPrice = rawPrice;
+        let snapPoint: DrawingPoint | null = null;
+        if (latest.magnetMode && candlesRef.current.length > 0) {
+          const snapCandles =
+            latest.chartStyle === 'heikinAshi'
+              ? calculateHeikinAshi(candlesRef.current)
+              : candlesRef.current;
+          const snapRes = xyToPointWithSnap(
+            mxy.x,
+            clampedY,
+            chart,
+            mainSeries,
+            snapCandles,
+            INTERVAL_SECONDS[latest.interval],
+            true,
+            latest.magnetStrength
+          );
+          if (snapRes && snapRes.snapped && snapRes.point.price > 0) {
+            resolvedPrice = snapRes.point.price;
+            snapPoint = snapRes.point;
+          }
+        }
+
+        let nextPrice = roundToChartPrecision(resolvedPrice, latest.symbol);
 
         if (item.kind === 'limit') {
           activeDrag = true;
           currentPrice = nextPrice;
           let warning: string | undefined;
-          const liveP = latestRef.current.livePrice;
+          const liveP = latest.livePrice;
           if (liveP > 0) {
             if (item.side === 'buy' && nextPrice >= liveP) {
               warning = 'Crosses market (fills taker)';
@@ -712,9 +748,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             side: item.side,
             qty: item.qty,
             price: nextPrice,
-            label: `${item.side === 'buy' ? 'BUY' : 'SELL'} LIMIT → ${formatPrice(nextPrice, cur.symbol)}`,
+            label: `${item.side === 'buy' ? 'BUY' : 'SELL'} LIMIT → ${formatPrice(nextPrice, latest.symbol)}`,
             color: item.color,
             warning,
+            snapPoint,
           };
           primitiveRef.current?.setDragPreview(lastPreview);
           return;
@@ -730,40 +767,61 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             return;
           }
           activeDrag = true;
+          // If snapped point landed right on entry price, fall back to raw cursor price
+          if (snapPoint && Math.abs(resolvedPrice - entryPrice) <= minGap) {
+            resolvedPrice = rawPrice;
+            snapPoint = null;
+          }
           // MT5 rule: BUY up=TP down=SL; SELL down=TP up=SL
           const isTp =
-            item.side === 'buy' ? nextPrice > entryPrice : nextPrice < entryPrice;
+            item.side === 'buy' ? resolvedPrice > entryPrice : resolvedPrice < entryPrice;
           currentKind = isTp ? 'tp' : 'sl';
+          let effectiveSnap: DrawingPoint | null = snapPoint;
           if (isTp) {
+            const validSide =
+              item.side === 'buy'
+                ? resolvedPrice >= entryPrice + minGap
+                : resolvedPrice <= entryPrice - minGap;
+            if (!validSide) effectiveSnap = null;
             nextPrice =
               item.side === 'buy'
-                ? Math.max(entryPrice + minGap, nextPrice)
-                : Math.min(entryPrice - minGap, nextPrice);
+                ? Math.max(entryPrice + minGap, resolvedPrice)
+                : Math.min(entryPrice - minGap, resolvedPrice);
           } else {
+            const validSide =
+              item.side === 'buy'
+                ? resolvedPrice <= entryPrice - minGap
+                : resolvedPrice >= entryPrice + minGap;
+            if (!validSide) effectiveSnap = null;
             nextPrice =
               item.side === 'buy'
-                ? Math.min(entryPrice - minGap, nextPrice)
-                : Math.max(entryPrice + minGap, nextPrice);
+                ? Math.min(entryPrice - minGap, resolvedPrice)
+                : Math.max(entryPrice + minGap, resolvedPrice);
           }
-          currentPrice = roundToChartPrecision(nextPrice, cur.symbol);
+          currentPrice = roundToChartPrecision(nextPrice, latest.symbol);
 
           const projPnl =
             item.side === 'buy'
               ? (currentPrice - entryPrice) * item.qty
               : (entryPrice - currentPrice) * item.qty;
-          const pct = entryPrice > 0 ? ((item.side === 'buy' ? currentPrice - entryPrice : entryPrice - currentPrice) / entryPrice) * 100 : 0;
+          const pct =
+            entryPrice > 0
+              ? ((item.side === 'buy' ? currentPrice - entryPrice : entryPrice - currentPrice) /
+                  entryPrice) *
+                100
+              : 0;
 
           // Ensure Long/Short Position drawing exists and update it live!
           if (item.linkedPositionId) {
             if (!activeDrawingId) {
               activeDrawingId = ensurePositionDrawing({
                 linkedPositionId: item.linkedPositionId,
-                symbol: cur.symbol,
+                symbol: latest.symbol,
                 side: item.side,
                 entryPrice,
                 takeProfit: isTp ? currentPrice : undefined,
                 stopLoss: !isTp ? currentPrice : undefined,
-                stepSec: INTERVAL_SECONDS[cur.interval],
+                stepSec: INTERVAL_SECONDS[latest.interval],
               });
             }
             const drw = useTradeStore
@@ -794,8 +852,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
                 entryPrice,
                 qty: item.qty,
                 price: currentPrice,
-                label: `${isTp ? 'TP' : 'SL'} @ ${formatPrice(currentPrice, cur.symbol)} (${formatPnlUsd(projPnl)} · ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%${rrText})`,
+                label: `${isTp ? 'TP' : 'SL'} @ ${formatPrice(currentPrice, latest.symbol)} (${formatPnlUsd(projPnl)} · ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%${rrText})`,
                 color: isTp ? '#089981' : '#F23645',
+                snapPoint: effectiveSnap,
               };
               primitiveRef.current?.setDragPreview(lastPreview);
               return;
@@ -810,8 +869,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             entryPrice,
             qty: item.qty,
             price: currentPrice,
-            label: `${isTp ? 'TP' : 'SL'} @ ${formatPrice(currentPrice, cur.symbol)} (${formatPnlUsd(projPnl)} · ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`,
+            label: `${isTp ? 'TP' : 'SL'} @ ${formatPrice(currentPrice, latest.symbol)} (${formatPnlUsd(projPnl)} · ${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`,
             color: isTp ? '#089981' : '#F23645',
+            snapPoint: effectiveSnap,
           };
           primitiveRef.current?.setDragPreview(lastPreview);
           return;
@@ -822,18 +882,33 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
           activeDrag = true;
           const isTp = item.kind === 'tp';
           currentKind = item.kind;
+
+          const snapOnValidSide = (p: number) => {
+            if (isTp) {
+              return item.side === 'buy' ? p > entryPrice + minGap : p < entryPrice - minGap;
+            }
+            return item.side === 'buy' ? p < entryPrice - minGap : p > entryPrice + minGap;
+          };
+
+          let effectiveSnap: DrawingPoint | null = snapPoint;
+          let candidatePrice = resolvedPrice;
+          if (effectiveSnap && !snapOnValidSide(candidatePrice)) {
+            effectiveSnap = null;
+            candidatePrice = rawPrice;
+          }
+
           if (isTp) {
             nextPrice =
               item.side === 'buy'
-                ? Math.max(entryPrice + minGap, nextPrice)
-                : Math.min(entryPrice - minGap, nextPrice);
+                ? Math.max(entryPrice + minGap, candidatePrice)
+                : Math.min(entryPrice - minGap, candidatePrice);
           } else {
             nextPrice =
               item.side === 'buy'
-                ? Math.min(entryPrice - minGap, nextPrice)
-                : Math.max(entryPrice + minGap, nextPrice);
+                ? Math.min(entryPrice - minGap, candidatePrice)
+                : Math.max(entryPrice + minGap, candidatePrice);
           }
-          currentPrice = roundToChartPrecision(nextPrice, cur.symbol);
+          currentPrice = roundToChartPrecision(nextPrice, latest.symbol);
 
           const projPnl =
             item.side === 'buy'
@@ -860,8 +935,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             entryPrice,
             qty: item.qty,
             price: currentPrice,
-            label: `${isTp ? 'TP' : 'SL'} → ${formatPrice(currentPrice, cur.symbol)} (${formatPnlUsd(projPnl)})`,
+            label: `${isTp ? 'TP' : 'SL'} → ${formatPrice(currentPrice, latest.symbol)} (${formatPnlUsd(projPnl)})`,
             color: isTp ? '#089981' : '#F23645',
+            snapPoint: effectiveSnap,
           };
           primitiveRef.current?.setDragPreview(lastPreview);
         }
@@ -1073,6 +1149,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
         type: 'limit',
         qty: menuCalc.qty,
         price: menuCalc.price || price,
+        openBottomPanel: false,
       });
       return;
     }
@@ -1131,8 +1208,6 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
         `${res.quantity} @ ${formatPrice(res.price, symbol)}`,
         'order'
       );
-      setBottomPanelOpen(true);
-      setBottomPanelTab('orders');
       void refreshBinanceAccount(bnResolved.binanceSymbol, { force: true });
     } catch (err) {
       pushNotification(
@@ -1154,8 +1229,6 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     placeOrder,
     pushNotification,
     setApiSettingsModalOpen,
-    setBottomPanelOpen,
-    setBottomPanelTab,
     refreshBinanceAccount,
   ]);
 

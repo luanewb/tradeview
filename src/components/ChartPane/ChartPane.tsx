@@ -2524,6 +2524,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             candlesRef={candlesRef}
             symbol={pane.symbol}
             interval={pane.interval}
+            chartStyle={pane.style}
             theme={theme}
             livePrice={livePrice}
             onActivatePane={() => {

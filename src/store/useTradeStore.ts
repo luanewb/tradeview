@@ -659,6 +659,7 @@ interface TradeStore {
     price: number;
     takeProfit?: number;
     stopLoss?: number;
+    openBottomPanel?: boolean;
   }) => void;
   closePosition: (positionId: string, exitPrice: number, reason?: PaperTradeHistory['reason']) => void;
   cancelOrder: (orderId: string) => void;
@@ -2827,9 +2828,10 @@ export const useTradeStore = create<TradeStore>()(
         }
       },
 
-      placeOrder: ({ symbol, side, type, qty, price, takeProfit, stopLoss }) => {
+      placeOrder: ({ symbol, side, type, qty, price, takeProfit, stopLoss, openBottomPanel }) => {
         if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) return;
         const sym = symbol.toUpperCase();
+        const shouldOpenPanel = openBottomPanel !== false;
 
         if (type === 'market') {
           const position: PaperPosition = {
@@ -2842,11 +2844,15 @@ export const useTradeStore = create<TradeStore>()(
             stopLoss: stopLoss && stopLoss > 0 ? stopLoss : undefined,
             openedAt: Date.now(),
           };
-          set((s) => ({
-            positions: [position, ...s.positions],
-            bottomPanelOpen: true,
-            bottomPanelTab: 'positions',
-          }));
+          set((s) =>
+            shouldOpenPanel
+              ? {
+                  positions: [position, ...s.positions],
+                  bottomPanelOpen: true,
+                  bottomPanelTab: 'positions',
+                }
+              : { positions: [position, ...s.positions] }
+          );
           playChime('order');
           get().pushNotification(
             `${side === 'buy' ? 'BUY' : 'SELL'} Market filled · ${sym}`,
@@ -2865,11 +2871,15 @@ export const useTradeStore = create<TradeStore>()(
             stopLoss: stopLoss && stopLoss > 0 ? stopLoss : undefined,
             createdAt: Date.now(),
           };
-          set((s) => ({
-            openOrders: [order, ...s.openOrders],
-            bottomPanelOpen: true,
-            bottomPanelTab: 'orders',
-          }));
+          set((s) =>
+            shouldOpenPanel
+              ? {
+                  openOrders: [order, ...s.openOrders],
+                  bottomPanelOpen: true,
+                  bottomPanelTab: 'orders',
+                }
+              : { openOrders: [order, ...s.openOrders] }
+          );
           get().pushNotification(
             `${side === 'buy' ? 'BUY' : 'SELL'} Limit placed · ${sym}`,
             `${qty} @ ${formatPrice(price)}`,
