@@ -6,6 +6,7 @@ import {
   registerSymbol,
 } from '../../constants/markets';
 import { ExchangeLogo, SymbolLogo } from '../Common/SymbolLogo';
+import { prefetchTvLogosForSearch } from '../../utils/symbolLogos';
 import {
   fetchExchangeSymbols,
   getCachedExchangeSymbols,
@@ -120,6 +121,7 @@ export const SymbolSearchModal: React.FC = () => {
     setSelectedIdx(0);
     setSymbols(getCachedExchangeSymbols());
     window.setTimeout(() => inputRef.current?.focus(), 20);
+    prefetchTvLogosForSearch('', 'spot');
     setLoadingCatalog(true);
     fetchExchangeSymbols((partial) => {
       if (!cancelled) setSymbols(partial);
@@ -134,6 +136,17 @@ export const SymbolSearchModal: React.FC = () => {
       cancelled = true;
     };
   }, [symbolSearchOpen]);
+
+  // Prefetch exact TradingView logoids for current search query
+  useEffect(() => {
+    if (!symbolSearchOpen) return;
+    const trimmed = query.trim();
+    if (trimmed.length < 1) return;
+    const timer = window.setTimeout(() => {
+      prefetchTvLogosForSearch(trimmed, activeTab);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [symbolSearchOpen, query, activeTab]);
 
   // Debounced live Yahoo Finance search for ANY US Stock / ETF / Forex / Commodity
   useEffect(() => {

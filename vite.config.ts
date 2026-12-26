@@ -76,6 +76,18 @@ const yahooProxy = {
     rewrite: (path: string) => path.replace(/^\/api\/telegram/, ''),
     headers: { Accept: 'application/json' },
   },
+  '/api/tv-search': {
+    target: 'https://symbol-search.tradingview.com',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/api\/tv-search/, ''),
+    headers: {
+      Origin: 'https://www.tradingview.com',
+      Referer: 'https://www.tradingview.com/',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      Accept: 'application/json',
+    },
+  },
 }
 
 export default defineConfig({

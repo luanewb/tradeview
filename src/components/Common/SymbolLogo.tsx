@@ -3,11 +3,14 @@ import { getSymbolBadgeColor, getSymbolBadgeText } from '../../constants/markets
 import type { SymbolInfo } from '../../types/trading';
 import {
   getExchangeLogoUrl,
+  getLogoCacheKey,
   getLogoUrlDims,
   getSymbolLogoSpec,
   isLogoUrlFailed,
   markLogoUrlFailed,
+  requestTvLogoResolution,
   setLogoUrlDims,
+  subscribeTvLogoUpdate,
 } from '../../utils/symbolLogos';
 
 interface ScaledLogoImgProps {
@@ -169,10 +172,26 @@ export interface SymbolLogoProps {
 
 export const SymbolLogo: React.FC<SymbolLogoProps> = React.memo(
   ({ info, size, ringColor = 'var(--tv-bg-panel)', className = '' }) => {
+    const cacheKey = getLogoCacheKey(info);
+    const [logoRev, setLogoRev] = useState(0);
+
+    useEffect(() => {
+      return subscribeTvLogoUpdate(cacheKey, () => setLogoRev((r) => r + 1));
+    }, [cacheKey]);
+
     const spec = useMemo(
       () => getSymbolLogoSpec(info, size),
-      [info.symbol, info.baseAsset, info.quoteAsset, info.category, size]
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [info.symbol, info.baseAsset, info.quoteAsset, info.category, size, logoRev]
     );
+
+    useEffect(() => {
+      if (spec.kind === 'single' && spec.pendingLookup) {
+        requestTvLogoResolution(info);
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [spec, info.symbol, info.baseAsset, info.quoteAsset, info.category, info.exchange, info.providerSymbol]);
+
     const fallbackBg = getSymbolBadgeColor(info);
     const fallbackLabel = getSymbolBadgeText(info);
     const [baseFailed, setBaseFailed] = useState(false);
