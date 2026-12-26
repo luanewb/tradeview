@@ -32,7 +32,10 @@ interface AuthState {
   setAuthModalTab: (tab: 'login' | 'register') => void;
   setChangePasswordModalOpen: (open: boolean) => void;
 
-  bootstrapSession: (options?: { preserveCurrentLocalLayout?: boolean }) => Promise<void>;
+  bootstrapSession: (options?: {
+    preserveCurrentLocalLayout?: boolean;
+    preferredLayoutId?: string | null;
+  }) => Promise<void>;
   register: (input: {
     username: string;
     password: string;
@@ -116,7 +119,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         try {
           const res = await fetchAccountProfile();
           if (res.profile) {
-            applyFullProfileSnapshot(res.profile);
+            applyFullProfileSnapshot(res.profile, {
+              respectUrlLayoutId: true,
+              preferredLayoutId: options?.preferredLayoutId ?? null,
+            });
             lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
             set({
               syncStatus: 'synced',
@@ -217,7 +223,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
       const profileRes = await fetchAccountProfile();
       if (profileRes.profile) {
-        applyFullProfileSnapshot(profileRes.profile);
+        applyFullProfileSnapshot(profileRes.profile, { respectUrlLayoutId: true });
         lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
         set({
           syncStatus: 'synced',
@@ -366,7 +372,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           .pushNotification('No saved profile yet', 'Save your current chart settings first.', 'info');
         return false;
       }
-      applyFullProfileSnapshot(res.profile);
+      applyFullProfileSnapshot(res.profile, { respectUrlLayoutId: true });
       lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
       set({
         syncStatus: 'synced',

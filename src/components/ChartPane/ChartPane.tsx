@@ -322,6 +322,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     paneIntervalRef.current = pane.interval;
     const paneLogScaleRef = useRef(pane.logScale);
     paneLogScaleRef.current = pane.logScale;
+    const paneAutoScaleRef = useRef(pane.autoScale);
+    paneAutoScaleRef.current = pane.autoScale;
     const paneInvertScaleRef = useRef(Boolean(pane.invertScale));
     paneInvertScaleRef.current = Boolean(pane.invertScale);
     const showScrollToRecentRef = useRef(false);
@@ -499,6 +501,20 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       },
       [measurePane0]
     );
+
+    const syncAutoScaleFromChart = useCallback(() => {
+      const chart = chartRef.current;
+      if (!chart || candlesRef.current.length === 0) return;
+      try {
+        const lwcAuto = Boolean(chart.priceScale('right').options().autoScale);
+        if (lwcAuto !== paneAutoScaleRef.current) {
+          paneAutoScaleRef.current = lwcAuto;
+          updatePane(pane.id, { autoScale: lwcAuto });
+        }
+      } catch {
+        // chart might be disposed
+      }
+    }, [pane.id, updatePane]);
 
     const scrollToRecent = useCallback(() => {
       chartRef.current?.timeScale().scrollToRealTime();
@@ -1959,7 +1975,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         : PriceScaleMode.Normal;
       chart.priceScale('right').applyOptions({
         mode,
-        autoScale: pane.autoScale,
+        autoScale: candlesRef.current.length === 0 ? true : pane.autoScale,
         invertScale: Boolean(pane.invertScale),
       });
       window.requestAnimationFrame(measurePane0);
@@ -2028,6 +2044,22 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             from: candles.length - 140,
             to: candles.length + 8,
           });
+        }
+        const curPaneAfterLoad = useTradeStore.getState().panes.find((p) => p.id === pane.id) ?? pane;
+        const loadScaleMode = curPaneAfterLoad.percentScale
+          ? PriceScaleMode.Percentage
+          : curPaneAfterLoad.logScale
+          ? PriceScaleMode.Logarithmic
+          : PriceScaleMode.Normal;
+        chart.priceScale('right').applyOptions({
+          mode: loadScaleMode,
+          autoScale: true,
+          invertScale: Boolean(curPaneAfterLoad.invertScale),
+        });
+        chart.priceScale('right').setAutoScale(true);
+        if (!paneAutoScaleRef.current) {
+          paneAutoScaleRef.current = true;
+          updatePane(pane.id, { autoScale: true });
         }
         setLoading(false);
         window.requestAnimationFrame(measurePane0);
@@ -2177,6 +2209,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       if (tradingBroker === 'binance' && bnSym.supported && binanceAccount) {
         for (const p of binanceAccount.positions) {
           if (p.symbol.toUpperCase() !== bnSym.binanceSymbol) continue;
+          if (!Number.isFinite(p.entryPrice) || p.entryPrice <= 0) continue;
           priceLinesRef.current.push(
             series.createPriceLine({
               price: p.entryPrice,
@@ -2190,6 +2223,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
         for (const o of binanceAccount.openOrders) {
           if (o.symbol.toUpperCase() !== bnSym.binanceSymbol) continue;
+          const linePrice = o.stopPrice && o.stopPrice > 0 ? o.stopPrice : o.price;
+          if (!Number.isFinite(linePrice) || linePrice <= 0) continue;
           const isTp = o.type.includes('TAKE_PROFIT');
           const isSl = o.type.includes('STOP');
           const lineColor = isTp
@@ -2206,7 +2241,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             : `BN LMT ${o.side.toUpperCase()} ${o.qty}`;
           priceLinesRef.current.push(
             series.createPriceLine({
-              price: o.stopPrice ?? o.price,
+              price: linePrice,
               color: lineColor,
               lineWidth: 1,
               lineStyle: isTp || isSl ? LineStyle.Dotted : LineStyle.Dashed,
@@ -2217,6 +2252,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
       } else {
         for (const p of symbolPositions) {
+          if (!Number.isFinite(p.entryPrice) || p.entryPrice <= 0) continue;
           const pnl =
             livePrice !== undefined
               ? p.side === 'buy'
@@ -2233,7 +2269,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               title: `${p.side.toUpperCase()} ${p.qty} (${pnl >= 0 ? '+' : ''}$${pnl.toFixed(1)})`,
             })
           );
-          if (p.takeProfit) {
+          if (p.takeProfit && Number.isFinite(p.takeProfit) && p.takeProfit > 0) {
             priceLinesRef.current.push(
               series.createPriceLine({
                 price: p.takeProfit,
@@ -2245,7 +2281,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               })
             );
           }
-          if (p.stopLoss) {
+          if (p.stopLoss && Number.isFinite(p.stopLoss) && p.stopLoss > 0) {
             priceLinesRef.current.push(
               series.createPriceLine({
                 price: p.stopLoss,
@@ -2260,6 +2296,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
 
         for (const o of symbolOrders) {
+          if (!Number.isFinite(o.price) || o.price <= 0) continue;
           priceLinesRef.current.push(
             series.createPriceLine({
               price: o.price,
@@ -2592,7 +2629,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         <div
           className="relative min-h-0 flex-1 overflow-hidden"
           onMouseLeave={() => scheduleOhlcPaint(lastCandleRef.current)}
-          onPointerUp={() => window.requestAnimationFrame(measurePane0)}
+          onPointerUp={() =>
+            window.requestAnimationFrame(() => {
+              measurePane0();
+              syncAutoScaleFromChart();
+            })
+          }
+          onDoubleClick={() => window.requestAnimationFrame(syncAutoScaleFromChart)}
+          onWheel={() => window.requestAnimationFrame(syncAutoScaleFromChart)}
         >
           <div ref={containerRef} className="h-full w-full" />
 

@@ -65,7 +65,10 @@ export function computeSnapshotFingerprint(payload: AccountProfilePayload): stri
   }
 }
 
-export function applyFullProfileSnapshot(payload: AccountProfilePayload): void {
+export function applyFullProfileSnapshot(
+  payload: AccountProfilePayload,
+  options?: { respectUrlLayoutId?: boolean; preferredLayoutId?: string | null }
+): void {
   if (!payload || typeof payload !== 'object') return;
   applyingRemote = true;
   try {
@@ -79,7 +82,7 @@ export function applyFullProfileSnapshot(payload: AccountProfilePayload): void {
       setTwelveDataApiKey(payload.twelveDataApiKey);
     }
     if (payload.storeState && typeof payload.storeState === 'object' && !Array.isArray(payload.storeState)) {
-      useTradeStore.getState().hydrateFromAccountSnapshot(payload.storeState);
+      useTradeStore.getState().hydrateFromAccountSnapshot(payload.storeState, options);
     }
   } finally {
     applyingRemote = false;

@@ -32,7 +32,7 @@ import { extractPersistedTradeSnapshot, getWatchlistSymbols, useTradeStore } fro
 import type { Candle, Interval } from './types/trading';
 import { getSymbolCandles, setSymbolCandles } from './utils/activeCandlesRegistry';
 import { isIndicatorOrStrategyAlert } from './utils/alerts';
-import { decodeLayoutFromHash, syncLayoutIdInUrl } from './utils/layoutShare';
+import { decodeLayoutFromHash, getLayoutIdFromUrl, syncLayoutIdInUrl } from './utils/layoutShare';
 import { initAudioUnlock } from './utils/sound';
 import { onExternalSettingChange } from './utils/syncEvents';
 
@@ -93,6 +93,8 @@ export const App: React.FC = () => {
 
   const paneRefs = useRef<Record<string, ChartPaneHandle | null>>({});
   const lastArrowNudgeRef = useRef<{ drawingId: string; ts: number } | null>(null);
+  const initialUrlLayoutIdRef = useRef<string | null>(getLayoutIdFromUrl());
+  const authInitialized = useAuthStore((s) => s.initialized);
   const watchlistSymbols = useMemo(() => getWatchlistSymbols(activeWatchlist), [activeWatchlist]);
   const paneSymbolsKey = panes.map((p) => p.symbol).join(',');
   const subscribedSymbols = useMemo(
@@ -219,6 +221,7 @@ export const App: React.FC = () => {
     }
     void useAuthStore.getState().bootstrapSession({
       preserveCurrentLocalLayout: importedFromHash,
+      preferredLayoutId: initialUrlLayoutIdRef.current,
     });
   }, []);
 
@@ -269,8 +272,15 @@ export const App: React.FC = () => {
 
   // Keep URL ?layout=<id> aligned with active layout in this tab
   useEffect(() => {
+    if (
+      !authInitialized &&
+      initialUrlLayoutIdRef.current &&
+      initialUrlLayoutIdRef.current !== activeLayoutId
+    ) {
+      return;
+    }
     syncLayoutIdInUrl(activeLayoutId);
-  }, [activeLayoutId]);
+  }, [activeLayoutId, authInitialized]);
 
   // Sync savedLayouts and drawingToolDefaults across browser tabs without clobbering this tab's active layout
   useEffect(() => {

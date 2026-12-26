@@ -651,7 +651,10 @@ interface TradeStore {
   cancelOrder: (orderId: string) => void;
   resetPaperAccount: () => void;
   processPriceTick: (symbol: string, price: number) => void;
-  hydrateFromAccountSnapshot: (snapshot: Record<string, unknown>) => void;
+  hydrateFromAccountSnapshot: (
+    snapshot: Record<string, unknown>,
+    options?: { respectUrlLayoutId?: boolean; preferredLayoutId?: string | null }
+  ) => void;
   resetWorkspaceToDefaults: () => void;
 }
 
@@ -709,7 +712,11 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
 function normalizePersistedSnapshot(
   persisted: Record<string, unknown>,
   baseState: TradeStore,
-  options: { respectUrlLayoutId: boolean }
+  options: {
+    respectUrlLayoutId: boolean;
+    preferredLayoutId?: string | null;
+    fromAccountSnapshot?: boolean;
+  }
 ): TradeStore {
   const merged = { ...baseState, ...persisted } as TradeStore;
 
@@ -744,24 +751,28 @@ function normalizePersistedSnapshot(
     merged.activeLayoutId = merged.savedLayouts[0].id;
   }
 
-  const urlLayoutId = options.respectUrlLayoutId ? getLayoutIdFromUrl() : null;
+  const urlLayoutId = options.respectUrlLayoutId
+    ? (options.preferredLayoutId ?? getLayoutIdFromUrl())
+    : null;
   let panesNormalized = false;
-  if (urlLayoutId) {
-    const target = merged.savedLayouts.find((l) => l.id === urlLayoutId);
-    if (target) {
-      const nextPanes = clonePanes(target.panes.length > 0 ? target.panes : DEFAULT_PANES);
-      const nextActivePaneId = nextPanes.some((p) => p.id === target.activePaneId)
-        ? target.activePaneId
-        : nextPanes[0].id;
-      merged.activeLayoutId = target.id;
-      merged.layout = target.layout;
-      merged.syncCrosshair = target.syncCrosshair;
-      merged.panes = nextPanes;
-      merged.activePaneId = nextActivePaneId;
-      merged.drawings = cloneDrawings(target.drawings);
-      panesNormalized = true;
-    }
-  } else if (!options.respectUrlLayoutId) {
+  const matchedUrlTarget = urlLayoutId
+    ? merged.savedLayouts.find((l) => l.id === urlLayoutId)
+    : undefined;
+  if (matchedUrlTarget) {
+    const nextPanes = clonePanes(
+      matchedUrlTarget.panes.length > 0 ? matchedUrlTarget.panes : DEFAULT_PANES
+    );
+    const nextActivePaneId = nextPanes.some((p) => p.id === matchedUrlTarget.activePaneId)
+      ? matchedUrlTarget.activePaneId
+      : nextPanes[0].id;
+    merged.activeLayoutId = matchedUrlTarget.id;
+    merged.layout = matchedUrlTarget.layout;
+    merged.syncCrosshair = matchedUrlTarget.syncCrosshair;
+    merged.panes = nextPanes;
+    merged.activePaneId = nextActivePaneId;
+    merged.drawings = cloneDrawings(matchedUrlTarget.drawings);
+    panesNormalized = true;
+  } else {
     const target = merged.savedLayouts.find((l) => l.id === merged.activeLayoutId) ?? merged.savedLayouts[0];
     if (target) {
       const sourcePanes =
@@ -794,6 +805,7 @@ function normalizePersistedSnapshot(
   if (!panesNormalized && Array.isArray(merged.panes)) {
     merged.panes = clonePanes(merged.panes.length > 0 ? merged.panes : DEFAULT_PANES);
   }
+  merged.panes = merged.panes.map((p) => ({ ...p, autoScale: true }));
   if (!merged.panes.some((p) => p.id === merged.activePaneId)) {
     merged.activePaneId = merged.panes[0].id;
   }
@@ -851,7 +863,7 @@ function normalizePersistedSnapshot(
 
   const activePine =
     merged.pineScripts.find((p) => p.id === merged.activePineScriptId) ?? merged.pineScripts[0];
-  if (!options.respectUrlLayoutId || typeof merged.pineDraftCode !== 'string' || !merged.pineDraftCode) {
+  if (options.fromAccountSnapshot || typeof merged.pineDraftCode !== 'string' || !merged.pineDraftCode) {
     if (activePine) {
       merged.activePineScriptId = activePine.id;
       merged.pineDraftName = activePine.name;
@@ -1148,7 +1160,9 @@ export const useTradeStore = create<TradeStore>()(
           }
           return entry;
         });
-        const nextPanes = clonePanes(target.panes.length > 0 ? target.panes : DEFAULT_PANES);
+        const nextPanes = clonePanes(target.panes.length > 0 ? target.panes : DEFAULT_PANES).map(
+          (p) => ({ ...p, autoScale: true })
+        );
         const nextActivePaneId = nextPanes.some((p) => p.id === target.activePaneId)
           ? target.activePaneId
           : nextPanes[0].id;
@@ -1417,7 +1431,7 @@ export const useTradeStore = create<TradeStore>()(
             : [],
           logScale: Boolean(p.logScale),
           percentScale: Boolean(p.percentScale),
-          autoScale: p.autoScale !== undefined ? Boolean(p.autoScale) : true,
+          autoScale: true,
           invertScale: Boolean(p.invertScale),
         }));
         const nextActivePaneId =
@@ -1485,7 +1499,9 @@ export const useTradeStore = create<TradeStore>()(
         const upper = symbol.toUpperCase();
         set((s) =>
           withLayoutSync(s, {
-            panes: s.panes.map((p) => (p.id === s.activePaneId ? { ...p, symbol: upper } : p)),
+            panes: s.panes.map((p) =>
+              p.id === s.activePaneId ? { ...p, symbol: upper, autoScale: true } : p
+            ),
             selectedDrawingId: null,
           })
         );
@@ -1493,7 +1509,9 @@ export const useTradeStore = create<TradeStore>()(
       setActiveInterval: (interval) => {
         set((s) =>
           withLayoutSync(s, {
-            panes: s.panes.map((p) => (p.id === s.activePaneId ? { ...p, interval } : p)),
+            panes: s.panes.map((p) =>
+              p.id === s.activePaneId ? { ...p, interval, autoScale: true } : p
+            ),
           })
         );
       },
@@ -3009,11 +3027,13 @@ export const useTradeStore = create<TradeStore>()(
         }
       },
 
-      hydrateFromAccountSnapshot: (snapshot) => {
+      hydrateFromAccountSnapshot: (snapshot, options) => {
         if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
         const current = get();
         const next = normalizePersistedSnapshot(snapshot, current, {
-          respectUrlLayoutId: false,
+          respectUrlLayoutId: options?.respectUrlLayoutId ?? true,
+          preferredLayoutId: options?.preferredLayoutId ?? null,
+          fromAccountSnapshot: true,
         });
         document.documentElement.setAttribute('data-theme', next.theme);
         set({
@@ -3131,7 +3151,7 @@ export const useTradeStore = create<TradeStore>()(
         normalizePersistedSnapshot(
           (persistedState ?? {}) as Record<string, unknown>,
           currentState,
-          { respectUrlLayoutId: true }
+          { respectUrlLayoutId: true, fromAccountSnapshot: false }
         ),
       partialize: (state) => extractPersistedTradeSnapshot(state),
     }
