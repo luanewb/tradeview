@@ -2,8 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Check,
+  CloudUpload,
+  DownloadCloud,
   KeyRound,
+  LogOut,
   RotateCcw,
+  User,
 } from 'lucide-react';
 import {
   ALL_INTERVAL_GROUPS,
@@ -13,6 +17,7 @@ import {
   INTERVAL_LABELS,
 } from '../../constants/defaults';
 import { APP_VERSION } from '../../constants/version';
+import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { ChartStyle } from '../../types/trading';
 import {
@@ -98,10 +103,34 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
     }))
   );
 
-  const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
-  const [openMenu, setOpenMenu] = useState<'app' | 'tf' | 'style' | 'layout' | 'layouts' | null>(
-    null
+  const {
+    user,
+    syncStatus,
+    lastSyncedAt,
+    lastError,
+    openAuthModal,
+    setChangePasswordModalOpen,
+    syncNow,
+    pullFromAccount,
+    logout,
+  } = useAuthStore(
+    useShallow((s) => ({
+      user: s.user,
+      syncStatus: s.syncStatus,
+      lastSyncedAt: s.lastSyncedAt,
+      lastError: s.lastError,
+      openAuthModal: s.openAuthModal,
+      setChangePasswordModalOpen: s.setChangePasswordModalOpen,
+      syncNow: s.syncNow,
+      pullFromAccount: s.pullFromAccount,
+      logout: s.logout,
+    }))
   );
+
+  const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
+  const [openMenu, setOpenMenu] = useState<
+    'app' | 'tf' | 'style' | 'layout' | 'layouts' | 'account' | null
+  >(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -455,6 +484,175 @@ export const TopBar: React.FC<TopBarProps> = ({ onScreenshot }) => {
         >
           <TvCameraIcon size={26} />
         </button>
+
+        {divider}
+
+        {/* Account / Sync */}
+        {!user ? (
+          <button
+            className="tv-btn h-[30px] gap-1.5 rounded-[14px] px-2.5 text-[13px] font-medium"
+            style={{
+              backgroundColor: 'var(--tv-bg-pill)',
+              color: 'var(--tv-text-bright)',
+            }}
+            onClick={() => openAuthModal('login')}
+            title="Sign in to sync your chart settings across browsers"
+            data-testid="topbar-signin-btn"
+          >
+            <User size={14} />
+            <span className="hidden sm:inline">Sign in</span>
+          </button>
+        ) : (
+          <div className="relative">
+            <button
+              className="relative flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-full text-[12px] font-semibold transition-opacity hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--tv-accent)',
+                color: '#ffffff',
+              }}
+              onClick={() => setOpenMenu(openMenu === 'account' ? null : 'account')}
+              title={`${user.displayName} (@${user.username}) • ${
+                syncStatus === 'syncing'
+                  ? 'Syncing...'
+                  : syncStatus === 'error'
+                  ? 'Sync error'
+                  : 'Synced'
+              }`}
+              aria-label="Account menu"
+              data-testid="topbar-account-btn"
+            >
+              {(user.displayName || user.username).trim().charAt(0).toUpperCase() || 'U'}
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 h-[9px] w-[9px] rounded-full ${
+                  syncStatus === 'syncing' ? 'animate-pulse' : ''
+                }`}
+                style={{
+                  backgroundColor:
+                    syncStatus === 'error'
+                      ? '#f23645'
+                      : syncStatus === 'syncing'
+                      ? '#2962ff'
+                      : '#089981',
+                  border: '1.5px solid var(--tv-bg-panel)',
+                }}
+              />
+            </button>
+
+            {openMenu === 'account' && (
+              <div
+                className="tv-modal-enter absolute right-0 top-[36px] z-50 w-[238px] rounded-[6px] py-1.5 text-[13.5px]"
+                style={{
+                  backgroundColor: 'var(--tv-bg-elevated)',
+                  border: '1px solid var(--tv-border)',
+                  boxShadow: 'var(--tv-shadow)',
+                }}
+                data-testid="account-dropdown-menu"
+              >
+                <div className="px-3.5 py-2">
+                  <div
+                    className="truncate text-[13.5px] font-semibold"
+                    style={{ color: 'var(--tv-text-bright)' }}
+                  >
+                    {user.displayName}
+                  </div>
+                  <div
+                    className="truncate text-[11.5px]"
+                    style={{ color: 'var(--tv-text-secondary)' }}
+                  >
+                    @{user.username}
+                  </div>
+                  <div
+                    className="mt-1.5 flex items-center gap-1.5 text-[11px]"
+                    style={{
+                      color:
+                        syncStatus === 'error'
+                          ? 'var(--tv-down)'
+                          : 'var(--tv-text-secondary)',
+                    }}
+                  >
+                    <span
+                      className={`inline-block h-1.5 w-1.5 rounded-full ${
+                        syncStatus === 'syncing' ? 'animate-pulse' : ''
+                      }`}
+                      style={{
+                        backgroundColor:
+                          syncStatus === 'error'
+                            ? '#f23645'
+                            : syncStatus === 'syncing'
+                            ? '#2962ff'
+                            : '#089981',
+                      }}
+                    />
+                    <span className="truncate">
+                      {syncStatus === 'syncing'
+                        ? 'Syncing...'
+                        : syncStatus === 'error'
+                        ? lastError || 'Sync failed'
+                        : lastSyncedAt
+                        ? `Synced • ${new Date(lastSyncedAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`
+                        : 'Synced'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left hover:bg-[var(--tv-bg-hover)]"
+                  onClick={() => {
+                    void syncNow(false);
+                    setOpenMenu(null);
+                  }}
+                >
+                  <CloudUpload size={15} style={{ color: 'var(--tv-text-secondary)' }} />
+                  <span>Sync now</span>
+                </button>
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left hover:bg-[var(--tv-bg-hover)]"
+                  onClick={() => {
+                    void pullFromAccount();
+                    setOpenMenu(null);
+                  }}
+                >
+                  <DownloadCloud size={15} style={{ color: 'var(--tv-text-secondary)' }} />
+                  <span>Reload from account</span>
+                </button>
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left hover:bg-[var(--tv-bg-hover)]"
+                  onClick={() => {
+                    setChangePasswordModalOpen(true);
+                    setOpenMenu(null);
+                  }}
+                >
+                  <KeyRound size={15} style={{ color: 'var(--tv-text-secondary)' }} />
+                  <span>Change password</span>
+                </button>
+
+                <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left hover:bg-[var(--tv-bg-hover)]"
+                  style={{ color: 'var(--tv-down)' }}
+                  onClick={() => {
+                    void logout();
+                    setOpenMenu(null);
+                  }}
+                  data-testid="account-signout-btn"
+                >
+                  <LogOut size={15} />
+                  <span>Sign out</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Version badge */}
         <span

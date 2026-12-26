@@ -9,6 +9,7 @@ import {
   normalizeSearchText,
 } from '../constants/markets';
 import type { Candle, DataSource, Interval, SymbolInfo, TickerData } from '../types/trading';
+import { emitExternalSettingChange } from '../utils/syncEvents';
 
 export {
   getSymbolInfo,
@@ -151,6 +152,7 @@ export function setMt5BridgeEnabled(enabled: boolean): void {
   } else {
     void ensureMt5CatalogLoaded(true);
   }
+  emitExternalSettingChange();
 }
 
 export async function testMt5BridgeConnection(): Promise<{
@@ -355,6 +357,7 @@ export function setTwelveDataApiKey(key: string): void {
   }
   tdCandleCache.clear();
   tdPrevCloseCache.clear();
+  emitExternalSettingChange();
 }
 
 interface TwelveDataTimeSeriesResponse {

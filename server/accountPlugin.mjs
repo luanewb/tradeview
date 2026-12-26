@@ -1,0 +1,467 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DATA_DIR = path.resolve(process.cwd(), 'data', 'accounts');
+const PROFILES_DIR = path.join(DATA_DIR, 'profiles');
+const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
+
+const SESSION_COOKIE_NAME = 'tv_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_MAX_AGE_SEC = Math.floor(SESSION_TTL_MS / 1000);
+const MAX_BODY_BYTES = 15 * 1024 * 1024;
+const USERNAME_RE = /^[a-zA-Z0-9._-]+$/;
+const SAFE_USER_ID_RE = /^[a-zA-Z0-9-]+$/;
+
+function ensureDirs() {
+  fs.mkdirSync(PROFILES_DIR, { recursive: true });
+}
+
+function readJsonFile(filePath, fallback) {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (!raw.trim()) return fallback;
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonAtomic(filePath, value) {
+  ensureDirs();
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(value, null, 2), 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function loadUsers() {
+  const data = readJsonFile(USERS_FILE, { users: [] });
+  return Array.isArray(data?.users) ? data.users : [];
+}
+
+function saveUsers(users) {
+  writeJsonAtomic(USERS_FILE, { users });
+}
+
+function hashToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken)).digest('hex');
+}
+
+function loadSessions() {
+  const data = readJsonFile(SESSIONS_FILE, { sessions: [] });
+  const list = Array.isArray(data?.sessions) ? data.sessions : [];
+  const now = Date.now();
+  return list.filter((s) => s && typeof s.tokenHash === 'string' && typeof s.userId === 'string' && s.expiresAt > now);
+}
+
+function saveSessions(sessions) {
+  const now = Date.now();
+  const active = sessions.filter((s) => s && s.expiresAt > now);
+  writeJsonAtomic(SESSIONS_FILE, { sessions: active });
+}
+
+function hashPassword(password, salt) {
+  return crypto.scryptSync(String(password), String(salt), 64).toString('hex');
+}
+
+function verifyPassword(password, salt, expectedHashHex) {
+  if (typeof salt !== 'string' || typeof expectedHashHex !== 'string') return false;
+  try {
+    const derived = crypto.scryptSync(String(password), salt, 64);
+    const expected = Buffer.from(expectedHashHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  } catch {
+    return false;
+  }
+}
+
+function toPublicUser(user) {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName || user.username,
+    createdAt: user.createdAt,
+  };
+}
+
+function getProfileFilePath(userId) {
+  if (typeof userId !== 'string' || !SAFE_USER_ID_RE.test(userId)) {
+    throw new Error('Invalid user id');
+  }
+  return path.join(PROFILES_DIR, `${userId}.json`);
+}
+
+function loadProfileMeta(userId) {
+  try {
+    const filePath = getProfileFilePath(userId);
+    if (!fs.existsSync(filePath)) return { exists: false, updatedAt: null, data: null };
+    const parsed = readJsonFile(filePath, null);
+    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object') {
+      return { exists: false, updatedAt: null, data: null };
+    }
+    return {
+      exists: true,
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
+      data: parsed.data,
+    };
+  } catch {
+    return { exists: false, updatedAt: null, data: null };
+  }
+}
+
+function saveProfileData(userId, profileData) {
+  const filePath = getProfileFilePath(userId);
+  const updatedAt = Date.now();
+  writeJsonAtomic(filePath, {
+    version: 1,
+    updatedAt,
+    data: profileData,
+  });
+  return updatedAt;
+}
+
+function parseCookies(headerValue) {
+  const out = {};
+  if (!headerValue || typeof headerValue !== 'string') return out;
+  for (const part of headerValue.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function setSessionCookie(res, rawToken) {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`
+  );
+}
+
+function clearSessionCookie(res) {
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+  );
+}
+
+function createSessionForUser(res, userId) {
+  const rawToken = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashToken(rawToken);
+  const now = Date.now();
+  const sessions = loadSessions();
+  sessions.push({
+    tokenHash,
+    userId,
+    createdAt: now,
+    expiresAt: now + SESSION_TTL_MS,
+  });
+  saveSessions(sessions);
+  setSessionCookie(res, rawToken);
+}
+
+function getAuthenticatedSession(req) {
+  const cookies = parseCookies(req.headers?.cookie);
+  const rawToken = cookies[SESSION_COOKIE_NAME];
+  if (!rawToken) return null;
+  const tokenHash = hashToken(rawToken);
+  const sessions = loadSessions();
+  const session = sessions.find((s) => s.tokenHash === tokenHash);
+  if (!session) return null;
+  const users = loadUsers();
+  const user = users.find((u) => u.id === session.userId);
+  if (!user) return null;
+  return { session, user, tokenHash };
+}
+
+function sendJson(res, statusCode, payload) {
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(payload));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let totalBytes = 0;
+    let aborted = false;
+
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        aborted = true;
+        const err = new Error('Payload too large');
+        err.statusCode = 413;
+        reject(err);
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      if (aborted) return;
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          const err = new Error('Invalid JSON payload');
+          err.statusCode = 400;
+          reject(err);
+          return;
+        }
+        resolve(parsed);
+      } catch {
+        const err = new Error('Invalid JSON syntax');
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+
+    req.on('error', (err) => {
+      if (aborted) return;
+      aborted = true;
+      reject(err);
+    });
+  });
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function createAccountMiddleware() {
+  return async (req, res, next) => {
+    const rawUrl = req.url || '';
+    const pathname = rawUrl.split('?')[0];
+    if (!pathname.startsWith('/api/auth/') && pathname !== '/api/profile') {
+      next();
+      return;
+    }
+
+    const method = (req.method || 'GET').toUpperCase();
+
+    try {
+      if (pathname === '/api/auth/me' && method === 'GET') {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 200, { user: null, hasProfile: false, profileUpdatedAt: null });
+          return;
+        }
+        const meta = loadProfileMeta(auth.user.id);
+        sendJson(res, 200, {
+          user: toPublicUser(auth.user),
+          hasProfile: meta.exists,
+          profileUpdatedAt: meta.updatedAt,
+        });
+        return;
+      }
+
+      if (pathname === '/api/auth/register' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const username = typeof body.username === 'string' ? body.username.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+        const rawDisplayName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+        const displayName = (rawDisplayName || username).slice(0, 40);
+
+        if (username.length < 3 || username.length > 32 || !USERNAME_RE.test(username)) {
+          sendJson(res, 400, {
+            error: 'Username must be 3–32 characters using letters, numbers, ".", "_", or "-".',
+          });
+          return;
+        }
+        if (password.length < 6 || password.length > 128) {
+          sendJson(res, 400, {
+            error: 'Password must be between 6 and 128 characters.',
+          });
+          return;
+        }
+
+        const usernameLower = username.toLowerCase();
+        const users = loadUsers();
+        if (users.some((u) => u.usernameLower === usernameLower)) {
+          sendJson(res, 409, {
+            error: 'An account with this username already exists.',
+          });
+          return;
+        }
+
+        const now = Date.now();
+        const salt = crypto.randomBytes(16).toString('hex');
+        const passwordHash = hashPassword(password, salt);
+        const user = {
+          id: crypto.randomUUID(),
+          username,
+          usernameLower,
+          displayName,
+          passwordSalt: salt,
+          passwordHash,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        users.push(user);
+        saveUsers(users);
+
+        let hasProfile = false;
+        let profileUpdatedAt = null;
+        if (isPlainObject(body.initialProfile)) {
+          profileUpdatedAt = saveProfileData(user.id, body.initialProfile);
+          hasProfile = true;
+        }
+
+        createSessionForUser(res, user.id);
+        sendJson(res, 201, {
+          user: toPublicUser(user),
+          hasProfile,
+          profileUpdatedAt,
+        });
+        return;
+      }
+
+      if (pathname === '/api/auth/login' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const username = typeof body.username === 'string' ? body.username.trim() : '';
+        const password = typeof body.password === 'string' ? body.password : '';
+
+        if (!username || !password) {
+          sendJson(res, 400, { error: 'Username and password are required.' });
+          return;
+        }
+
+        const usernameLower = username.toLowerCase();
+        const users = loadUsers();
+        const user = users.find((u) => u.usernameLower === usernameLower);
+        if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) {
+          sendJson(res, 401, { error: 'Invalid username or password' });
+          return;
+        }
+
+        createSessionForUser(res, user.id);
+        const meta = loadProfileMeta(user.id);
+        sendJson(res, 200, {
+          user: toPublicUser(user),
+          hasProfile: meta.exists,
+          profileUpdatedAt: meta.updatedAt,
+        });
+        return;
+      }
+
+      if (pathname === '/api/auth/logout' && method === 'POST') {
+        const cookies = parseCookies(req.headers?.cookie);
+        const rawToken = cookies[SESSION_COOKIE_NAME];
+        if (rawToken) {
+          const tokenHash = hashToken(rawToken);
+          const sessions = loadSessions().filter((s) => s.tokenHash !== tokenHash);
+          saveSessions(sessions);
+        }
+        clearSessionCookie(res);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (pathname === '/api/auth/change-password' && method === 'POST') {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+        const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+        if (!verifyPassword(currentPassword, auth.user.passwordSalt, auth.user.passwordHash)) {
+          sendJson(res, 401, { error: 'Current password is incorrect.' });
+          return;
+        }
+        if (newPassword.length < 6 || newPassword.length > 128) {
+          sendJson(res, 400, { error: 'New password must be between 6 and 128 characters.' });
+          return;
+        }
+
+        const users = loadUsers();
+        const target = users.find((u) => u.id === auth.user.id);
+        if (!target) {
+          sendJson(res, 404, { error: 'Account not found.' });
+          return;
+        }
+
+        const nextSalt = crypto.randomBytes(16).toString('hex');
+        target.passwordSalt = nextSalt;
+        target.passwordHash = hashPassword(newPassword, nextSalt);
+        target.updatedAt = Date.now();
+        saveUsers(users);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (pathname === '/api/profile' && method === 'GET') {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const meta = loadProfileMeta(auth.user.id);
+        sendJson(res, 200, {
+          profile: meta.exists ? meta.data : null,
+          updatedAt: meta.updatedAt,
+        });
+        return;
+      }
+
+      if (pathname === '/api/profile' && (method === 'PUT' || method === 'POST')) {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const profileData = isPlainObject(body.data) ? body.data : body;
+        if (!isPlainObject(profileData)) {
+          sendJson(res, 400, { error: 'Profile data must be an object.' });
+          return;
+        }
+        const updatedAt = saveProfileData(auth.user.id, profileData);
+        sendJson(res, 200, { ok: true, updatedAt });
+        return;
+      }
+
+      sendJson(res, 404, { error: 'Not found' });
+    } catch (err) {
+      const status = typeof err?.statusCode === 'number' ? err.statusCode : 500;
+      const message = status >= 500 ? 'Internal server error' : String(err?.message || 'Bad request');
+      sendJson(res, status, { error: message });
+    }
+  };
+}
+
+export function tradeviewAccountPlugin() {
+  const middleware = createAccountMiddleware();
+  return {
+    name: 'tradeview-account-plugin',
+    configureServer(server) {
+      server.middlewares.use(middleware);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware);
+    },
+  };
+}

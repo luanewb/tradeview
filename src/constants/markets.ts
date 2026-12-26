@@ -1,5 +1,6 @@
 import { COIN_COLORS, FALLBACK_SYMBOLS } from './defaults';
 import type { MarketCategory, SymbolInfo } from '../types/trading';
+import { emitExternalSettingChange } from '../utils/syncEvents';
 
 const CUSTOM_SYMBOLS_STORAGE_KEY = 'tradeview-custom-symbols-v1';
 
@@ -626,6 +627,22 @@ export function getPersistedCustomSymbols(): SymbolInfo[] {
   return Array.from(persistedCustomMap.values());
 }
 
+export function replacePersistedCustomSymbols(symbols: SymbolInfo[]): void {
+  if (!Array.isArray(symbols)) return;
+  persistedCustomMap.clear();
+  for (const info of symbols) {
+    if (!info || typeof info.symbol !== 'string' || typeof info.providerSymbol !== 'string') {
+      continue;
+    }
+    const key = info.symbol.toUpperCase();
+    registry.set(key, info);
+    if (!STATIC_PROVIDER_MAP.has(info.providerSymbol.toUpperCase())) {
+      persistedCustomMap.set(key, info);
+    }
+  }
+  saveCustomSymbols();
+}
+
 export function findStaticByProviderSymbol(providerSymbol: string): SymbolInfo | undefined {
   return STATIC_PROVIDER_MAP.get(providerSymbol.toUpperCase());
 }
@@ -636,6 +653,7 @@ export function registerSymbol(info: SymbolInfo, persistCustom = false): void {
   if (persistCustom && !STATIC_PROVIDER_MAP.has(info.providerSymbol.toUpperCase())) {
     persistedCustomMap.set(key, info);
     saveCustomSymbols();
+    emitExternalSettingChange();
   }
 }
 

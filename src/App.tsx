@@ -11,6 +11,7 @@ import { FavoritesToolbar } from './components/DrawingToolbar/FavoritesToolbar';
 import { AlertModal } from './components/Modals/AlertModal';
 import { AlertPopupModal } from './components/Modals/AlertPopupModal';
 import { ApiSettingsModal } from './components/Modals/ApiSettingsModal';
+import { AuthModal } from './components/Modals/AuthModal';
 import { DrawingSettingsModal } from './components/Modals/DrawingSettingsModal';
 import { IndicatorsModal } from './components/Modals/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/Modals/IndicatorSettingsModal';
@@ -25,12 +26,15 @@ import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { MultiChartGrid } from './components/Workspace/MultiChartGrid';
 import { INTERVAL_SECONDS } from './constants/defaults';
 import { fetch24hTickers, fetchExchangeSymbols, fetchKlines, klineWS, tickerWS } from './services/binance';
-import { getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
+import { isApplyingRemoteSnapshot } from './services/accountSync';
+import { useAuthStore } from './store/useAuthStore';
+import { extractPersistedTradeSnapshot, getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
 import type { Candle, Interval } from './types/trading';
 import { getSymbolCandles, setSymbolCandles } from './utils/activeCandlesRegistry';
 import { isIndicatorOrStrategyAlert } from './utils/alerts';
 import { decodeLayoutFromHash, syncLayoutIdInUrl } from './utils/layoutShare';
 import { initAudioUnlock } from './utils/sound';
+import { onExternalSettingChange } from './utils/syncEvents';
 
 export const App: React.FC = () => {
   const {
@@ -192,23 +196,74 @@ export const App: React.FC = () => {
     };
   }, [activeBgIndicatorAlertStreamsKey, visiblePaneStreamKey]);
 
-  // Import shared layout if URL hash contains #layout=...
+  // Import shared layout if URL hash contains #layout=..., then bootstrap account session
   useEffect(() => {
-    if (!window.location.hash.startsWith('#layout=')) return;
-    const decoded = decodeLayoutFromHash(window.location.hash);
-    if (decoded) {
-      const store = useTradeStore.getState();
-      const importedId = store.importSavedLayout(decoded);
-      if (importedId) {
-        store.pushNotification(
-          'Shared layout loaded',
-          `Opened "${decoded.name || 'Imported Layout'}"`,
-          'info'
-        );
+    let importedFromHash = false;
+    if (window.location.hash.startsWith('#layout=')) {
+      const decoded = decodeLayoutFromHash(window.location.hash);
+      if (decoded) {
+        const store = useTradeStore.getState();
+        const importedId = store.importSavedLayout(decoded);
+        if (importedId) {
+          importedFromHash = true;
+          store.pushNotification(
+            'Shared layout loaded',
+            `Opened "${decoded.name || 'Imported Layout'}"`,
+            'info'
+          );
+        }
       }
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      syncLayoutIdInUrl(useTradeStore.getState().activeLayoutId);
     }
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    syncLayoutIdInUrl(useTradeStore.getState().activeLayoutId);
+    void useAuthStore.getState().bootstrapSession({
+      preserveCurrentLocalLayout: importedFromHash,
+    });
+  }, []);
+
+  // Automatically sync persisted chart settings to the signed-in account
+  useEffect(() => {
+    let prevSnapshot = extractPersistedTradeSnapshot(useTradeStore.getState());
+    const keys = Object.keys(prevSnapshot);
+
+    const unsubStore = useTradeStore.subscribe((nextState) => {
+      const nextSnapshot = extractPersistedTradeSnapshot(nextState);
+      let changed = false;
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        if (prevSnapshot[k] !== nextSnapshot[k]) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return;
+      prevSnapshot = nextSnapshot;
+      if (isApplyingRemoteSnapshot()) return;
+      useAuthStore.getState().scheduleAutoSync();
+    });
+
+    const unsubExternal = onExternalSettingChange(() => {
+      if (isApplyingRemoteSnapshot()) return;
+      useAuthStore.getState().scheduleAutoSync();
+    });
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        useAuthStore.getState().flushBeaconSync();
+      }
+    };
+    const onPageHide = () => {
+      useAuthStore.getState().flushBeaconSync();
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      unsubStore();
+      unsubExternal();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+    };
   }, []);
 
   // Keep URL ?layout=<id> aligned with active layout in this tab
@@ -275,6 +330,8 @@ export const App: React.FC = () => {
         setWatchlistManagerOpen(false);
         setLayoutManagerOpen(false);
         setApiSettingsModalOpen(false);
+        useAuthStore.getState().closeAuthModal();
+        useAuthStore.getState().setChangePasswordModalOpen(false);
         useTradeStore.getState().closeAlertModal();
         useTradeStore.getState().clearAlertPopups();
         useTradeStore.getState().setSelectedDrawingId(null);
@@ -491,6 +548,7 @@ export const App: React.FC = () => {
       <WatchlistManagerModal />
       <LayoutManagerModal />
       <ApiSettingsModal />
+      <AuthModal />
       <AlertPopupModal />
       <ToastContainer />
     </div>

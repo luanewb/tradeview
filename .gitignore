@@ -7,5 +7,6 @@ Thumbs.db
 *.zip
 .vite
 logs/
+data/
 mt5_bridge/__pycache__/
 *.pyc

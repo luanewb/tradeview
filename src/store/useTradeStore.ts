@@ -10,7 +10,7 @@ import {
 import { PINE_TEMPLATES } from '../constants/pineTemplates';
 import { extractDrawingStyleDefaults } from '../constants/drawingTools';
 import { resolveUserSymbolInput } from '../constants/markets';
-import { getLayoutIdFromUrl } from '../utils/layoutShare';
+import { getLayoutIdFromUrl, syncLayoutIdInUrl } from '../utils/layoutShare';
 import type {
   AlertLogEntry,
   AlertNotification,
@@ -629,6 +629,207 @@ interface TradeStore {
   cancelOrder: (orderId: string) => void;
   resetPaperAccount: () => void;
   processPriceTick: (symbol: string, price: number) => void;
+  hydrateFromAccountSnapshot: (snapshot: Record<string, unknown>) => void;
+  resetWorkspaceToDefaults: () => void;
+}
+
+export function extractPersistedTradeSnapshot(state: TradeStore): Record<string, unknown> {
+  return {
+    theme: state.theme,
+    timezone: state.timezone,
+    layout: state.layout,
+    syncCrosshair: state.syncCrosshair,
+    rightPanelTab: state.rightPanelTab,
+    rightSidebarWidth: state.rightSidebarWidth,
+    bottomPanelOpen: state.bottomPanelOpen,
+    bottomPanelTab: state.bottomPanelTab,
+    bottomPanelHeight: state.bottomPanelHeight,
+    showBuySellButtons: state.showBuySellButtons,
+    savedLayouts: state.savedLayouts,
+    activeLayoutId: state.activeLayoutId,
+    layoutAutosave: state.layoutAutosave,
+    activePaneId: state.activePaneId,
+    panes: state.panes,
+    magnetMode: state.magnetMode,
+    magnetStrength: state.magnetStrength,
+    stayInDrawingMode: state.stayInDrawingMode,
+    lockDrawings: state.lockDrawings,
+    hideDrawings: state.hideDrawings,
+    favoriteTools: state.favoriteTools,
+    showFavoritesToolbar: state.showFavoritesToolbar,
+    favoritesToolbarPos: state.favoritesToolbarPos,
+    customColors: state.customColors,
+    drawingTemplates: state.drawingTemplates,
+    drawingToolDefaults: state.drawingToolDefaults,
+    drawingToolbarPos: state.drawingToolbarPos,
+    drawings: state.drawings,
+    watchlists: state.watchlists,
+    activeWatchlistId: state.activeWatchlistId,
+    showWatchlistChg: state.showWatchlistChg,
+    watchlistSort: state.watchlistSort,
+    watchlistSortDir: state.watchlistSortDir,
+    alerts: state.alerts,
+    alertLogs: state.alertLogs,
+    telegramConfig: state.telegramConfig,
+    favoriteIndicators: state.favoriteIndicators,
+    pineScripts: state.pineScripts,
+    activePineScriptId: state.activePineScriptId,
+    balance: state.balance,
+    realizedPnl: state.realizedPnl,
+    positions: state.positions,
+    openOrders: state.openOrders,
+    orderHistory: state.orderHistory,
+  };
+}
+
+function normalizePersistedSnapshot(
+  persisted: Record<string, unknown>,
+  baseState: TradeStore,
+  options: { respectUrlLayoutId: boolean }
+): TradeStore {
+  const merged = { ...baseState, ...persisted } as TradeStore;
+
+  if (merged.theme !== 'light' && merged.theme !== 'dark') {
+    merged.theme = 'dark';
+  }
+
+  // Migrate legacy v1.0.0 watchlist: string[] -> watchlists: WatchlistList[]
+  if (!Array.isArray(persisted.watchlists) || persisted.watchlists.length === 0) {
+    const legacy = Array.isArray(persisted.watchlist)
+      ? (persisted.watchlist as string[])
+      : DEFAULT_WATCHLIST;
+    const wl = createDefaultWatchlist(legacy.length > 0 ? legacy : DEFAULT_WATCHLIST);
+    merged.watchlists = [wl];
+    merged.activeWatchlistId = wl.id;
+  } else if (!merged.watchlists.some((w) => w.id === merged.activeWatchlistId)) {
+    merged.activeWatchlistId = merged.watchlists[0].id;
+  }
+
+  // Migrate legacy single workspace -> savedLayouts: SavedChartLayout[]
+  if (!Array.isArray(persisted.savedLayouts) || persisted.savedLayouts.length === 0) {
+    const def = createDefaultSavedLayout({
+      layout: merged.layout,
+      syncCrosshair: merged.syncCrosshair,
+      activePaneId: merged.activePaneId,
+      panes: Array.isArray(merged.panes) ? merged.panes : DEFAULT_PANES,
+      drawings: Array.isArray(merged.drawings) ? merged.drawings : [],
+    });
+    merged.savedLayouts = [def];
+    merged.activeLayoutId = def.id;
+  } else if (!merged.savedLayouts.some((l) => l.id === merged.activeLayoutId)) {
+    merged.activeLayoutId = merged.savedLayouts[0].id;
+  }
+
+  const urlLayoutId = options.respectUrlLayoutId ? getLayoutIdFromUrl() : null;
+  let panesNormalized = false;
+  if (urlLayoutId) {
+    const target = merged.savedLayouts.find((l) => l.id === urlLayoutId);
+    if (target) {
+      const nextPanes = clonePanes(target.panes.length > 0 ? target.panes : DEFAULT_PANES);
+      const nextActivePaneId = nextPanes.some((p) => p.id === target.activePaneId)
+        ? target.activePaneId
+        : nextPanes[0].id;
+      merged.activeLayoutId = target.id;
+      merged.layout = target.layout;
+      merged.syncCrosshair = target.syncCrosshair;
+      merged.panes = nextPanes;
+      merged.activePaneId = nextActivePaneId;
+      merged.drawings = cloneDrawings(target.drawings);
+      panesNormalized = true;
+    }
+  } else if (!options.respectUrlLayoutId) {
+    const target = merged.savedLayouts.find((l) => l.id === merged.activeLayoutId) ?? merged.savedLayouts[0];
+    if (target) {
+      const sourcePanes =
+        Array.isArray(persisted.panes) && persisted.panes.length > 0
+          ? (persisted.panes as ChartPaneConfig[])
+          : target.panes.length > 0
+          ? target.panes
+          : DEFAULT_PANES;
+      const nextPanes = clonePanes(sourcePanes);
+      const candidateActivePaneId =
+        typeof persisted.activePaneId === 'string' ? persisted.activePaneId : target.activePaneId;
+      const nextActivePaneId = nextPanes.some((p) => p.id === candidateActivePaneId)
+        ? candidateActivePaneId
+        : nextPanes[0].id;
+      merged.activeLayoutId = target.id;
+      merged.layout = persisted.layout ? merged.layout : target.layout;
+      merged.syncCrosshair =
+        typeof persisted.syncCrosshair === 'boolean'
+          ? persisted.syncCrosshair
+          : target.syncCrosshair;
+      merged.panes = nextPanes;
+      merged.activePaneId = nextActivePaneId;
+      merged.drawings = Array.isArray(persisted.drawings)
+        ? cloneDrawings(persisted.drawings as DrawingObject[])
+        : cloneDrawings(target.drawings ?? []);
+      panesNormalized = true;
+    }
+  }
+
+  if (!panesNormalized && Array.isArray(merged.panes)) {
+    merged.panes = clonePanes(merged.panes.length > 0 ? merged.panes : DEFAULT_PANES);
+  }
+  if (!merged.panes.some((p) => p.id === merged.activePaneId)) {
+    merged.activePaneId = merged.panes[0].id;
+  }
+
+  if (typeof persisted.layoutAutosave !== 'boolean') {
+    merged.layoutAutosave = true;
+  }
+  merged.layoutHasUnsavedChanges = false;
+  merged.layoutManagerOpen = false;
+  merged.drawingToolDefaults =
+    persisted.drawingToolDefaults &&
+    typeof persisted.drawingToolDefaults === 'object' &&
+    !Array.isArray(persisted.drawingToolDefaults)
+      ? (persisted.drawingToolDefaults as TradeStore['drawingToolDefaults'])
+      : {};
+  merged.magnetStrength = persisted.magnetStrength === 'strong' ? 'strong' : 'weak';
+  merged.timezone =
+    typeof persisted.timezone === 'string' && persisted.timezone.trim().length > 0
+      ? persisted.timezone
+      : getDefaultTimezone();
+  merged.alertLogs = Array.isArray(persisted.alertLogs)
+    ? (persisted.alertLogs as AlertLogEntry[])
+    : [];
+  merged.telegramConfig =
+    persisted.telegramConfig &&
+    typeof persisted.telegramConfig === 'object' &&
+    !Array.isArray(persisted.telegramConfig)
+      ? {
+          botToken: String((persisted.telegramConfig as Partial<TelegramConfig>).botToken ?? ''),
+          chatId: String((persisted.telegramConfig as Partial<TelegramConfig>).chatId ?? ''),
+          enabled: Boolean((persisted.telegramConfig as Partial<TelegramConfig>).enabled),
+        }
+      : { botToken: '', chatId: '', enabled: false };
+  merged.alertsPanelTab = 'alerts';
+  merged.editingAlertId = null;
+  merged.alertModalDefaults = null;
+  merged.highlightedAlertLogIds = [];
+  merged.favoriteIndicators = Array.isArray(persisted.favoriteIndicators)
+    ? (persisted.favoriteIndicators as string[])
+    : DEFAULT_FAVORITE_INDICATORS;
+  merged.pineScripts = Array.isArray(persisted.pineScripts)
+    ? (persisted.pineScripts as PineScriptItem[])
+    : createInitialPineScripts();
+
+  const activePine =
+    merged.pineScripts.find((p) => p.id === merged.activePineScriptId) ?? merged.pineScripts[0];
+  if (!options.respectUrlLayoutId || typeof merged.pineDraftCode !== 'string' || !merged.pineDraftCode) {
+    if (activePine) {
+      merged.activePineScriptId = activePine.id;
+      merged.pineDraftName = activePine.name;
+      merged.pineDraftCode = activePine.code;
+    } else {
+      const tpl = PINE_TEMPLATES[0];
+      merged.activePineScriptId = null;
+      merged.pineDraftName = 'My Indicator';
+      merged.pineDraftCode = tpl.code;
+    }
+  }
+
+  return merged;
 }
 
 const lastPriceSeen = new Map<string, number>();
@@ -2625,157 +2826,110 @@ export const useTradeStore = create<TradeStore>()(
           }
         }
       },
+
+      hydrateFromAccountSnapshot: (snapshot) => {
+        if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
+        const current = get();
+        const next = normalizePersistedSnapshot(snapshot, current, {
+          respectUrlLayoutId: false,
+        });
+        document.documentElement.setAttribute('data-theme', next.theme);
+        set({
+          ...(extractPersistedTradeSnapshot(next) as Partial<TradeStore>),
+          pineDraftName: next.pineDraftName,
+          pineDraftCode: next.pineDraftCode,
+          layoutHasUnsavedChanges: false,
+          layoutManagerOpen: false,
+          undoStack: [],
+          redoStack: [],
+          selectedDrawingId: null,
+          editingDrawingId: null,
+          editingIndicator: null,
+          editingAlertId: null,
+          alertModalDefaults: null,
+          alertsPanelTab: 'alerts',
+          highlightedAlertLogIds: [],
+        });
+        syncLayoutIdInUrl(next.activeLayoutId);
+      },
+
+      resetWorkspaceToDefaults: () => {
+        const defaultLayout = createDefaultSavedLayout();
+        const defaultWatchlist = createDefaultWatchlist();
+        const defaultPineScripts = createInitialPineScripts();
+        const defaultPine = defaultPineScripts[0];
+        document.documentElement.setAttribute('data-theme', 'dark');
+        set({
+          theme: 'dark',
+          timezone: getDefaultTimezone(),
+          layout: '1',
+          syncCrosshair: true,
+          rightPanelTab: 'watchlist',
+          alertsPanelTab: 'alerts',
+          rightSidebarWidth: 315,
+          bottomPanelOpen: false,
+          bottomPanelTab: 'positions',
+          bottomPanelHeight: 220,
+          showBuySellButtons: true,
+          savedLayouts: [defaultLayout],
+          activeLayoutId: defaultLayout.id,
+          layoutAutosave: true,
+          layoutHasUnsavedChanges: false,
+          layoutManagerOpen: false,
+          activePaneId: defaultLayout.activePaneId,
+          panes: clonePanes(defaultLayout.panes),
+          activeTool: 'cursor',
+          magnetMode: false,
+          magnetStrength: 'weak',
+          stayInDrawingMode: false,
+          lockDrawings: false,
+          hideDrawings: false,
+          favoriteTools: ['trendline', 'ray', 'hray'],
+          showFavoritesToolbar: true,
+          favoritesToolbarPos: { x: 268, y: 74 },
+          customColors: ['#FF00FF', '#206B50', '#6E2634'],
+          drawingTemplates: [],
+          drawingToolDefaults: {},
+          drawingToolbarPos: null,
+          drawings: [],
+          selectedDrawingId: null,
+          editingDrawingId: null,
+          editingIndicator: null,
+          undoStack: [],
+          redoStack: [],
+          watchlists: [defaultWatchlist],
+          activeWatchlistId: defaultWatchlist.id,
+          showWatchlistChg: true,
+          watchlistSort: 'manual',
+          watchlistSortDir: 'asc',
+          alerts: [],
+          alertLogs: [],
+          highlightedAlertLogIds: [],
+          telegramConfig: { botToken: '', chatId: '', enabled: false },
+          favoriteIndicators: DEFAULT_FAVORITE_INDICATORS,
+          pineScripts: defaultPineScripts,
+          activePineScriptId: defaultPine.id,
+          pineDraftName: defaultPine.name,
+          pineDraftCode: defaultPine.code,
+          balance: INITIAL_BALANCE,
+          realizedPnl: 0,
+          positions: [],
+          openOrders: [],
+          orderHistory: [],
+        });
+        syncLayoutIdInUrl(defaultLayout.id);
+      },
     }),
     {
       name: 'tradeview-storage-v1',
       storage: tabSafeStorage,
-      merge: (persistedState, currentState) => {
-        const persisted = (persistedState ?? {}) as Record<string, unknown>;
-        const merged = { ...currentState, ...persisted } as TradeStore;
-        // Migrate legacy v1.0.0 watchlist: string[] -> watchlists: WatchlistList[]
-        if (!Array.isArray(persisted.watchlists) || persisted.watchlists.length === 0) {
-          const legacy = Array.isArray(persisted.watchlist)
-            ? (persisted.watchlist as string[])
-            : DEFAULT_WATCHLIST;
-          const wl = createDefaultWatchlist(legacy.length > 0 ? legacy : DEFAULT_WATCHLIST);
-          merged.watchlists = [wl];
-          merged.activeWatchlistId = wl.id;
-        }
-        // Migrate legacy single workspace -> savedLayouts: SavedChartLayout[]
-        if (!Array.isArray(persisted.savedLayouts) || persisted.savedLayouts.length === 0) {
-          const def = createDefaultSavedLayout({
-            layout: merged.layout,
-            syncCrosshair: merged.syncCrosshair,
-            activePaneId: merged.activePaneId,
-            panes: merged.panes,
-            drawings: merged.drawings,
-          });
-          merged.savedLayouts = [def];
-          merged.activeLayoutId = def.id;
-        } else if (!merged.savedLayouts.some((l) => l.id === merged.activeLayoutId)) {
-          merged.activeLayoutId = merged.savedLayouts[0].id;
-        }
-        const urlLayoutId = getLayoutIdFromUrl();
-        let panesNormalized = false;
-        if (urlLayoutId) {
-          const target = merged.savedLayouts.find((l) => l.id === urlLayoutId);
-          if (target) {
-            const nextPanes = clonePanes(target.panes.length > 0 ? target.panes : DEFAULT_PANES);
-            const nextActivePaneId = nextPanes.some((p) => p.id === target.activePaneId)
-              ? target.activePaneId
-              : nextPanes[0].id;
-            merged.activeLayoutId = target.id;
-            merged.layout = target.layout;
-            merged.syncCrosshair = target.syncCrosshair;
-            merged.panes = nextPanes;
-            merged.activePaneId = nextActivePaneId;
-            merged.drawings = cloneDrawings(target.drawings);
-            panesNormalized = true;
-          }
-        }
-        if (!panesNormalized && Array.isArray(merged.panes)) {
-          merged.panes = clonePanes(merged.panes.length > 0 ? merged.panes : DEFAULT_PANES);
-        }
-        if (typeof persisted.layoutAutosave !== 'boolean') {
-          merged.layoutAutosave = true;
-        }
-        merged.layoutHasUnsavedChanges = false;
-        merged.layoutManagerOpen = false;
-        merged.drawingToolDefaults =
-          persisted.drawingToolDefaults &&
-          typeof persisted.drawingToolDefaults === 'object' &&
-          !Array.isArray(persisted.drawingToolDefaults)
-            ? (persisted.drawingToolDefaults as TradeStore['drawingToolDefaults'])
-            : {};
-        merged.magnetStrength = persisted.magnetStrength === 'strong' ? 'strong' : 'weak';
-        merged.timezone =
-          typeof persisted.timezone === 'string' && persisted.timezone.trim().length > 0
-            ? persisted.timezone
-            : getDefaultTimezone();
-        merged.alertLogs = Array.isArray(persisted.alertLogs)
-          ? (persisted.alertLogs as AlertLogEntry[])
-          : [];
-        merged.telegramConfig =
-          persisted.telegramConfig &&
-          typeof persisted.telegramConfig === 'object' &&
-          !Array.isArray(persisted.telegramConfig)
-            ? {
-                botToken: String((persisted.telegramConfig as Partial<TelegramConfig>).botToken ?? ''),
-                chatId: String((persisted.telegramConfig as Partial<TelegramConfig>).chatId ?? ''),
-                enabled: Boolean((persisted.telegramConfig as Partial<TelegramConfig>).enabled),
-              }
-            : { botToken: '', chatId: '', enabled: false };
-        merged.alertsPanelTab = 'alerts';
-        merged.editingAlertId = null;
-        merged.alertModalDefaults = null;
-        merged.highlightedAlertLogIds = [];
-        merged.favoriteIndicators = Array.isArray(persisted.favoriteIndicators)
-          ? (persisted.favoriteIndicators as string[])
-          : DEFAULT_FAVORITE_INDICATORS;
-        merged.pineScripts = Array.isArray(persisted.pineScripts)
-          ? (persisted.pineScripts as PineScriptItem[])
-          : createInitialPineScripts();
-        if (typeof merged.pineDraftCode !== 'string' || !merged.pineDraftCode) {
-          const active = merged.pineScripts.find((p) => p.id === merged.activePineScriptId) ?? merged.pineScripts[0];
-          if (active) {
-            merged.activePineScriptId = active.id;
-            merged.pineDraftName = active.name;
-            merged.pineDraftCode = active.code;
-          } else {
-            const tpl = PINE_TEMPLATES[0];
-            merged.activePineScriptId = null;
-            merged.pineDraftName = 'My Indicator';
-            merged.pineDraftCode = tpl.code;
-          }
-        }
-        return merged;
-      },
-      partialize: (state) => ({
-        theme: state.theme,
-        timezone: state.timezone,
-        layout: state.layout,
-        syncCrosshair: state.syncCrosshair,
-        rightPanelTab: state.rightPanelTab,
-        rightSidebarWidth: state.rightSidebarWidth,
-        bottomPanelOpen: state.bottomPanelOpen,
-        bottomPanelTab: state.bottomPanelTab,
-        bottomPanelHeight: state.bottomPanelHeight,
-        showBuySellButtons: state.showBuySellButtons,
-        savedLayouts: state.savedLayouts,
-        activeLayoutId: state.activeLayoutId,
-        layoutAutosave: state.layoutAutosave,
-        activePaneId: state.activePaneId,
-        panes: state.panes,
-        magnetMode: state.magnetMode,
-        magnetStrength: state.magnetStrength,
-        stayInDrawingMode: state.stayInDrawingMode,
-        lockDrawings: state.lockDrawings,
-        hideDrawings: state.hideDrawings,
-        favoriteTools: state.favoriteTools,
-        showFavoritesToolbar: state.showFavoritesToolbar,
-        favoritesToolbarPos: state.favoritesToolbarPos,
-        customColors: state.customColors,
-        drawingTemplates: state.drawingTemplates,
-        drawingToolDefaults: state.drawingToolDefaults,
-        drawingToolbarPos: state.drawingToolbarPos,
-        drawings: state.drawings,
-        watchlists: state.watchlists,
-        activeWatchlistId: state.activeWatchlistId,
-        showWatchlistChg: state.showWatchlistChg,
-        watchlistSort: state.watchlistSort,
-        watchlistSortDir: state.watchlistSortDir,
-        alerts: state.alerts,
-        alertLogs: state.alertLogs,
-        telegramConfig: state.telegramConfig,
-        favoriteIndicators: state.favoriteIndicators,
-        pineScripts: state.pineScripts,
-        activePineScriptId: state.activePineScriptId,
-        balance: state.balance,
-        realizedPnl: state.realizedPnl,
-        positions: state.positions,
-        openOrders: state.openOrders,
-        orderHistory: state.orderHistory,
-      }),
+      merge: (persistedState, currentState) =>
+        normalizePersistedSnapshot(
+          (persistedState ?? {}) as Record<string, unknown>,
+          currentState,
+          { respectUrlLayoutId: true }
+        ),
+      partialize: (state) => extractPersistedTradeSnapshot(state),
     }
   )
 );
