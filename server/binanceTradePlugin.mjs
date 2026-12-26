@@ -8,7 +8,11 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const RECV_WINDOW = 10000;
 const TIME_OFFSET_TTL_MS = 5 * 60 * 1000;
 const EXCHANGE_INFO_TTL_MS = 10 * 60 * 1000;
-const DUAL_SIDE_TTL_MS = 60 * 1000;
+const DUAL_SIDE_TTL_MS = 5 * 60 * 1000;
+const ACCOUNT_CACHE_TTL_MS = 10 * 1000;
+const ACCOUNT_HIGH_WEIGHT_TTL_MS = 30 * 1000;
+const OPEN_ORDERS_CACHE_TTL_MS = 30 * 1000;
+const USER_TRADES_CACHE_TTL_MS = 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15000;
 
 const BASE_URLS = {
@@ -35,6 +39,90 @@ const DEFAULT_CONFIG = {
 const timeOffsetCache = new Map();
 const exchangeInfoCache = new Map();
 const dualSideCache = new Map();
+const rateLimitUntilMap = new Map();
+const highWeightUntilMap = new Map();
+const accountCache = new Map();
+const accountInflight = new Map();
+const openOrdersCache = new Map();
+const userTradesCache = new Map();
+
+function invalidateAccountCaches(mode, market) {
+  if (!mode && !market) {
+    accountCache.clear();
+    openOrdersCache.clear();
+    userTradesCache.clear();
+    return;
+  }
+  const matches = (key) => {
+    const parts = key.split(':');
+    const kMarket = parts[0];
+    const kMode = parts[1];
+    if (market && kMarket !== market) return false;
+    if (mode && kMode !== mode) return false;
+    return true;
+  };
+  for (const k of accountCache.keys()) {
+    if (matches(k)) accountCache.delete(k);
+  }
+  for (const k of openOrdersCache.keys()) {
+    if (matches(k)) openOrdersCache.delete(k);
+  }
+  for (const k of userTradesCache.keys()) {
+    if (matches(k)) userTradesCache.delete(k);
+  }
+}
+
+function recordRateLimit(market, mode, res, data) {
+  const now = Date.now();
+  const fallbackMs = res.status === 418 ? 120_000 : 60_000;
+  const retryAfterHeader = res.headers?.get?.('retry-after');
+  const retryAfterSecHeader = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+  const retryAfterMs =
+    Number.isFinite(retryAfterSecHeader) && retryAfterSecHeader > 0
+      ? now + retryAfterSecHeader * 1000
+      : 0;
+
+  let bannedUntilMs = 0;
+  const msg = typeof data?.msg === 'string' ? data.msg : '';
+  const bannedMatch = msg.match(/banned until (\d{10,15})/i);
+  if (bannedMatch) {
+    const parsed = Number(bannedMatch[1]);
+    if (Number.isFinite(parsed) && parsed > now) {
+      bannedUntilMs = parsed;
+    }
+  }
+
+  const untilMs = Math.max(now + fallbackMs, retryAfterMs, bannedUntilMs);
+  const retryAfterSec = Math.max(1, Math.ceil((untilMs - now) / 1000));
+  const untilTimeStr = new Date(untilMs).toLocaleTimeString();
+  const reason =
+    res.status === 418 || bannedUntilMs > 0
+      ? `Binance ${market} IP banned until ${untilTimeStr} (${retryAfterSec}s cooldown).`
+      : `Binance ${market} API rate-limited until ${untilTimeStr} (${retryAfterSec}s cooldown).`;
+
+  rateLimitUntilMap.set(`${market}:${mode}`, { untilMs, reason });
+  return { untilMs, retryAfterSec, reason };
+}
+
+function assertNotRateLimited(market, mode) {
+  const key = `${market}:${mode}`;
+  const entry = rateLimitUntilMap.get(key);
+  if (!entry) return;
+  const now = Date.now();
+  if (entry.untilMs <= now) {
+    rateLimitUntilMap.delete(key);
+    return;
+  }
+  const retryAfterSec = Math.max(1, Math.ceil((entry.untilMs - now) / 1000));
+  const err = new Error(
+    `Binance ${market} API rate-limited/banned. Paused for ${retryAfterSec}s (until ${new Date(entry.untilMs).toLocaleTimeString()}).`
+  );
+  err.statusCode = 429;
+  err.binanceCode = -1003;
+  err.retryAfterSec = retryAfterSec;
+  err.retryAfterMs = entry.untilMs;
+  throw err;
+}
 
 function ensureDir() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -244,7 +332,15 @@ async function fetchWithTimeout(url, options = {}) {
   }
 }
 
-async function parseBinanceResponse(res) {
+async function parseBinanceResponse(res, market, mode) {
+  if (market && mode) {
+    const usedWeightRaw = res.headers?.get?.('x-mbx-used-weight-1m');
+    const usedWeight = usedWeightRaw ? Number(usedWeightRaw) : NaN;
+    if (market === 'futures' && Number.isFinite(usedWeight) && usedWeight >= 1800) {
+      highWeightUntilMap.set(`${market}:${mode}`, Date.now() + 20_000);
+    }
+  }
+
   const text = await res.text();
   let data = null;
   if (text) {
@@ -267,12 +363,18 @@ async function parseBinanceResponse(res) {
     err.binanceCode = code;
     err.binanceMsg = msg;
     err.payload = data;
+    if (market && mode && (res.status === 429 || res.status === 418 || code === -1003)) {
+      const info = recordRateLimit(market, mode, res, data);
+      err.retryAfterSec = info.retryAfterSec;
+      err.retryAfterMs = info.untilMs;
+    }
     throw err;
   }
   return data;
 }
 
 async function getTimeOffset(market, mode, forceRefresh = false) {
+  assertNotRateLimited(market, mode);
   const cacheKey = `${market}:${mode}`;
   const cached = timeOffsetCache.get(cacheKey);
   if (!forceRefresh && cached && Date.now() - cached.ts < TIME_OFFSET_TTL_MS) {
@@ -285,7 +387,7 @@ async function getTimeOffset(market, mode, forceRefresh = false) {
     const res = await fetchWithTimeout(`${baseUrl}${timePath}`, {
       headers: { Accept: 'application/json' },
     });
-    const data = await parseBinanceResponse(res);
+    const data = await parseBinanceResponse(res, market, mode);
     const localAfter = Date.now();
     const serverTime = Number(data?.serverTime);
     if (Number.isFinite(serverTime)) {
@@ -294,13 +396,17 @@ async function getTimeOffset(market, mode, forceRefresh = false) {
       timeOffsetCache.set(cacheKey, { offset, ts: Date.now() });
       return offset;
     }
-  } catch {
+  } catch (err) {
+    if (err?.binanceCode === -1003 || err?.statusCode === 429 || err?.statusCode === 418) {
+      throw err;
+    }
     // Fallback to 0 offset if time endpoint is unreachable
   }
   return cached?.offset ?? 0;
 }
 
 async function binancePublicRequest(market, mode, endpoint, params = {}) {
+  assertNotRateLimited(market, mode);
   const baseUrl = getBaseUrl(market, mode);
   const qs = buildQueryString(params);
   const url = `${baseUrl}${endpoint}${qs ? `?${qs}` : ''}`;
@@ -308,7 +414,7 @@ async function binancePublicRequest(market, mode, endpoint, params = {}) {
     method: 'GET',
     headers: { Accept: 'application/json' },
   });
-  return parseBinanceResponse(res);
+  return parseBinanceResponse(res, market, mode);
 }
 
 async function binanceSignedRequest({
@@ -326,6 +432,7 @@ async function binanceSignedRequest({
     err.statusCode = 400;
     throw err;
   }
+  assertNotRateLimited(market, mode);
   const baseUrl = getBaseUrl(market, mode);
   const offset = await getTimeOffset(market, mode, _retried);
   const fullParams = {
@@ -352,7 +459,7 @@ async function binanceSignedRequest({
 
   try {
     const res = await fetchWithTimeout(url, { method, headers, body });
-    return await parseBinanceResponse(res);
+    return await parseBinanceResponse(res, market, mode);
   } catch (err) {
     // Retry once on timestamp drift (-1021)
     if (!_retried && err?.binanceCode === -1021) {
@@ -644,6 +751,7 @@ function createBinanceTradeMiddleware() {
         };
         writeConfig(nextCfg);
         dualSideCache.clear();
+        invalidateAccountCaches();
         sendJson(res, 200, toPublicConfig(nextCfg));
         return;
       }
@@ -654,6 +762,7 @@ function createBinanceTradeMiddleware() {
         const nextCfg = { ...cur, apiKey: '', apiSecret: '' };
         writeConfig(nextCfg);
         dualSideCache.clear();
+        invalidateAccountCaches();
         sendJson(res, 200, toPublicConfig(nextCfg));
         return;
       }
@@ -785,240 +894,322 @@ function createBinanceTradeMiddleware() {
           ? normalizeMarket(searchParams.get('market'))
           : cfg.marketType;
         const activeSymbol = normalizeSymbol(searchParams.get('symbol') || '');
+        const force = searchParams.get('force') === '1';
+        const includeTrades = searchParams.get('includeTrades') === '1';
 
-        if (market === 'futures') {
-          const [acc, riskRes, openOrdersRes, algoOrdersRes, dualSidePosition] = await Promise.all([
-            binanceSignedRequest({
-              market: 'futures',
-              mode: cfg.mode,
-              apiKey: cfg.apiKey,
-              apiSecret: cfg.apiSecret,
-              method: 'GET',
-              endpoint: '/fapi/v2/account',
-            }),
-            binanceSignedRequest({
-              market: 'futures',
-              mode: cfg.mode,
-              apiKey: cfg.apiKey,
-              apiSecret: cfg.apiSecret,
-              method: 'GET',
-              endpoint: '/fapi/v2/positionRisk',
-            }),
-            binanceSignedRequest({
-              market: 'futures',
-              mode: cfg.mode,
-              apiKey: cfg.apiKey,
-              apiSecret: cfg.apiSecret,
-              method: 'GET',
-              endpoint: '/fapi/v1/openOrders',
-            }),
-            binanceSignedRequest({
-              market: 'futures',
-              mode: cfg.mode,
-              apiKey: cfg.apiKey,
-              apiSecret: cfg.apiSecret,
-              method: 'GET',
-              endpoint: '/fapi/v1/openAlgoOrders',
-            }).catch(() => []),
-            getDualSidePosition(cfg),
-          ]);
+        assertNotRateLimited(market, cfg.mode);
 
-          const positions = (Array.isArray(riskRes) ? riskRes : [])
-            .map((p) => {
-              const amt = Number(p.positionAmt ?? 0);
-              if (!Number.isFinite(amt) || Math.abs(amt) <= 0) return null;
-              const entryPrice = Number(p.entryPrice ?? 0);
-              const markPrice = Number(p.markPrice ?? entryPrice);
-              const unRealizedProfit = Number(p.unRealizedProfit ?? 0);
-              const leverage = Number(p.leverage ?? 1);
-              const isolatedMargin = Number(p.isolatedMargin ?? 0);
-              const notional = Math.abs(amt * markPrice);
-              const marginBase =
-                String(p.marginType || '').toLowerCase() === 'isolated' && isolatedMargin > 0
-                  ? isolatedMargin - unRealizedProfit
-                  : leverage > 0
-                  ? notional / leverage
-                  : 0;
-              const roe = marginBase > 0 ? (unRealizedProfit / marginBase) * 100 : 0;
-              return {
-                symbol: String(p.symbol),
-                side: amt > 0 ? 'buy' : 'sell',
-                positionSide: String(p.positionSide || 'BOTH'),
-                qty: Math.abs(amt),
-                entryPrice,
-                markPrice,
-                liquidationPrice: Number(p.liquidationPrice ?? 0),
-                unrealizedPnl: unRealizedProfit,
-                roe,
-                leverage,
-                marginType: String(p.marginType || 'cross').toUpperCase() === 'ISOLATED' ? 'ISOLATED' : 'CROSSED',
-                notional,
-                updateTime: Number(p.updateTime ?? Date.now()),
-              };
-            })
-            .filter(Boolean);
+        const apiKeyMask = maskApiKey(cfg.apiKey);
+        const accKey = `${market}:${cfg.mode}:${apiKeyMask}`;
+        const tradesKey = `${accKey}:${activeSymbol || '_all'}`;
+        const now = Date.now();
+        const highWeightUntil = highWeightUntilMap.get(`${market}:${cfg.mode}`) ?? 0;
+        const effectiveAccountTtl =
+          highWeightUntil > now ? ACCOUNT_HIGH_WEIGHT_TTL_MS : ACCOUNT_CACHE_TTL_MS;
 
-          const regularOrders = (Array.isArray(openOrdersRes) ? openOrdersRes : []).map((o) =>
-            normalizeFuturesOpenOrder(o, false)
-          );
-          const rawAlgoList = Array.isArray(algoOrdersRes)
-            ? algoOrdersRes
-            : Array.isArray(algoOrdersRes?.orders)
-            ? algoOrdersRes.orders
-            : [];
-          const algoOrders = rawAlgoList.map((o) => normalizeFuturesOpenOrder(o, true));
-          const openOrders = [...regularOrders, ...algoOrders].sort((a, b) => b.time - a.time);
+        const cachedAcc = accountCache.get(accKey);
+        const cachedTradesPre = userTradesCache.get(tradesKey);
+        const hasFreshTrades =
+          cachedTradesPre && now - cachedTradesPre.ts < USER_TRADES_CACHE_TTL_MS;
 
-          // Collect recent trades for activeSymbol + open position symbols (max 3 calls)
-          const tradeSymbols = new Set();
-          if (activeSymbol && !activeSymbol.includes('=') && !activeSymbol.startsWith('^')) {
-            tradeSymbols.add(activeSymbol);
-          }
-          for (const pos of positions) tradeSymbols.add(pos.symbol);
-          for (const ord of openOrders) tradeSymbols.add(ord.symbol);
-          const tradeTargets = Array.from(tradeSymbols).slice(0, 3);
+        if (
+          !force &&
+          cachedAcc &&
+          now - cachedAcc.ts < effectiveAccountTtl &&
+          (!includeTrades || hasFreshTrades)
+        ) {
+          sendJson(res, 200, cachedAcc.snapshot);
+          return;
+        }
 
-          const tradeResults = await Promise.all(
-            tradeTargets.map((sym) =>
+        if (!force && accountInflight.has(accKey)) {
+          const snapshot = await accountInflight.get(accKey);
+          sendJson(res, 200, snapshot);
+          return;
+        }
+
+        const loadSnapshot = async () => {
+          const loadNow = Date.now();
+          if (market === 'futures') {
+            const cachedOrders = openOrdersCache.get(accKey);
+            const needOrders =
+              force || !cachedOrders || loadNow - cachedOrders.ts >= OPEN_ORDERS_CACHE_TTL_MS;
+
+            const [acc, riskRes, openOrders, dualSidePosition] = await Promise.all([
               binanceSignedRequest({
                 market: 'futures',
                 mode: cfg.mode,
                 apiKey: cfg.apiKey,
                 apiSecret: cfg.apiSecret,
                 method: 'GET',
-                endpoint: '/fapi/v1/userTrades',
-                params: { symbol: sym, limit: 25 },
-              }).catch(() => [])
-            )
-          );
-          const trades = tradeResults
-            .flat()
-            .filter((t) => t && t.id !== undefined)
-            .map((t) => ({
-              id: String(t.id),
-              symbol: String(t.symbol),
-              side: String(t.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy',
-              qty: Number(t.qty ?? 0),
-              price: Number(t.price ?? 0),
-              realizedPnl: Number(t.realizedPnl ?? 0),
-              commission: Number(t.commission ?? 0),
-              commissionAsset: String(t.commissionAsset || 'USDT'),
-              time: Number(t.time ?? Date.now()),
-            }))
-            .sort((a, b) => b.time - a.time)
-            .slice(0, 60);
-
-          const availableBalance = Number(acc?.availableBalance ?? 0);
-          const walletBalance = Number(acc?.totalWalletBalance ?? 0);
-          const unrealizedPnl = Number(acc?.totalUnrealizedProfit ?? 0);
-          const equity = Number(acc?.totalMarginBalance ?? walletBalance + unrealizedPnl);
-
-          sendJson(res, 200, {
-            market: 'futures',
-            mode: cfg.mode,
-            availableBalance,
-            walletBalance,
-            unrealizedPnl,
-            equity,
-            dualSidePosition,
-            positions,
-            openOrders,
-            trades,
-            balances: [],
-            updatedAt: Date.now(),
-          });
-          return;
-        }
-
-        // Spot account
-        const [acc, openOrdersRes, tradesRes] = await Promise.all([
-          binanceSignedRequest({
-            market: 'spot',
-            mode: cfg.mode,
-            apiKey: cfg.apiKey,
-            apiSecret: cfg.apiSecret,
-            method: 'GET',
-            endpoint: '/api/v3/account',
-          }),
-          binanceSignedRequest({
-            market: 'spot',
-            mode: cfg.mode,
-            apiKey: cfg.apiKey,
-            apiSecret: cfg.apiSecret,
-            method: 'GET',
-            endpoint: '/api/v3/openOrders',
-          }),
-          activeSymbol
-            ? binanceSignedRequest({
-                market: 'spot',
+                endpoint: '/fapi/v2/account',
+              }),
+              binanceSignedRequest({
+                market: 'futures',
                 mode: cfg.mode,
                 apiKey: cfg.apiKey,
                 apiSecret: cfg.apiSecret,
                 method: 'GET',
-                endpoint: '/api/v3/myTrades',
-                params: { symbol: activeSymbol, limit: 30 },
-              }).catch(() => [])
-            : Promise.resolve([]),
-        ]);
+                endpoint: '/fapi/v2/positionRisk',
+              }),
+              needOrders
+                ? Promise.all([
+                    binanceSignedRequest({
+                      market: 'futures',
+                      mode: cfg.mode,
+                      apiKey: cfg.apiKey,
+                      apiSecret: cfg.apiSecret,
+                      method: 'GET',
+                      endpoint: '/fapi/v1/openOrders',
+                    }),
+                    binanceSignedRequest({
+                      market: 'futures',
+                      mode: cfg.mode,
+                      apiKey: cfg.apiKey,
+                      apiSecret: cfg.apiSecret,
+                      method: 'GET',
+                      endpoint: '/fapi/v1/openAlgoOrders',
+                    }).catch(() => []),
+                  ]).then(([openOrdersRes, algoOrdersRes]) => {
+                    const regularOrders = (Array.isArray(openOrdersRes) ? openOrdersRes : []).map((o) =>
+                      normalizeFuturesOpenOrder(o, false)
+                    );
+                    const rawAlgoList = Array.isArray(algoOrdersRes)
+                      ? algoOrdersRes
+                      : Array.isArray(algoOrdersRes?.orders)
+                      ? algoOrdersRes.orders
+                      : [];
+                    const algoOrders = rawAlgoList.map((o) => normalizeFuturesOpenOrder(o, true));
+                    const merged = [...regularOrders, ...algoOrders].sort((a, b) => b.time - a.time);
+                    openOrdersCache.set(accKey, { orders: merged, ts: Date.now() });
+                    return merged;
+                  })
+                : Promise.resolve(cachedOrders.orders),
+              getDualSidePosition(cfg),
+            ]);
 
-        const balances = (Array.isArray(acc?.balances) ? acc.balances : [])
-          .map((b) => ({
-            asset: String(b.asset),
-            free: Number(b.free ?? 0),
-            locked: Number(b.locked ?? 0),
-          }))
-          .filter((b) => b.free > 0 || b.locked > 0)
-          .sort((a, b) => (a.asset === 'USDT' ? -1 : b.asset === 'USDT' ? 1 : b.free + b.locked - (a.free + a.locked)));
+            const positions = (Array.isArray(riskRes) ? riskRes : [])
+              .map((p) => {
+                const amt = Number(p.positionAmt ?? 0);
+                if (!Number.isFinite(amt) || Math.abs(amt) <= 0) return null;
+                const entryPrice = Number(p.entryPrice ?? 0);
+                const markPrice = Number(p.markPrice ?? entryPrice);
+                const unRealizedProfit = Number(p.unRealizedProfit ?? 0);
+                const leverage = Number(p.leverage ?? 1);
+                const isolatedMargin = Number(p.isolatedMargin ?? 0);
+                const notional = Math.abs(amt * markPrice);
+                const marginBase =
+                  String(p.marginType || '').toLowerCase() === 'isolated' && isolatedMargin > 0
+                    ? isolatedMargin - unRealizedProfit
+                    : leverage > 0
+                    ? notional / leverage
+                    : 0;
+                const roe = marginBase > 0 ? (unRealizedProfit / marginBase) * 100 : 0;
+                return {
+                  symbol: String(p.symbol),
+                  side: amt > 0 ? 'buy' : 'sell',
+                  positionSide: String(p.positionSide || 'BOTH'),
+                  qty: Math.abs(amt),
+                  entryPrice,
+                  markPrice,
+                  liquidationPrice: Number(p.liquidationPrice ?? 0),
+                  unrealizedPnl: unRealizedProfit,
+                  roe,
+                  leverage,
+                  marginType: String(p.marginType || 'cross').toUpperCase() === 'ISOLATED' ? 'ISOLATED' : 'CROSSED',
+                  notional,
+                  updateTime: Number(p.updateTime ?? Date.now()),
+                };
+              })
+              .filter(Boolean);
 
-        const usdt = balances.find((b) => b.asset === 'USDT');
-        const availableBalance = usdt ? usdt.free : 0;
-        const walletBalance = usdt ? usdt.free + usdt.locked : 0;
+            const cachedTrades = userTradesCache.get(tradesKey);
+            const needTrades =
+              (includeTrades || !cachedTrades) &&
+              (force || !cachedTrades || Date.now() - cachedTrades.ts >= USER_TRADES_CACHE_TTL_MS);
 
-        const openOrders = (Array.isArray(openOrdersRes) ? openOrdersRes : [])
-          .map((o) => ({
-            id: String(o.orderId),
-            orderId: String(o.orderId),
-            isAlgo: false,
-            symbol: String(o.symbol),
-            side: String(o.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy',
-            type: String(o.type || 'LIMIT'),
-            qty: Number(o.origQty ?? 0),
-            price: Number(o.price ?? 0) > 0 ? Number(o.price) : Number(o.stopPrice ?? 0),
-            stopPrice: Number(o.stopPrice ?? 0) > 0 ? Number(o.stopPrice) : undefined,
-            reduceOnly: false,
-            status: String(o.status || 'NEW'),
-            time: Number(o.time ?? Date.now()),
-          }))
-          .sort((a, b) => b.time - a.time);
+            let trades = cachedTrades?.trades ?? [];
+            if (needTrades) {
+              // Collect recent trades for activeSymbol + open position symbols (max 3 calls)
+              const tradeSymbols = new Set();
+              if (activeSymbol && !activeSymbol.includes('=') && !activeSymbol.startsWith('^')) {
+                tradeSymbols.add(activeSymbol);
+              }
+              for (const pos of positions) tradeSymbols.add(pos.symbol);
+              for (const ord of openOrders) tradeSymbols.add(ord.symbol);
+              const tradeTargets = Array.from(tradeSymbols).slice(0, 3);
 
-        const trades = (Array.isArray(tradesRes) ? tradesRes : [])
-          .map((t) => ({
-            id: String(t.id),
-            symbol: String(t.symbol),
-            side: t.isBuyer ? 'buy' : 'sell',
-            qty: Number(t.qty ?? 0),
-            price: Number(t.price ?? 0),
-            realizedPnl: 0,
-            commission: Number(t.commission ?? 0),
-            commissionAsset: String(t.commissionAsset || ''),
-            time: Number(t.time ?? Date.now()),
-          }))
-          .sort((a, b) => b.time - a.time);
+              const tradeResults = await Promise.all(
+                tradeTargets.map((sym) =>
+                  binanceSignedRequest({
+                    market: 'futures',
+                    mode: cfg.mode,
+                    apiKey: cfg.apiKey,
+                    apiSecret: cfg.apiSecret,
+                    method: 'GET',
+                    endpoint: '/fapi/v1/userTrades',
+                    params: { symbol: sym, limit: 25 },
+                  }).catch(() => [])
+                )
+              );
+              trades = tradeResults
+                .flat()
+                .filter((t) => t && t.id !== undefined)
+                .map((t) => ({
+                  id: String(t.id),
+                  symbol: String(t.symbol),
+                  side: String(t.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy',
+                  qty: Number(t.qty ?? 0),
+                  price: Number(t.price ?? 0),
+                  realizedPnl: Number(t.realizedPnl ?? 0),
+                  commission: Number(t.commission ?? 0),
+                  commissionAsset: String(t.commissionAsset || 'USDT'),
+                  time: Number(t.time ?? Date.now()),
+                }))
+                .sort((a, b) => b.time - a.time)
+                .slice(0, 60);
+              userTradesCache.set(tradesKey, { trades, ts: Date.now() });
+            }
 
-        sendJson(res, 200, {
-          market: 'spot',
-          mode: cfg.mode,
-          availableBalance,
-          walletBalance,
-          unrealizedPnl: 0,
-          equity: walletBalance,
-          dualSidePosition: false,
-          positions: [],
-          openOrders,
-          trades,
-          balances,
-          updatedAt: Date.now(),
+            const availableBalance = Number(acc?.availableBalance ?? 0);
+            const walletBalance = Number(acc?.totalWalletBalance ?? 0);
+            const unrealizedPnl = Number(acc?.totalUnrealizedProfit ?? 0);
+            const equity = Number(acc?.totalMarginBalance ?? walletBalance + unrealizedPnl);
+
+            const snapshot = {
+              market: 'futures',
+              mode: cfg.mode,
+              availableBalance,
+              walletBalance,
+              unrealizedPnl,
+              equity,
+              dualSidePosition,
+              positions,
+              openOrders,
+              trades,
+              balances: [],
+              updatedAt: Date.now(),
+            };
+            accountCache.set(accKey, { snapshot, ts: Date.now() });
+            return snapshot;
+          }
+
+          // Spot account
+          const cachedOrders = openOrdersCache.get(accKey);
+          const needOrders =
+            force || !cachedOrders || loadNow - cachedOrders.ts >= OPEN_ORDERS_CACHE_TTL_MS;
+          const cachedTrades = userTradesCache.get(tradesKey);
+          const needTrades =
+            (includeTrades || !cachedTrades) &&
+            (force || !cachedTrades || loadNow - cachedTrades.ts >= USER_TRADES_CACHE_TTL_MS);
+
+          const [acc, openOrders, trades] = await Promise.all([
+            binanceSignedRequest({
+              market: 'spot',
+              mode: cfg.mode,
+              apiKey: cfg.apiKey,
+              apiSecret: cfg.apiSecret,
+              method: 'GET',
+              endpoint: '/api/v3/account',
+            }),
+            needOrders
+              ? binanceSignedRequest({
+                  market: 'spot',
+                  mode: cfg.mode,
+                  apiKey: cfg.apiKey,
+                  apiSecret: cfg.apiSecret,
+                  method: 'GET',
+                  endpoint: '/api/v3/openOrders',
+                }).then((openOrdersRes) => {
+                  const mapped = (Array.isArray(openOrdersRes) ? openOrdersRes : [])
+                    .map((o) => ({
+                      id: String(o.orderId),
+                      orderId: String(o.orderId),
+                      isAlgo: false,
+                      symbol: String(o.symbol),
+                      side: String(o.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy',
+                      type: String(o.type || 'LIMIT'),
+                      qty: Number(o.origQty ?? 0),
+                      price: Number(o.price ?? 0) > 0 ? Number(o.price) : Number(o.stopPrice ?? 0),
+                      stopPrice: Number(o.stopPrice ?? 0) > 0 ? Number(o.stopPrice) : undefined,
+                      reduceOnly: false,
+                      status: String(o.status || 'NEW'),
+                      time: Number(o.time ?? Date.now()),
+                    }))
+                    .sort((a, b) => b.time - a.time);
+                  openOrdersCache.set(accKey, { orders: mapped, ts: Date.now() });
+                  return mapped;
+                })
+              : Promise.resolve(cachedOrders.orders),
+            needTrades
+              ? (activeSymbol
+                  ? binanceSignedRequest({
+                      market: 'spot',
+                      mode: cfg.mode,
+                      apiKey: cfg.apiKey,
+                      apiSecret: cfg.apiSecret,
+                      method: 'GET',
+                      endpoint: '/api/v3/myTrades',
+                      params: { symbol: activeSymbol, limit: 30 },
+                    }).catch(() => [])
+                  : Promise.resolve([])
+                ).then((tradesRes) => {
+                  const mapped = (Array.isArray(tradesRes) ? tradesRes : [])
+                    .map((t) => ({
+                      id: String(t.id),
+                      symbol: String(t.symbol),
+                      side: t.isBuyer ? 'buy' : 'sell',
+                      qty: Number(t.qty ?? 0),
+                      price: Number(t.price ?? 0),
+                      realizedPnl: 0,
+                      commission: Number(t.commission ?? 0),
+                      commissionAsset: String(t.commissionAsset || ''),
+                      time: Number(t.time ?? Date.now()),
+                    }))
+                    .sort((a, b) => b.time - a.time);
+                  userTradesCache.set(tradesKey, { trades: mapped, ts: Date.now() });
+                  return mapped;
+                })
+              : Promise.resolve(cachedTrades?.trades ?? []),
+          ]);
+
+          const balances = (Array.isArray(acc?.balances) ? acc.balances : [])
+            .map((b) => ({
+              asset: String(b.asset),
+              free: Number(b.free ?? 0),
+              locked: Number(b.locked ?? 0),
+            }))
+            .filter((b) => b.free > 0 || b.locked > 0)
+            .sort((a, b) => (a.asset === 'USDT' ? -1 : b.asset === 'USDT' ? 1 : b.free + b.locked - (a.free + a.locked)));
+
+          const usdt = balances.find((b) => b.asset === 'USDT');
+          const availableBalance = usdt ? usdt.free : 0;
+          const walletBalance = usdt ? usdt.free + usdt.locked : 0;
+
+          const snapshot = {
+            market: 'spot',
+            mode: cfg.mode,
+            availableBalance,
+            walletBalance,
+            unrealizedPnl: 0,
+            equity: walletBalance,
+            dualSidePosition: false,
+            positions: [],
+            openOrders,
+            trades,
+            balances,
+            updatedAt: Date.now(),
+          };
+          accountCache.set(accKey, { snapshot, ts: Date.now() });
+          return snapshot;
+        };
+
+        const inflightPromise = loadSnapshot().finally(() => {
+          accountInflight.delete(accKey);
         });
+        accountInflight.set(accKey, inflightPromise);
+        const snapshot = await inflightPromise;
+        sendJson(res, 200, snapshot);
         return;
       }
 
@@ -1182,6 +1373,7 @@ function createBinanceTradeMiddleware() {
             else warnings.push(`SL failed: ${slRes.error}`);
           }
 
+          invalidateAccountCaches(cfg.mode, 'futures');
           sendJson(res, 200, {
             ok: true,
             market: 'futures',
@@ -1317,6 +1509,7 @@ function createBinanceTradeMiddleware() {
           }
         }
 
+        invalidateAccountCaches(cfg.mode, 'spot');
         sendJson(res, 200, {
           ok: true,
           market: 'spot',
@@ -1423,6 +1616,7 @@ function createBinanceTradeMiddleware() {
           }).catch(() => null);
         }
 
+        invalidateAccountCaches(cfg.mode, 'futures');
         sendJson(res, 200, { ok: true, order });
         return;
       }
@@ -1455,6 +1649,7 @@ function createBinanceTradeMiddleware() {
             endpoint: '/fapi/v1/algoOrder',
             params: { symbol, algoId },
           });
+          invalidateAccountCaches(cfg.mode, 'futures');
           sendJson(res, 200, { ok: true, data });
           return;
         }
@@ -1474,6 +1669,7 @@ function createBinanceTradeMiddleware() {
           endpoint,
           params: { symbol, orderId },
         });
+        invalidateAccountCaches(cfg.mode, market);
         sendJson(res, 200, { ok: true, data });
         return;
       }
@@ -1484,9 +1680,14 @@ function createBinanceTradeMiddleware() {
         typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
           ? err.statusCode
           : 500;
+      if (err?.retryAfterSec) {
+        res.setHeader('Retry-After', String(err.retryAfterSec));
+      }
       sendJson(res, status, {
         error: String(err?.message || 'Binance trade proxy error'),
         code: err?.binanceCode,
+        retryAfterSec: err?.retryAfterSec,
+        retryAfterMs: err?.retryAfterMs,
       });
     }
   };

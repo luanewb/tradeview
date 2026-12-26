@@ -467,6 +467,7 @@ interface TradeStore {
   binanceAccount: BinanceAccountSnapshot | null;
   binanceLoading: boolean;
   binanceError: string | null;
+  binanceRateLimitedUntil: number | null;
   balance: number;
   realizedPnl: number;
   positions: PaperPosition[];
@@ -637,7 +638,10 @@ interface TradeStore {
   setPositionOrderSettings: (patch: Partial<PositionOrderSettings>) => void;
   setBinanceConfig: (cfg: BinanceConfigStatus | null) => void;
   loadBinanceConfig: () => Promise<BinanceConfigStatus | null>;
-  refreshBinanceAccount: (symbol?: string) => Promise<BinanceAccountSnapshot | null>;
+  refreshBinanceAccount: (
+    symbol?: string,
+    options?: { includeTrades?: boolean; force?: boolean }
+  ) => Promise<BinanceAccountSnapshot | null>;
   placeOrder: (params: {
     symbol: string;
     side: OrderSide;
@@ -978,6 +982,7 @@ export const useTradeStore = create<TradeStore>()(
       binanceAccount: null,
       binanceLoading: false,
       binanceError: null,
+      binanceRateLimitedUntil: null,
       balance: INITIAL_BALANCE,
       realizedPnl: 0,
       positions: [],
@@ -2685,14 +2690,29 @@ export const useTradeStore = create<TradeStore>()(
           return null;
         }
       },
-      refreshBinanceAccount: async (symbol) => {
+      refreshBinanceAccount: async (symbol, options) => {
         const state = get();
+        if (state.binanceRateLimitedUntil && Date.now() < state.binanceRateLimitedUntil) {
+          const waitSec = Math.max(1, Math.ceil((state.binanceRateLimitedUntil - Date.now()) / 1000));
+          set({
+            binanceLoading: false,
+            binanceError: `Binance API paused (${waitSec}s remaining until ${new Date(
+              state.binanceRateLimitedUntil
+            ).toLocaleTimeString()}).`,
+          });
+          return null;
+        }
         let cfg = state.binanceConfig;
         if (!cfg) {
           cfg = await state.loadBinanceConfig();
         }
         if (!cfg?.configured) {
-          set({ binanceAccount: null, binanceLoading: false, binanceError: null });
+          set({
+            binanceAccount: null,
+            binanceLoading: false,
+            binanceError: null,
+            binanceRateLimitedUntil: null,
+          });
           return null;
         }
         const market = state.positionOrderSettings.marketType || cfg.marketType;
@@ -2705,12 +2725,46 @@ export const useTradeStore = create<TradeStore>()(
             : undefined;
         set({ binanceLoading: true, binanceError: null });
         try {
-          const snap = await fetchBinanceAccount(market, cleanSym);
-          set({ binanceAccount: snap, binanceLoading: false, binanceError: null });
+          const snap = await fetchBinanceAccount(market, cleanSym, options);
+          set({
+            binanceAccount: snap,
+            binanceLoading: false,
+            binanceError: null,
+            binanceRateLimitedUntil: null,
+          });
           return snap;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Failed to load Binance account';
-          set({ binanceLoading: false, binanceError: msg });
+          const reqErr = err as {
+            status?: number;
+            code?: number;
+            retryAfterSec?: number;
+            retryAfterMs?: number;
+          };
+          const now = Date.now();
+          let untilMs: number | null = null;
+          if (typeof reqErr?.retryAfterMs === 'number' && reqErr.retryAfterMs > now) {
+            untilMs = reqErr.retryAfterMs;
+          } else if (typeof reqErr?.retryAfterSec === 'number' && reqErr.retryAfterSec > 0) {
+            untilMs = now + reqErr.retryAfterSec * 1000;
+          } else {
+            const match = msg.match(/banned until (\d{10,15})/i);
+            if (match) {
+              const parsed = Number(match[1]);
+              if (Number.isFinite(parsed) && parsed > now) untilMs = parsed;
+            } else if (
+              reqErr?.status === 429 ||
+              reqErr?.status === 418 ||
+              reqErr?.code === -1003
+            ) {
+              untilMs = now + (reqErr?.status === 418 ? 120_000 : 60_000);
+            }
+          }
+          set({
+            binanceLoading: false,
+            binanceError: msg,
+            binanceRateLimitedUntil: untilMs,
+          });
           return null;
         }
       },
@@ -2822,6 +2876,7 @@ export const useTradeStore = create<TradeStore>()(
       binanceAccount: null,
       binanceLoading: false,
       binanceError: null,
+      binanceRateLimitedUntil: null,
       balance: INITIAL_BALANCE,
           realizedPnl: 0,
           positions: [],
@@ -3135,6 +3190,7 @@ export const useTradeStore = create<TradeStore>()(
       binanceAccount: null,
       binanceLoading: false,
       binanceError: null,
+      binanceRateLimitedUntil: null,
       balance: INITIAL_BALANCE,
           realizedPnl: 0,
           positions: [],

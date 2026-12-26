@@ -39,6 +39,7 @@ export const TradingPanel: React.FC = () => {
     binanceAccount,
     binanceLoading,
     binanceError,
+    binanceRateLimitedUntil,
     refreshBinanceAccount,
     setApiSettingsModalOpen,
     pushNotification,
@@ -69,14 +70,64 @@ export const TradingPanel: React.FC = () => {
   // Poll Binance account periodically while Binance mode is active and configured
   useEffect(() => {
     if (!isBinance || !binanceConfig?.configured) return;
-    void refreshBinanceAccount(activePane.symbol);
-    const intervalMs = bottomPanelOpen ? 5000 : 12000;
-    const timer = window.setInterval(() => {
-      void refreshBinanceAccount(activePane.symbol);
-    }, intervalMs);
-    return () => window.clearInterval(timer);
+
+    const shouldSkipAutoPoll = () => {
+      if (typeof document !== 'undefined' && document.hidden) return true;
+      const until = useTradeStore.getState().binanceRateLimitedUntil;
+      return Boolean(until && Date.now() < until);
+    };
+
+    const runPoll = () => {
+      if (shouldSkipAutoPoll()) return;
+      const st = useTradeStore.getState();
+      void refreshBinanceAccount(activePane.symbol, {
+        includeTrades: st.bottomPanelOpen && st.bottomPanelTab === 'history',
+      });
+    };
+
+    if (!binanceRateLimitedUntil || Date.now() >= binanceRateLimitedUntil) {
+      runPoll();
+    }
+
+    const intervalMs = bottomPanelOpen ? 15000 : 45000;
+    const timer = window.setInterval(runPoll, intervalMs);
+
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        runPoll();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isBinance, binanceConfig?.configured, binanceConfig?.mode, activeMarket, activePane.symbol, bottomPanelOpen]);
+  }, [
+    isBinance,
+    binanceConfig?.configured,
+    binanceConfig?.mode,
+    activeMarket,
+    activePane.symbol,
+    bottomPanelOpen,
+  ]);
+
+  // Load trade history when user explicitly opens the History tab
+  useEffect(() => {
+    if (!isBinance || !binanceConfig?.configured || !bottomPanelOpen || bottomPanelTab !== 'history') {
+      return;
+    }
+    if (binanceRateLimitedUntil && Date.now() < binanceRateLimitedUntil) return;
+    if ((binanceAccount?.trades?.length ?? 0) === 0) {
+      void refreshBinanceAccount(activePane.symbol, { includeTrades: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isBinance, binanceConfig?.configured, bottomPanelOpen, bottomPanelTab]);
 
   const activeStrategyLabel = useMemo(() => {
     for (const ind of activePane.indicators) {
@@ -143,7 +194,7 @@ export const TradingPanel: React.FC = () => {
       await closeBinancePosition({ symbol: sym, positionSide, cancelOpenOrders: true });
       playChime('order');
       pushNotification(`Closed Binance position · ${sym}`, 'Market close submitted.', 'order');
-      void refreshBinanceAccount(sym);
+      void refreshBinanceAccount(sym, { force: true });
     } catch (err) {
       pushNotification(
         `Close failed · ${sym}`,
@@ -171,7 +222,7 @@ export const TradingPanel: React.FC = () => {
         algoId: ord.isAlgo ? ord.algoId : undefined,
       });
       pushNotification(`Canceled Binance order · ${ord.symbol}`, `ID ${ord.id}`, 'info');
-      void refreshBinanceAccount(ord.symbol);
+      void refreshBinanceAccount(ord.symbol, { force: true });
     } catch (err) {
       pushNotification(
         `Cancel failed · ${ord.symbol}`,
@@ -261,7 +312,9 @@ export const TradingPanel: React.FC = () => {
               onClick={() => {
                 setTradingBroker('binance');
                 if (!bottomPanelOpen) setBottomPanelOpen(true);
-                void refreshBinanceAccount(activePane.symbol);
+                void refreshBinanceAccount(activePane.symbol, {
+                  includeTrades: bottomPanelTab === 'history',
+                });
               }}
               data-testid="broker-tab-binance"
             >
@@ -355,7 +408,12 @@ export const TradingPanel: React.FC = () => {
               <>
                 <button
                   className="tv-btn h-[30px] w-[30px] rounded-[6px]"
-                  onClick={() => void refreshBinanceAccount(activePane.symbol)}
+                  onClick={() =>
+                    void refreshBinanceAccount(activePane.symbol, {
+                      force: true,
+                      includeTrades: bottomPanelTab === 'history',
+                    })
+                  }
                   title="Refresh Binance account"
                 >
                   <RefreshCw size={13} className={binanceLoading ? 'animate-spin' : ''} />

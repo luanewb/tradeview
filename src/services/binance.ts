@@ -4,6 +4,7 @@ export {
   fetchExchangeSymbols,
   fetchKlines,
   generateDemoCandles,
+  getBinanceRateLimitInfo,
   getCachedExchangeSymbols,
   getMt5BridgeStatus,
   getSymbolInfo,

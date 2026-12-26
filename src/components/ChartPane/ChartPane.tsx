@@ -246,7 +246,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       setBottomPanelOpen,
       setBottomPanelTab,
       setDemoMode,
-      isDemoMode,
     } = useTradeStore(
       useShallow((s) => ({
         theme: s.theme,
@@ -273,7 +272,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         setBottomPanelOpen: s.setBottomPanelOpen,
         setBottomPanelTab: s.setBottomPanelTab,
         setDemoMode: s.setDemoMode,
-        isDemoMode: s.isDemoMode,
       }))
     );
 
@@ -309,6 +307,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const subMarkersPluginsRef = useRef<ISeriesMarkersPluginApi<Time>[]>([]);
     const priceLinesRef = useRef<IPriceLine[]>([]);
     const candlesRef = useRef<Candle[]>([]);
+    const isDemoRef = useRef(false);
     const lastAlertEvalRef = useRef<number>(0);
     const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
     const lastCandleRef = useRef<Candle | null>(null);
@@ -337,6 +336,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const volRef = useRef<HTMLSpanElement>(null);
 
     const [loading, setLoading] = useState(true);
+    const [paneIsDemo, setPaneIsDemo] = useState(false);
+    const [demoReason, setDemoReason] = useState<string | null>(null);
     const [activeExchange, setActiveExchange] = useState<string>(symbolInfo.exchange);
     const [lastCandle, setLastCandle] = useState<Candle | null>(null);
     const [prevClose, setPrevClose] = useState<number | null>(null);
@@ -2004,8 +2005,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         else setQuickQty('1000');
       }
 
-      fetchKlines(pane.symbol, pane.interval, 500).then(({ candles, isDemo, activeExchange: resolvedExchange }) => {
+      fetchKlines(pane.symbol, pane.interval, 500).then(({ candles, isDemo, activeExchange: resolvedExchange, demoReason: resolvedDemoReason }) => {
         if (cancelled || !chartRef.current) return;
+        isDemoRef.current = isDemo;
+        setPaneIsDemo(isDemo);
+        setDemoReason(resolvedDemoReason ?? null);
         setDemoMode(isDemo);
         setActiveExchange(resolvedExchange ?? symbolInfo.exchange);
         candlesRef.current = candles;
@@ -2066,7 +2070,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       });
 
       const unsub = klineWS.subscribe(pane.symbol, pane.interval, (liveCandle) => {
-        if (cancelled || !mainSeriesRef.current || candlesRef.current.length === 0) return;
+        if (cancelled || !mainSeriesRef.current || candlesRef.current.length === 0 || isDemoRef.current) return;
         const arr = candlesRef.current;
         const last = arr[arr.length - 1];
         if (liveCandle.time < last.time) return;
@@ -2684,15 +2688,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 <span
                   className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full"
                   style={{
-                    backgroundColor: isDemoMode
+                    backgroundColor: paneIsDemo
                       ? 'rgba(255, 152, 0, 0.2)'
                       : 'rgba(34, 171, 148, 0.2)',
                   }}
-                  title={isDemoMode ? 'Simulated fallback data' : `Live ${activeExchange} feed`}
+                  title={paneIsDemo ? (demoReason ?? 'Simulated fallback data') : `Live ${activeExchange} feed`}
                 >
                   <span
                     className="h-[7px] w-[7px] rounded-full"
-                    style={{ backgroundColor: isDemoMode ? '#FF9800' : '#089981' }}
+                    style={{ backgroundColor: paneIsDemo ? '#FF9800' : '#089981' }}
                   />
                 </span>
               </div>
@@ -2979,15 +2983,16 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             );
           })}
 
-          {prevClose !== null && isDemoMode && (
+          {prevClose !== null && paneIsDemo && (
             <div
               className="pointer-events-none absolute right-[86px] top-2 z-20 rounded px-1.5 py-0.5 text-[10px] font-medium"
               style={{
                 backgroundColor: 'rgba(255, 152, 0, 0.16)',
                 color: '#FF9800',
               }}
+              title={demoReason ?? 'Simulated fallback data'}
             >
-              Demo Feed
+              {demoReason ? `Demo Feed · ${demoReason}` : 'Demo Feed'}
             </div>
           )}
 

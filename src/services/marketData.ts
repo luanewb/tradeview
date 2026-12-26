@@ -746,7 +746,82 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 10000): Promise<
   }
 }
 
+export type BinanceRateLimitSource = 'fapi' | 'dapi' | 'spot';
+
+export interface BinanceRateLimitState {
+  untilMs: number;
+  reason: string;
+}
+
+const binanceRateLimitMap = new Map<BinanceRateLimitSource, BinanceRateLimitState>();
+
+class BinanceRateLimitError extends Error {
+  readonly untilMs: number;
+  readonly reason: string;
+
+  constructor(reason: string, untilMs: number) {
+    super(reason);
+    this.name = 'BinanceRateLimitError';
+    this.untilMs = untilMs;
+    this.reason = reason;
+  }
+}
+
+export function getBinanceRateLimitInfo(
+  source: BinanceRateLimitSource
+): BinanceRateLimitState | null {
+  const entry = binanceRateLimitMap.get(source);
+  if (!entry) return null;
+  if (entry.untilMs <= Date.now()) {
+    binanceRateLimitMap.delete(source);
+    return null;
+  }
+  return entry;
+}
+
+function recordBinanceRestRateLimit(
+  source: BinanceRateLimitSource,
+  res: Response,
+  bodyText: string
+): BinanceRateLimitError {
+  const now = Date.now();
+  const fallbackMs = res.status === 418 ? 120_000 : 60_000;
+  const retryAfterHeader = res.headers.get('retry-after');
+  const retryAfterSecHeader = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+  const retryAfterMs =
+    Number.isFinite(retryAfterSecHeader) && retryAfterSecHeader > 0
+      ? now + retryAfterSecHeader * 1000
+      : 0;
+
+  let bannedUntilMs = 0;
+  const match = bodyText.match(/banned until (\d{10,15})/i);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed > now) {
+      bannedUntilMs = parsed;
+    }
+  }
+
+  const untilMs = Math.max(now + fallbackMs, retryAfterMs, bannedUntilMs);
+  const label = source === 'fapi' ? 'Futures' : source === 'dapi' ? 'COIN-M' : 'Spot';
+  const untilTimeStr = new Date(untilMs).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const reason =
+    res.status === 418 || bannedUntilMs > 0
+      ? `Binance ${label} IP banned until ${untilTimeStr}`
+      : `Binance ${label} rate-limited until ${untilTimeStr}`;
+
+  binanceRateLimitMap.set(source, { untilMs, reason });
+  return new BinanceRateLimitError(reason, untilMs);
+}
+
 async function fetchSpotWithFallback(path: string, timeoutMs = 10000): Promise<Response> {
+  const activeLimit = getBinanceRateLimitInfo('spot');
+  if (activeLimit) {
+    throw new BinanceRateLimitError(activeLimit.reason, activeLimit.untilMs);
+  }
   let lastError: unknown;
   for (const base of SPOT_REST_BASES) {
     const controller = new AbortController();
@@ -758,9 +833,16 @@ async function fetchSpotWithFallback(path: string, timeoutMs = 10000): Promise<R
         usingFallbackData = false;
         return res;
       }
+      if (res.status === 418 || res.status === 429) {
+        const bodyText = await res.text().catch(() => '');
+        throw recordBinanceRestRateLimit('spot', res, bodyText);
+      }
       lastError = new Error(`HTTP ${res.status} from ${base}`);
     } catch (err) {
       window.clearTimeout(timer);
+      if (err instanceof BinanceRateLimitError) {
+        throw err;
+      }
       lastError = err;
     }
   }
@@ -770,15 +852,37 @@ async function fetchSpotWithFallback(path: string, timeoutMs = 10000): Promise<R
 async function fetchJsonWithFallback<T>(
   bases: string[],
   path: string,
-  timeoutMs = 10000
+  timeoutMs = 10000,
+  rateLimitSource?: BinanceRateLimitSource
 ): Promise<T> {
+  if (rateLimitSource) {
+    const activeLimit = getBinanceRateLimitInfo(rateLimitSource);
+    if (activeLimit) {
+      throw new BinanceRateLimitError(activeLimit.reason, activeLimit.untilMs);
+    }
+  }
   let lastError: unknown;
   for (const base of bases) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const data = await fetchJsonWithTimeout<T>(`${base}${path}`, timeoutMs);
-      usingFallbackData = false;
-      return data;
+      const res = await fetch(`${base}${path}`, { signal: controller.signal });
+      window.clearTimeout(timer);
+      if (res.ok) {
+        const data = (await res.json()) as T;
+        usingFallbackData = false;
+        return data;
+      }
+      if (rateLimitSource && (res.status === 418 || res.status === 429)) {
+        const bodyText = await res.text().catch(() => '');
+        throw recordBinanceRestRateLimit(rateLimitSource, res, bodyText);
+      }
+      lastError = new Error(`HTTP ${res.status} from ${base}${path}`);
     } catch (err) {
+      window.clearTimeout(timer);
+      if (err instanceof BinanceRateLimitError) {
+        throw err;
+      }
       lastError = err;
     }
   }
@@ -1009,7 +1113,7 @@ export async function fetchKlines(
   interval: Interval,
   limit = 500,
   endTimeMs?: number
-): Promise<{ candles: Candle[]; isDemo: boolean; activeExchange?: string }> {
+): Promise<{ candles: Candle[]; isDemo: boolean; activeExchange?: string; demoReason?: string }> {
   const info = getSymbolInfo(symbol);
 
   const isBinance =
@@ -1077,20 +1181,29 @@ export async function fetchKlines(
     params.set('endTime', String(Math.floor(endTimeMs)));
   }
 
+  const rateSource: BinanceRateLimitSource =
+    info.source === 'binance_fapi'
+      ? 'fapi'
+      : info.source === 'binance_dapi'
+      ? 'dapi'
+      : 'spot';
+
   try {
     let raw: unknown[][];
     if (info.source === 'binance_fapi') {
       raw = await fetchJsonWithFallback<unknown[][]>(
         FAPI_REST_BASES,
         `/fapi/v1/klines?${params.toString()}`,
-        10000
+        10000,
+        'fapi'
       );
       usingFallbackData = false;
     } else if (info.source === 'binance_dapi') {
       raw = await fetchJsonWithFallback<unknown[][]>(
         DAPI_REST_BASES,
         `/dapi/v1/klines?${params.toString()}`,
-        10000
+        10000,
+        'dapi'
       );
       usingFallbackData = false;
     } else {
@@ -1121,12 +1234,17 @@ export async function fetchKlines(
       }
     }
     return { candles, isDemo: false };
-  } catch {
+  } catch (err) {
     usingFallbackData = true;
+    const rateInfo =
+      err instanceof BinanceRateLimitError
+        ? { untilMs: err.untilMs, reason: err.reason }
+        : getBinanceRateLimitInfo(rateSource);
     const endSec = endTimeMs !== undefined ? Math.floor(endTimeMs / 1000) : undefined;
     return {
       candles: generateDemoCandles(info.symbol, interval, Math.min(limit, 300), endSec),
       isDemo: true,
+      demoReason: rateInfo?.reason,
     };
   }
 }
@@ -1213,7 +1331,7 @@ export async function fetchExchangeSymbols(
           quoteAsset: string;
           contractType?: string;
         }[];
-      }>(FAPI_REST_BASES, '/fapi/v1/exchangeInfo', 12000)
+      }>(FAPI_REST_BASES, '/fapi/v1/exchangeInfo', 12000, 'fapi')
         .then((data) => {
           if (!Array.isArray(data?.symbols)) return;
           cachedFapiSymbols = data.symbols
@@ -1274,7 +1392,7 @@ export async function fetchExchangeSymbols(
           quoteAsset: string;
           contractType?: string;
         }[];
-      }>(DAPI_REST_BASES, '/dapi/v1/exchangeInfo', 12000)
+      }>(DAPI_REST_BASES, '/dapi/v1/exchangeInfo', 12000, 'dapi')
         .then((data) => {
           if (!Array.isArray(data?.symbols)) return;
           cachedDapiSymbols = data.symbols
@@ -1546,6 +1664,10 @@ async function fetchSingleBinanceDailyRef(
   source: BinanceSource,
   providerSymbol: string
 ): Promise<BinanceDailyRef | null> {
+  const rateSource: BinanceRateLimitSource =
+    source === 'binance_fapi' ? 'fapi' : source === 'binance_dapi' ? 'dapi' : 'spot';
+  if (getBinanceRateLimitInfo(rateSource)) return null;
+
   const upper = providerSymbol.toUpperCase();
   const key = getBinanceDailyKey(source, upper);
   const todayStart = getUtcDayStartMs();
@@ -1569,13 +1691,15 @@ async function fetchSingleBinanceDailyRef(
         raw = await fetchJsonWithFallback<unknown[][]>(
           FAPI_REST_BASES,
           `/fapi/v1/klines?${pathQuery}`,
-          8000
+          8000,
+          'fapi'
         );
       } else {
         raw = await fetchJsonWithFallback<unknown[][]>(
           DAPI_REST_BASES,
           `/dapi/v1/klines?${pathQuery}`,
-          8000
+          8000,
+          'dapi'
         );
       }
       if (!Array.isArray(raw) || raw.length === 0) {
@@ -1776,7 +1900,8 @@ async function fetchFapiTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]>
         fetchJsonWithFallback<Binance24hRaw>(
           FAPI_REST_BASES,
           `/fapi/v1/ticker/24hr?symbol=${encodeURIComponent(info.providerSymbol.toUpperCase())}`,
-          8000
+          8000,
+          'fapi'
         ),
         dailyPromise,
       ]);
@@ -1787,7 +1912,8 @@ async function fetchFapiTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]>
         fetchJsonWithFallback<Binance24hRaw[]>(
           FAPI_REST_BASES,
           '/fapi/v1/ticker/24hr',
-          10000
+          10000,
+          'fapi'
         ),
         dailyPromise,
       ]);
@@ -1816,7 +1942,8 @@ async function fetchDapiTickersBatch(infos: SymbolInfo[]): Promise<TickerData[]>
         fetchJsonWithFallback<Binance24hRaw[]>(
           DAPI_REST_BASES,
           '/dapi/v1/ticker/24hr',
-          10000
+          10000,
+          'dapi'
         ),
         dailyPromise,
       ]);

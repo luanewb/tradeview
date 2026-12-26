@@ -32,6 +32,13 @@ export const DEFAULT_POSITION_ORDER_SETTINGS: PositionOrderSettings = {
   workingType: 'MARK_PRICE',
 };
 
+export interface BinanceRequestError extends Error {
+  status?: number;
+  code?: number;
+  retryAfterSec?: number;
+  retryAfterMs?: number;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -40,9 +47,29 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
-  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    code?: number;
+    retryAfterSec?: number;
+    retryAfterMs?: number;
+  } & T;
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(data.error || `Request failed (${res.status})`) as BinanceRequestError;
+    err.status = res.status;
+    if (typeof data.code === 'number') err.code = data.code;
+    const headerRetryAfter = res.headers.get('retry-after');
+    const parsedHeaderSec = headerRetryAfter ? Number(headerRetryAfter) : NaN;
+    if (typeof data.retryAfterSec === 'number' && data.retryAfterSec > 0) {
+      err.retryAfterSec = data.retryAfterSec;
+    } else if (Number.isFinite(parsedHeaderSec) && parsedHeaderSec > 0) {
+      err.retryAfterSec = parsedHeaderSec;
+    }
+    if (typeof data.retryAfterMs === 'number' && data.retryAfterMs > 0) {
+      err.retryAfterMs = data.retryAfterMs;
+    } else if (err.retryAfterSec) {
+      err.retryAfterMs = Date.now() + err.retryAfterSec * 1000;
+    }
+    throw err;
   }
   return data;
 }
@@ -120,11 +147,14 @@ export async function fetchBinanceSymbolInfo(
 
 export function fetchBinanceAccount(
   market?: BinanceMarketType,
-  symbol?: string
+  symbol?: string,
+  options?: { includeTrades?: boolean; force?: boolean }
 ): Promise<BinanceAccountSnapshot> {
   const qs = new URLSearchParams();
   if (market) qs.set('market', market);
   if (symbol) qs.set('symbol', symbol);
+  if (options?.includeTrades) qs.set('includeTrades', '1');
+  if (options?.force) qs.set('force', '1');
   const query = qs.toString();
   return requestJson<BinanceAccountSnapshot>(
     `/api/binance-trade/account${query ? `?${query}` : ''}`,
@@ -543,7 +573,7 @@ export async function executePositionDrawingOrder(
     store.setTradingBroker('binance');
     store.setBottomPanelOpen(true);
     store.setBottomPanelTab(orderType === 'market' ? 'positions' : 'orders');
-    void store.refreshBinanceAccount(resolved.binanceSymbol);
+    void store.refreshBinanceAccount(resolved.binanceSymbol, { force: true });
     return { ok: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Binance order request failed';
