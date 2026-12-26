@@ -420,34 +420,6 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     primitiveRef.current?.setState(tradingLines, theme, symbol, interval, () => candlesRef.current);
   }, [tradingLines, theme, symbol, interval, candlesRef]);
 
-  // Keep latest values in ref for stable DOM listeners
-  const latestRef = useRef({
-    activeTool,
-    tradingLines,
-    symbol,
-    interval,
-    chartStyle,
-    magnetMode,
-    magnetStrength,
-    livePrice,
-    drawings,
-    selectedDrawingId,
-    onActivatePane,
-  });
-  latestRef.current = {
-    activeTool,
-    tradingLines,
-    symbol,
-    interval,
-    chartStyle,
-    magnetMode,
-    magnetStrength,
-    livePrice,
-    drawings,
-    selectedDrawingId,
-    onActivatePane,
-  };
-
   // Close context menu on outside click or Escape
   useEffect(() => {
     if (!ctxMenu) return;
@@ -579,6 +551,48 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     ]
   );
 
+  // Keep latest values in ref for stable DOM listeners
+  const latestRef = useRef({
+    activeTool,
+    tradingLines,
+    symbol,
+    interval,
+    chartStyle,
+    magnetMode,
+    magnetStrength,
+    livePrice,
+    drawings,
+    selectedDrawingId,
+    onActivatePane,
+    bnResolved,
+    binanceAccount,
+    positionOrderSettings,
+    handleCloseAction,
+  });
+  latestRef.current = {
+    activeTool,
+    tradingLines,
+    symbol,
+    interval,
+    chartStyle,
+    magnetMode,
+    magnetStrength,
+    livePrice,
+    drawings,
+    selectedDrawingId,
+    onActivatePane,
+    bnResolved,
+    binanceAccount,
+    positionOrderSettings,
+    handleCloseAction,
+  };
+
+  // Cancel any active drag when the pane switches symbols
+  useEffect(() => {
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
+  }, [symbol]);
+
   // Mouse interaction listeners on chartContainerRef
   useEffect(() => {
     const container = chartContainerRef.current;
@@ -654,7 +668,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
         e.stopPropagation();
         e.preventDefault();
         cur.onActivatePane();
-        handleCloseAction(hit.item);
+        cur.handleCloseAction(hit.item);
         return;
       }
 
@@ -685,8 +699,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
         }
       }
 
-      isDraggingRef.current = true;
       dragCleanupRef.current?.();
+      isDraggingRef.current = true;
 
       const restoreDrawing = () => {
         if (activeDrawingId && origDrawingPoints) {
@@ -961,8 +975,13 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       };
 
       const onWindowUp = () => {
+        const latest = latestRef.current;
         const shouldCommit = activeDrag && lastPreview !== null;
         cleanup();
+        if (latest.symbol !== item.symbol) {
+          restoreDrawing();
+          return;
+        }
         if (!shouldCommit) return;
 
         if (item.kind === 'limit') {
@@ -973,10 +992,11 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
               `${item.side.toUpperCase()} ${item.qty} @ ${formatPrice(currentPrice, cur.symbol)}`,
               'info'
             );
-          } else if (item.broker === 'binance' && item.orderId && bnResolved.supported) {
+          } else if (item.broker === 'binance' && item.orderId && latest.bnResolved.supported) {
+            const bnSymbol = latest.bnResolved.binanceSymbol;
             void modifyBinanceLimitOrder({
-              symbol: bnResolved.binanceSymbol,
-              market: binanceAccount?.market ?? positionOrderSettings.marketType,
+              symbol: bnSymbol,
+              market: latest.binanceAccount?.market ?? latest.positionOrderSettings.marketType,
               orderId: item.orderId,
               side: item.side === 'buy' ? 'BUY' : 'SELL',
               quantity: item.qty,
@@ -984,11 +1004,11 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             })
               .then((res) => {
                 pushNotification(
-                  `Binance Limit moved · ${bnResolved.binanceSymbol}`,
+                  `Binance Limit moved · ${bnSymbol}`,
                   `${item.side.toUpperCase()} ${item.qty} @ ${formatPrice(res.price, cur.symbol)}`,
                   'info'
                 );
-                void refreshBinanceAccount(bnResolved.binanceSymbol, { force: true });
+                void refreshBinanceAccount(bnSymbol, { force: true });
               })
               .catch((err) => {
                 pushNotification(
@@ -1014,24 +1034,25 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
               formatPrice(currentPrice, cur.symbol),
               'info'
             );
-          } else if (item.broker === 'binance' && bnResolved.supported) {
+          } else if (item.broker === 'binance' && latest.bnResolved.supported) {
+            const bnSymbol = latest.bnResolved.binanceSymbol;
             void setBinancePositionTpSl({
-              symbol: bnResolved.binanceSymbol,
+              symbol: bnSymbol,
               side: item.side,
               positionSide: item.positionSide,
               quantity: item.qty,
               kind: currentKind,
               price: currentPrice,
-              workingType: positionOrderSettings.workingType,
+              workingType: latest.positionOrderSettings.workingType,
             })
               .then(() => {
                 playChime('order');
                 pushNotification(
-                  `Binance ${currentKind.toUpperCase()} set · ${bnResolved.binanceSymbol}`,
+                  `Binance ${currentKind.toUpperCase()} set · ${bnSymbol}`,
                   formatPrice(currentPrice, cur.symbol),
                   'order'
                 );
-                void refreshBinanceAccount(bnResolved.binanceSymbol, { force: true });
+                void refreshBinanceAccount(bnSymbol, { force: true });
               })
               .catch((err) => {
                 pushNotification(
@@ -1105,11 +1126,6 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     chart,
     mainSeries,
     candlesRef,
-    bnResolved,
-    binanceAccount,
-    positionOrderSettings.marketType,
-    positionOrderSettings.workingType,
-    handleCloseAction,
     updateOrderPrice,
     updatePositionTpSl,
     ensurePositionDrawing,
