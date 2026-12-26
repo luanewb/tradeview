@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
-import { BellPlus, Settings, Trash2, TrendingDown, TrendingUp, XCircle } from 'lucide-react';
+import { BellPlus, Eye, EyeOff, Settings, Trash2, TrendingDown, TrendingUp, XCircle } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
 import { isPositionTool } from '../../constants/drawingTools';
@@ -106,6 +106,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     balance,
     positions,
     openOrders,
+    showChartOrders,
+    toggleShowChartOrders,
     drawings,
     selectedDrawingId,
     hideDrawings,
@@ -133,6 +135,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       balance: s.balance,
       positions: s.positions,
       openOrders: s.openOrders,
+      showChartOrders: s.showChartOrders,
+      toggleShowChartOrders: s.toggleShowChartOrders,
       drawings: s.drawings,
       selectedDrawingId: s.selectedDrawingId,
       hideDrawings: s.hideDrawings,
@@ -415,13 +419,18 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     }
   }, [isBinanceActive, binanceAccount, bnResolved, symbol, interval, ensurePositionDrawing]);
 
+  const visibleTradingLines = useMemo(
+    () => (showChartOrders ? tradingLines : []),
+    [showChartOrders, tradingLines]
+  );
+
   // Attach/detach TradingLinesPrimitive on mainSeries
   useEffect(() => {
     if (!chart || !mainSeries) return;
     const primitive = new TradingLinesPrimitive();
     mainSeries.attachPrimitive(primitive);
     primitiveRef.current = primitive;
-    primitive.setState(tradingLines, theme, symbol, interval, () => candlesRef.current);
+    primitive.setState(visibleTradingLines, theme, symbol, interval, () => candlesRef.current);
 
     return () => {
       if (chartRef.current === chart) {
@@ -441,8 +450,17 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
   }, [chart, chartRef, mainSeries]);
 
   useEffect(() => {
-    primitiveRef.current?.setState(tradingLines, theme, symbol, interval, () => candlesRef.current);
-  }, [tradingLines, theme, symbol, interval, candlesRef]);
+    primitiveRef.current?.setState(visibleTradingLines, theme, symbol, interval, () => candlesRef.current);
+  }, [visibleTradingLines, theme, symbol, interval, candlesRef]);
+
+  // Clear hover state and cancel any active drag when orders are hidden
+  useEffect(() => {
+    if (!showChartOrders) {
+      primitiveRef.current?.setHoveredLine(null, null);
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    }
+  }, [showChartOrders]);
 
   // Close context menu on outside click or Escape
   useEffect(() => {
@@ -578,7 +596,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
   // Keep latest values in ref for stable DOM listeners
   const latestRef = useRef({
     activeTool,
-    tradingLines,
+    tradingLines: visibleTradingLines,
     symbol,
     interval,
     chartStyle,
@@ -597,7 +615,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
   });
   latestRef.current = {
     activeTool,
-    tradingLines,
+    tradingLines: visibleTradingLines,
     symbol,
     interval,
     chartStyle,
@@ -1147,7 +1165,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       cur.onActivatePane();
 
       const menuW = 264;
-      const menuH = lineHit ? 210 : 164;
+      const menuH = lineHit ? 244 : 198;
       setCtxMenu({
         x: Math.max(8, Math.min(window.innerWidth - menuW - 8, e.clientX)),
         y: Math.max(8, Math.min(window.innerHeight - menuH - 8, e.clientY)),
@@ -1385,6 +1403,39 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       )}
 
       <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+
+      <button
+        type="button"
+        onClick={() => {
+          setCtxMenu(null);
+          toggleShowChartOrders();
+        }}
+        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+        data-testid="ctx-toggle-chart-orders-btn"
+      >
+        <span className="flex items-center gap-2">
+          {showChartOrders ? (
+            <EyeOff size={13} style={{ color: 'var(--tv-text-secondary)' }} />
+          ) : (
+            <Eye size={13} style={{ color: 'var(--tv-accent)' }} />
+          )}
+          <span style={{ color: showChartOrders ? undefined : 'var(--tv-accent)' }}>
+            {showChartOrders ? 'Hide Orders on Chart' : 'Show Orders on Chart'}
+          </span>
+        </span>
+        {tradingLines.length > 0 && (
+          <span
+            className="rounded px-1.5 py-[1px] text-[10px] font-medium tabular-nums"
+            style={{
+              backgroundColor: 'var(--tv-bg-panel)',
+              color: showChartOrders ? 'var(--tv-text-secondary)' : 'var(--tv-accent)',
+              border: '1px solid var(--tv-border)',
+            }}
+          >
+            {tradingLines.length}
+          </span>
+        )}
+      </button>
 
       <button
         type="button"

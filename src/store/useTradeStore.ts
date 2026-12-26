@@ -417,6 +417,7 @@ interface TradeStore {
   bottomPanelTab: BottomPanelTab;
   bottomPanelHeight: number;
   showBuySellButtons: boolean;
+  showChartOrders: boolean;
   isDemoMode: boolean;
 
   // Modals (transient)
@@ -521,6 +522,8 @@ interface TradeStore {
   setBottomPanelTab: (tab: BottomPanelTab) => void;
   setBottomPanelHeight: (height: number) => void;
   setShowBuySellButtons: (show: boolean) => void;
+  setShowChartOrders: (show: boolean) => void;
+  toggleShowChartOrders: () => void;
   setDemoMode: (isDemo: boolean) => void;
 
   setSymbolSearchOpen: (open: boolean, mode?: SymbolSearchMode) => void;
@@ -725,6 +728,7 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     bottomPanelTab: state.bottomPanelTab,
     bottomPanelHeight: state.bottomPanelHeight,
     showBuySellButtons: state.showBuySellButtons,
+    showChartOrders: state.showChartOrders,
     savedLayouts: state.savedLayouts,
     activeLayoutId: state.activeLayoutId,
     layoutAutosave: state.layoutAutosave,
@@ -868,6 +872,9 @@ function normalizePersistedSnapshot(
   if (typeof persisted.layoutAutosave !== 'boolean') {
     merged.layoutAutosave = true;
   }
+  if (typeof persisted.showChartOrders !== 'boolean') {
+    merged.showChartOrders = true;
+  }
   merged.layoutHasUnsavedChanges = false;
   merged.layoutManagerOpen = false;
   merged.drawingToolDefaults =
@@ -950,6 +957,7 @@ export const useTradeStore = create<TradeStore>()(
       bottomPanelTab: 'positions',
       bottomPanelHeight: 220,
       showBuySellButtons: true,
+      showChartOrders: true,
       isDemoMode: false,
 
       symbolSearchOpen: false,
@@ -1105,6 +1113,8 @@ export const useTradeStore = create<TradeStore>()(
         set({ bottomPanelHeight: Math.max(140, Math.min(maxH, bottomPanelHeight)) });
       },
       setShowBuySellButtons: (showBuySellButtons) => set({ showBuySellButtons }),
+      setShowChartOrders: (showChartOrders) => set({ showChartOrders }),
+      toggleShowChartOrders: () => set((s) => ({ showChartOrders: !s.showChartOrders })),
       setDemoMode: (isDemoMode) => set({ isDemoMode }),
 
       setSymbolSearchOpen: (symbolSearchOpen, mode) =>
@@ -3496,6 +3506,7 @@ export const useTradeStore = create<TradeStore>()(
           bottomPanelTab: 'positions',
           bottomPanelHeight: 220,
           showBuySellButtons: true,
+          showChartOrders: true,
           savedLayouts: [defaultLayout],
           activeLayoutId: defaultLayout.id,
           layoutAutosave: true,
