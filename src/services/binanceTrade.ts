@@ -15,6 +15,7 @@ import type {
 } from '../types/trading';
 import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
+import { markBinanceManualClose, sendTelegramOrderNotification } from './notifications';
 
 export const DEFAULT_POSITION_ORDER_SETTINGS: PositionOrderSettings = {
   broker: 'binance',
@@ -180,7 +181,7 @@ export interface BinanceOrderResponse {
   warnings: string[];
 }
 
-export function placeBinanceOrder(payload: {
+export async function placeBinanceOrder(payload: {
   symbol: string;
   market: BinanceMarketType;
   side: 'BUY' | 'SELL';
@@ -192,11 +193,28 @@ export function placeBinanceOrder(payload: {
   leverage?: number;
   marginType?: BinanceMarginType;
   workingType?: BinanceWorkingType;
+  skipOrderTelegram?: boolean;
 }): Promise<BinanceOrderResponse> {
-  return requestJson<BinanceOrderResponse>('/api/binance-trade/order', {
+  const { skipOrderTelegram, ...body } = payload;
+  const res = await requestJson<BinanceOrderResponse>('/api/binance-trade/order', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(body),
   });
+  if (res.ok && payload.market === 'spot' && payload.type === 'MARKET' && !skipOrderTelegram) {
+    sendTelegramOrderNotification(useTradeStore.getState().telegramConfig, {
+      event: 'fill_market',
+      broker: 'binance',
+      envLabel: res.mode === 'mainnet' ? 'LIVE' : 'TESTNET',
+      symbol: res.symbol,
+      side: res.side === 'BUY' ? 'buy' : 'sell',
+      qty: res.quantity,
+      entryPrice: res.price,
+      takeProfit: payload.takeProfit,
+      stopLoss: payload.stopLoss,
+      timestamp: Date.now(),
+    });
+  }
+  return res;
 }
 
 export function closeBinancePosition(payload: {
@@ -205,6 +223,7 @@ export function closeBinancePosition(payload: {
   quantity?: number;
   cancelOpenOrders?: boolean;
 }): Promise<{ ok: boolean; order: Record<string, unknown> }> {
+  markBinanceManualClose(payload.symbol, payload.positionSide);
   return requestJson('/api/binance-trade/close-position', {
     method: 'POST',
     body: JSON.stringify(payload),

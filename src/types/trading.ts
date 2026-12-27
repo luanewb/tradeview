@@ -404,6 +404,7 @@ export interface TelegramConfig {
   botToken: string;
   chatId: string;
   enabled: boolean;
+  notifyOrders?: boolean; // default true when configured
 }
 
 export interface PriceAlert {

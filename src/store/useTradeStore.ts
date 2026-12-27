@@ -82,9 +82,12 @@ import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
 import { getDefaultTimezone } from '../utils/timezones';
 import {
+  consumeBinanceBotFill,
+  consumeBinanceManualClose,
   formatTelegramAlertHtml,
   sendBrowserNotification,
   sendTelegramMessage,
+  sendTelegramOrderNotification,
 } from '../services/notifications';
 
 const INITIAL_BALANCE = 100000;
@@ -725,6 +728,7 @@ interface TradeStore {
     takeProfit?: number;
     stopLoss?: number;
     openBottomPanel?: boolean;
+    skipOrderTelegram?: boolean;
   }) => void;
   closePosition: (positionId: string, exitPrice: number, reason?: PaperTradeHistory['reason']) => void;
   cancelOrder: (orderId: string) => void;
@@ -937,8 +941,10 @@ function normalizePersistedSnapshot(
           botToken: String((persisted.telegramConfig as Partial<TelegramConfig>).botToken ?? ''),
           chatId: String((persisted.telegramConfig as Partial<TelegramConfig>).chatId ?? ''),
           enabled: Boolean((persisted.telegramConfig as Partial<TelegramConfig>).enabled),
+          notifyOrders:
+            (persisted.telegramConfig as Partial<TelegramConfig>).notifyOrders !== false,
         }
-      : { botToken: '', chatId: '', enabled: false };
+      : { botToken: '', chatId: '', enabled: false, notifyOrders: true };
   merged.alertsPanelTab = 'alerts';
   merged.editingAlertId = null;
   merged.alertModalDefaults = null;
@@ -1065,7 +1071,7 @@ export const useTradeStore = create<TradeStore>()(
       highlightedAlertLogIds: [],
       alertPopups: [],
       notifications: [],
-      telegramConfig: { botToken: '', chatId: '', enabled: false },
+      telegramConfig: { botToken: '', chatId: '', enabled: false, notifyOrders: true },
 
       favoriteIndicators: DEFAULT_FAVORITE_INDICATORS,
       pineScripts: createInitialPineScripts(),
@@ -2919,12 +2925,165 @@ export const useTradeStore = create<TradeStore>()(
         set({ binanceLoading: true, binanceError: null });
         try {
           const snap = await fetchBinanceAccount(market, cleanSym, options);
+          const prevSnap = get().binanceAccount;
           set({
             binanceAccount: snap,
             binanceLoading: false,
             binanceError: null,
             binanceRateLimitedUntil: null,
           });
+          if (
+            prevSnap &&
+            prevSnap.market === snap.market &&
+            prevSnap.mode === snap.mode &&
+            snap.market === 'futures'
+          ) {
+            const tg = get().telegramConfig;
+            const envLabel = snap.mode === 'mainnet' ? 'LIVE' : 'TESTNET';
+            const posKey = (p: { symbol: string; positionSide: string; side: OrderSide }) =>
+              `${p.symbol.toUpperCase()}:${(p.positionSide || 'BOTH').toUpperCase()}:${p.side}`;
+            const prevMap = new Map(prevSnap.positions.map((p) => [posKey(p), p]));
+            const nextMap = new Map(snap.positions.map((p) => [posKey(p), p]));
+            const nextOrderIds = new Set(snap.openOrders.map((o) => o.id));
+            const matchesPosSide = (ordPosSide: string | undefined, posSide: string) =>
+              !ordPosSide || ordPosSide === 'BOTH' || ordPosSide === posSide;
+
+            // Detect newly filled Binance Futures positions
+            for (const [key, nextPos] of nextMap.entries()) {
+              if (prevMap.has(key)) continue;
+              if (consumeBinanceBotFill(nextPos.symbol, nextPos.side)) continue;
+              const symU = nextPos.symbol.toUpperCase();
+              const hadLimitDrop = prevSnap.openOrders.some(
+                (o) =>
+                  o.symbol.toUpperCase() === symU &&
+                  !o.type.includes('TAKE_PROFIT') &&
+                  !o.type.includes('STOP') &&
+                  o.side === nextPos.side &&
+                  matchesPosSide(o.positionSide, nextPos.positionSide) &&
+                  !nextOrderIds.has(o.id)
+              );
+              const tpOrd = snap.openOrders.find(
+                (o) =>
+                  o.symbol.toUpperCase() === symU &&
+                  o.type.includes('TAKE_PROFIT') &&
+                  matchesPosSide(o.positionSide, nextPos.positionSide)
+              );
+              const slOrd = snap.openOrders.find(
+                (o) =>
+                  o.symbol.toUpperCase() === symU &&
+                  o.type.includes('STOP') &&
+                  !o.type.includes('TAKE_PROFIT') &&
+                  matchesPosSide(o.positionSide, nextPos.positionSide)
+              );
+              sendTelegramOrderNotification(tg, {
+                event: hadLimitDrop ? 'fill_limit' : 'fill_market',
+                broker: 'binance',
+                envLabel,
+                symbol: nextPos.symbol,
+                side: nextPos.side,
+                qty: nextPos.qty,
+                entryPrice: nextPos.entryPrice,
+                takeProfit: tpOrd ? tpOrd.stopPrice || tpOrd.price : undefined,
+                stopLoss: slOrd ? slOrd.stopPrice || slOrd.price : undefined,
+                timestamp: nextPos.updateTime || Date.now(),
+              });
+            }
+
+            // Detect Binance Futures TP / SL closures
+            const nowMs = Date.now();
+            const latestTickers = get().tickers;
+            for (const [key, prevPos] of prevMap.entries()) {
+              if (nextMap.has(key)) continue;
+              if (consumeBinanceManualClose(prevPos.symbol, prevPos.positionSide)) continue;
+              const symU = prevPos.symbol.toUpperCase();
+              const prevTpOrd = prevSnap.openOrders.find(
+                (o) =>
+                  o.symbol.toUpperCase() === symU &&
+                  o.type.includes('TAKE_PROFIT') &&
+                  matchesPosSide(o.positionSide, prevPos.positionSide)
+              );
+              const prevSlOrd = prevSnap.openOrders.find(
+                (o) =>
+                  o.symbol.toUpperCase() === symU &&
+                  o.type.includes('STOP') &&
+                  !o.type.includes('TAKE_PROFIT') &&
+                  matchesPosSide(o.positionSide, prevPos.positionSide)
+              );
+              const tpPrice = prevTpOrd ? prevTpOrd.stopPrice || prevTpOrd.price : undefined;
+              const slPrice = prevSlOrd ? prevSlOrd.stopPrice || prevSlOrd.price : undefined;
+              if (!tpPrice && !slPrice) continue;
+
+              const oppSide: OrderSide = prevPos.side === 'buy' ? 'sell' : 'buy';
+              const recentTrades = snap.trades.filter(
+                (t) =>
+                  t.symbol.toUpperCase() === symU &&
+                  t.side === oppSide &&
+                  t.realizedPnl !== 0 &&
+                  nowMs - t.time <= 120_000
+              );
+              let actualExitPrice: number | undefined;
+              let actualRealizedPnl: number | undefined;
+              if (recentTrades.length > 0) {
+                const totalQty = recentTrades.reduce((sum, t) => sum + t.qty, 0);
+                if (totalQty > 0) {
+                  actualExitPrice =
+                    recentTrades.reduce((sum, t) => sum + t.price * t.qty, 0) / totalQty;
+                }
+                actualRealizedPnl = recentTrades.reduce((sum, t) => sum + t.realizedPnl, 0);
+              }
+
+              const refPrice =
+                actualExitPrice ??
+                latestTickers[`${symU}.P`]?.price ??
+                latestTickers[symU]?.price ??
+                prevPos.markPrice;
+              const isBuy = prevPos.side === 'buy';
+              let hitEvent: 'tp' | 'sl' | null = null;
+              if (tpPrice && slPrice) {
+                const distTp = Math.abs(refPrice - tpPrice);
+                const distSl = Math.abs(refPrice - slPrice);
+                hitEvent = distTp <= distSl ? 'tp' : 'sl';
+              } else if (tpPrice) {
+                if (isBuy ? refPrice >= tpPrice * 0.995 : refPrice <= tpPrice * 1.005) {
+                  hitEvent = 'tp';
+                }
+              } else if (slPrice) {
+                if (isBuy ? refPrice <= slPrice * 1.005 : refPrice >= slPrice * 0.995) {
+                  hitEvent = 'sl';
+                }
+              }
+
+              if (hitEvent) {
+                const exitPrice = actualExitPrice ?? (hitEvent === 'tp' ? tpPrice! : slPrice!);
+                const pnl =
+                  actualRealizedPnl ??
+                  (isBuy
+                    ? (exitPrice - prevPos.entryPrice) * prevPos.qty
+                    : (prevPos.entryPrice - exitPrice) * prevPos.qty);
+                const pnlPct =
+                  prevPos.entryPrice > 0
+                    ? ((isBuy
+                        ? exitPrice - prevPos.entryPrice
+                        : prevPos.entryPrice - exitPrice) /
+                        prevPos.entryPrice) *
+                      100
+                    : 0;
+                sendTelegramOrderNotification(tg, {
+                  event: hitEvent,
+                  broker: 'binance',
+                  envLabel,
+                  symbol: prevPos.symbol,
+                  side: prevPos.side,
+                  qty: prevPos.qty,
+                  entryPrice: prevPos.entryPrice,
+                  exitPrice,
+                  pnl,
+                  pnlPct,
+                  timestamp: nowMs,
+                });
+              }
+            }
+          }
           return snap;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Failed to load Binance account';
@@ -2966,7 +3125,17 @@ export const useTradeStore = create<TradeStore>()(
         }
       },
 
-      placeOrder: ({ symbol, side, type, qty, price, takeProfit, stopLoss, openBottomPanel }) => {
+      placeOrder: ({
+        symbol,
+        side,
+        type,
+        qty,
+        price,
+        takeProfit,
+        stopLoss,
+        openBottomPanel,
+        skipOrderTelegram,
+      }) => {
         if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) return;
         const sym = symbol.toUpperCase();
         const shouldOpenPanel = openBottomPanel !== false;
@@ -3037,6 +3206,19 @@ export const useTradeStore = create<TradeStore>()(
             `${qty} @ ${formatPrice(price)}`,
             'order'
           );
+          if (!skipOrderTelegram) {
+            sendTelegramOrderNotification(get().telegramConfig, {
+              event: 'fill_market',
+              broker: 'paper',
+              symbol: sym,
+              side,
+              qty,
+              entryPrice: price,
+              takeProfit: tpVal,
+              stopLoss: slVal,
+              timestamp: openedAt,
+            });
+          }
         } else {
           const order: PaperOrder = {
             id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -3118,6 +3300,28 @@ export const useTradeStore = create<TradeStore>()(
           `${pos.side.toUpperCase()} ${pos.qty} @ ${formatPrice(exitPrice)} (${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)})`,
           'order'
         );
+        if (reason === 'tp' || reason === 'sl') {
+          const pnlPct =
+            pos.entryPrice > 0
+              ? ((pos.side === 'buy'
+                  ? exitPrice - pos.entryPrice
+                  : pos.entryPrice - exitPrice) /
+                  pos.entryPrice) *
+                100
+              : 0;
+          sendTelegramOrderNotification(get().telegramConfig, {
+            event: reason,
+            broker: 'paper',
+            symbol: pos.symbol,
+            side: pos.side,
+            qty: pos.qty,
+            entryPrice: pos.entryPrice,
+            exitPrice,
+            pnl,
+            pnlPct,
+            timestamp: Date.now(),
+          });
+        }
       },
       cancelOrder: (orderId) =>
         set((s) => ({ openOrders: s.openOrders.filter((o) => o.id !== orderId) })),
@@ -3542,6 +3746,17 @@ export const useTradeStore = create<TradeStore>()(
                 `${o.side.toUpperCase()} ${o.qty} @ ${formatPrice(o.price)}`,
                 'order'
               );
+              sendTelegramOrderNotification(get().telegramConfig, {
+                event: 'fill_limit',
+                broker: 'paper',
+                symbol: o.symbol,
+                side: o.side,
+                qty: o.qty,
+                entryPrice: o.price,
+                takeProfit: o.takeProfit,
+                stopLoss: o.stopLoss,
+                timestamp: Date.now(),
+              });
             }
           }
         }
@@ -3820,7 +4035,7 @@ export const useTradeStore = create<TradeStore>()(
           autoTradeModalDefaults: null,
           editingAutoTradeBotId: null,
           highlightedAlertLogIds: [],
-          telegramConfig: { botToken: '', chatId: '', enabled: false },
+          telegramConfig: { botToken: '', chatId: '', enabled: false, notifyOrders: true },
           favoriteIndicators: DEFAULT_FAVORITE_INDICATORS,
           pineScripts: defaultPineScripts,
           activePineScriptId: defaultPine.id,

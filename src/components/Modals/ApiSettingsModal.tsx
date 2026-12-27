@@ -60,6 +60,7 @@ export const ApiSettingsModal: React.FC = () => {
 
   const [tgToken, setTgToken] = useState('');
   const [tgChatId, setTgChatId] = useState('');
+  const [tgNotifyOrders, setTgNotifyOrders] = useState(telegramConfig.notifyOrders !== false);
   const [showTgToken, setShowTgToken] = useState(false);
   const [tgBusy, setTgBusy] = useState(false);
   const [tgStatus, setTgStatus] = useState<{ ok: boolean; message: string } | null>(null);
@@ -113,6 +114,7 @@ export const ApiSettingsModal: React.FC = () => {
     setMt5Status(null);
     setTgToken(telegramConfig.botToken);
     setTgChatId(telegramConfig.chatId);
+    setTgNotifyOrders(telegramConfig.notifyOrders !== false);
     setShowTgToken(false);
     setTgStatus(null);
     setBnApiKey('');
@@ -135,7 +137,7 @@ export const ApiSettingsModal: React.FC = () => {
       void checkMt5();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiSettingsModalOpen, telegramConfig.botToken, telegramConfig.chatId, isAdmin]);
+  }, [apiSettingsModalOpen, telegramConfig.botToken, telegramConfig.chatId, telegramConfig.notifyOrders, isAdmin]);
 
   if (!apiSettingsModalOpen) return null;
 
@@ -257,6 +259,7 @@ export const ApiSettingsModal: React.FC = () => {
       botToken: tgToken.trim(),
       chatId: tgChatId.trim(),
       enabled: Boolean(tgToken.trim() && tgChatId.trim()),
+      notifyOrders: tgNotifyOrders,
     });
     const trimmed = apiKey.trim();
     if (isAdmin) {
@@ -757,6 +760,7 @@ export const ApiSettingsModal: React.FC = () => {
                           botToken: tgToken.trim(),
                           chatId: tgChatId.trim(),
                           enabled: true,
+                          notifyOrders: tgNotifyOrders,
                         });
                         setTgStatus({
                           ok: true,
@@ -848,6 +852,18 @@ export const ApiSettingsModal: React.FC = () => {
                 Auto-detect
               </button>
             </div>
+            <label
+              className="flex cursor-pointer items-center gap-2 pt-0.5 text-[12px]"
+              style={{ color: 'var(--tv-text-primary)' }}
+            >
+              <input
+                type="checkbox"
+                checked={tgNotifyOrders}
+                onChange={(e) => setTgNotifyOrders(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#2962FF]"
+              />
+              <span>Notify on Order Fill, TP &amp; SL</span>
+            </label>
             {tgStatus && (
               <div
                 className="flex items-center gap-1.5 rounded px-2 py-1 text-[11.5px]"

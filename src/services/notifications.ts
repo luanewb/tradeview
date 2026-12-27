@@ -1,4 +1,4 @@
-import type { AlertSourceKind, Interval } from '../types/trading';
+import type { AlertSourceKind, Interval, OrderSide, TelegramConfig } from '../types/trading';
 import { formatAlertInterval } from '../utils/alerts';
 import { formatPrice } from '../utils/indicators';
 
@@ -245,4 +245,155 @@ export async function detectTelegramChatId(
     ok: false,
     error: 'No recent messages found. Send /start to your bot in Telegram, then click Auto-detect again.',
   };
+}
+
+export type TelegramOrderEventType = 'fill_market' | 'fill_limit' | 'tp' | 'sl';
+
+export interface TelegramOrderPayload {
+  event: TelegramOrderEventType;
+  broker: 'paper' | 'binance';
+  envLabel?: 'LIVE' | 'TESTNET';
+  symbol: string;
+  side: OrderSide;
+  qty: number;
+  entryPrice: number;
+  exitPrice?: number;
+  takeProfit?: number;
+  stopLoss?: number;
+  pnl?: number;
+  pnlPct?: number;
+  timestamp?: number;
+}
+
+export function formatTelegramOrderHtml(payload: TelegramOrderPayload): string {
+  const sideLabel = payload.side === 'buy' ? 'LONG' : 'SHORT';
+  const brokerLabel =
+    payload.broker === 'paper'
+      ? 'Paper'
+      : payload.envLabel
+      ? `Binance ${payload.envLabel}`
+      : 'Binance';
+
+  let header: string;
+  if (payload.event === 'fill_market') {
+    const emoji = payload.side === 'buy' ? '🟢' : '🔴';
+    header = `${emoji} <b>Order Filled (Market ${sideLabel})</b> · ${brokerLabel}`;
+  } else if (payload.event === 'fill_limit') {
+    const emoji = payload.side === 'buy' ? '🟢' : '🔴';
+    header = `${emoji} <b>Order Filled (Limit ${sideLabel})</b> · ${brokerLabel}`;
+  } else if (payload.event === 'tp') {
+    header = `🎯 <b>Take Profit (TP) · ${sideLabel}</b> · ${brokerLabel}`;
+  } else {
+    header = `🛑 <b>Stop Loss (SL) · ${sideLabel}</b> · ${brokerLabel}`;
+  }
+
+  const lines: string[] = [
+    header,
+    `<b>Symbol:</b> ${escapeHtml(payload.symbol)}`,
+    `<b>Qty:</b> ${escapeHtml(String(payload.qty))}`,
+  ];
+
+  if (payload.event === 'tp' || payload.event === 'sl') {
+    const exitP = payload.exitPrice ?? payload.entryPrice;
+    lines.push(
+      `<b>Entry:</b> ${escapeHtml(formatPrice(payload.entryPrice, payload.symbol))} → <b>Exit:</b> ${escapeHtml(formatPrice(exitP, payload.symbol))}`
+    );
+    if (typeof payload.pnl === 'number' && Number.isFinite(payload.pnl)) {
+      const sign = payload.pnl >= 0 ? '+' : '-';
+      const dollarStr = `${sign}$${Math.abs(payload.pnl).toFixed(2)}`;
+      const pctStr =
+        typeof payload.pnlPct === 'number' && Number.isFinite(payload.pnlPct)
+          ? ` (${payload.pnlPct >= 0 ? '+' : ''}${payload.pnlPct.toFixed(2)}%)`
+          : '';
+      lines.push(`<b>P&amp;L:</b> ${escapeHtml(dollarStr + pctStr)}`);
+    }
+  } else {
+    lines.push(`<b>Entry:</b> ${escapeHtml(formatPrice(payload.entryPrice, payload.symbol))}`);
+    if (payload.takeProfit && payload.takeProfit > 0) {
+      lines.push(`<b>TP:</b> ${escapeHtml(formatPrice(payload.takeProfit, payload.symbol))}`);
+    }
+    if (payload.stopLoss && payload.stopLoss > 0) {
+      lines.push(`<b>SL:</b> ${escapeHtml(formatPrice(payload.stopLoss, payload.symbol))}`);
+    }
+  }
+
+  const ts = new Date(payload.timestamp ?? Date.now()).toLocaleString('en-GB', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  lines.push('');
+  lines.push(`<i>${escapeHtml(ts)}</i>`);
+  return lines.join('\n');
+}
+
+export function sendTelegramOrderNotification(
+  tg: TelegramConfig | null | undefined,
+  payload: TelegramOrderPayload
+): void {
+  if (!tg || !tg.botToken.trim() || !tg.chatId.trim() || tg.notifyOrders === false) return;
+  const html = formatTelegramOrderHtml(payload);
+  void sendTelegramMessage(tg.botToken, tg.chatId, html).catch(() => null);
+}
+
+const BINANCE_DEDUP_TTL_MS = 60_000;
+const binanceManualCloseMarks = new Map<string, number>();
+const binanceBotFillMarks = new Map<string, number>();
+
+function pruneExpiredMarks(map: Map<string, number>, now: number): void {
+  for (const [k, exp] of map.entries()) {
+    if (exp <= now) map.delete(k);
+  }
+}
+
+export function markBinanceManualClose(symbol: string, positionSide?: string): void {
+  const now = Date.now();
+  pruneExpiredMarks(binanceManualCloseMarks, now);
+  const key = `${symbol.toUpperCase()}:${(positionSide || 'BOTH').toUpperCase()}`;
+  binanceManualCloseMarks.set(key, now + BINANCE_DEDUP_TTL_MS);
+}
+
+export function consumeBinanceManualClose(symbol: string, positionSide?: string): boolean {
+  const now = Date.now();
+  pruneExpiredMarks(binanceManualCloseMarks, now);
+  const symU = symbol.toUpperCase();
+  const sideU = (positionSide || 'BOTH').toUpperCase();
+  const exactKey = `${symU}:${sideU}`;
+  const exactExp = binanceManualCloseMarks.get(exactKey);
+  if (exactExp && exactExp > now) {
+    binanceManualCloseMarks.delete(exactKey);
+    return true;
+  }
+  if (sideU !== 'BOTH') {
+    const bothKey = `${symU}:BOTH`;
+    const bothExp = binanceManualCloseMarks.get(bothKey);
+    if (bothExp && bothExp > now) {
+      binanceManualCloseMarks.delete(bothKey);
+      return true;
+    }
+  }
+  return false;
+}
+
+export function markBinanceBotFill(symbol: string, side: OrderSide): void {
+  const now = Date.now();
+  pruneExpiredMarks(binanceBotFillMarks, now);
+  const key = `${symbol.toUpperCase()}:${side}`;
+  binanceBotFillMarks.set(key, now + BINANCE_DEDUP_TTL_MS);
+}
+
+export function consumeBinanceBotFill(symbol: string, side: OrderSide): boolean {
+  const now = Date.now();
+  pruneExpiredMarks(binanceBotFillMarks, now);
+  const key = `${symbol.toUpperCase()}:${side}`;
+  const exp = binanceBotFillMarks.get(key);
+  if (exp && exp > now) {
+    binanceBotFillMarks.delete(key);
+    return true;
+  }
+  return false;
 }

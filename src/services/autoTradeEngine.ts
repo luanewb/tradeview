@@ -19,7 +19,7 @@ import {
   resolveBinanceTradingSymbol,
   roundByStep,
 } from './binanceTrade';
-import { formatTelegramAlertHtml, sendTelegramMessage } from './notifications';
+import { formatTelegramAlertHtml, markBinanceBotFill, sendTelegramMessage } from './notifications';
 
 const MAX_CONSECUTIVE_ERRORS = 3;
 const MAX_PROCESSED_KEYS = 40;
@@ -308,6 +308,7 @@ async function executePaperEvent(
     takeProfit,
     stopLoss,
     openBottomPanel: false,
+    skipOrderTelegram: bot.notifyTelegram,
   });
 
   const sideLabel = side === 'buy' ? 'LONG' : 'SHORT';
@@ -510,7 +511,11 @@ async function executeBinanceEvent(
     leverage: market === 'futures' ? bot.leverage : undefined,
     marginType: market === 'futures' ? bot.marginType : undefined,
     workingType: market === 'futures' ? bot.workingType : undefined,
+    skipOrderTelegram: bot.notifyTelegram,
   });
+  if (bot.notifyTelegram && market === 'futures') {
+    markBinanceBotFill(binanceSym, side);
+  }
   void store.refreshBinanceAccount(binanceSym, { force: true });
 
   const sideLabel = side === 'buy' ? 'LONG' : 'SHORT';
