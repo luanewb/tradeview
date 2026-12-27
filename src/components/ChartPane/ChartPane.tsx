@@ -56,12 +56,18 @@ import { isAdminUser } from '../../utils/adminAuth';
 import type {
   Candle,
   ChartPaneConfig,
+  ChartViewportState,
   DrawingPoint,
   IndicatorConfig,
   Interval,
 } from '../../types/trading';
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
 import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
+import {
+  isViewportMatchingPane,
+  registerPaneViewportCapturer,
+  type LivePaneViewportSnapshot,
+} from '../../utils/paneViewportRegistry';
 import { isIndicatorOrStrategyAlert } from '../../utils/alerts';
 import { isStrategyIndicator } from '../../utils/indicatorAlerts';
 import { AlertClockIcon } from '../icons/TvIcons';
@@ -225,6 +231,126 @@ function sanitizeLineData(points: LinePoint[]): { time: Time; value: number; col
   return out;
 }
 
+function applyPriceScaleState(
+  chart: IChartApi,
+  opts: {
+    logScale: boolean;
+    percentScale: boolean;
+    autoScale: boolean;
+    invertScale: boolean;
+    priceRange?: { from: number; to: number } | null;
+  }
+): boolean {
+  const mode = opts.percentScale
+    ? PriceScaleMode.Percentage
+    : opts.logScale
+    ? PriceScaleMode.Logarithmic
+    : PriceScaleMode.Normal;
+  const invertScale = Boolean(opts.invertScale);
+  const priceScale = chart.priceScale('right');
+  const pr = opts.priceRange;
+  const hasValidRange =
+    !opts.autoScale &&
+    !opts.percentScale &&
+    Boolean(pr) &&
+    Number.isFinite(pr!.from) &&
+    Number.isFinite(pr!.to) &&
+    pr!.from < pr!.to;
+
+  if (hasValidRange && pr) {
+    if (mode === PriceScaleMode.Logarithmic) {
+      // Ensure lightweight-charts computes _logFormula for the current series magnitude first.
+      priceScale.applyOptions({
+        mode: PriceScaleMode.Logarithmic,
+        autoScale: true,
+        invertScale,
+      });
+      priceScale.getVisibleRange();
+      priceScale.applyOptions({
+        mode: PriceScaleMode.Normal,
+        autoScale: false,
+        invertScale,
+      });
+      priceScale.setVisibleRange({ from: pr.from, to: pr.to });
+      priceScale.applyOptions({
+        mode: PriceScaleMode.Logarithmic,
+        autoScale: false,
+        invertScale,
+      });
+    } else {
+      priceScale.applyOptions({
+        mode: PriceScaleMode.Normal,
+        autoScale: false,
+        invertScale,
+      });
+      priceScale.setVisibleRange({ from: pr.from, to: pr.to });
+      priceScale.applyOptions({
+        autoScale: false,
+        invertScale,
+      });
+    }
+    return false;
+  }
+
+  priceScale.applyOptions({
+    mode,
+    autoScale: true,
+    invertScale,
+  });
+  priceScale.setAutoScale(true);
+  return true;
+}
+
+function computeRestoredLogicalRange(
+  candles: Candle[],
+  viewport: ChartViewportState
+): { from: number; to: number } | null {
+  if (candles.length === 0) return null;
+  const barSpan = viewport.barSpan;
+  if (typeof barSpan !== 'number' || !Number.isFinite(barSpan) || barSpan <= 1) {
+    return null;
+  }
+  const lastIdx = candles.length - 1;
+  const rightOffset = viewport.rightOffset;
+
+  if (
+    typeof rightOffset === 'number' &&
+    Number.isFinite(rightOffset) &&
+    rightOffset < -0.5 &&
+    typeof viewport.anchorTime === 'number' &&
+    Number.isFinite(viewport.anchorTime)
+  ) {
+    const targetTime = viewport.anchorTime;
+    let lo = 0;
+    let hi = lastIdx;
+    let best = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (candles[mid].time <= targetTime) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (best >= 0 && best < lastIdx) {
+      const delta =
+        typeof viewport.anchorDelta === 'number' && Number.isFinite(viewport.anchorDelta)
+          ? viewport.anchorDelta
+          : 0;
+      const to = best + delta;
+      return { from: to - barSpan, to };
+    }
+  }
+
+  if (typeof rightOffset === 'number' && Number.isFinite(rightOffset)) {
+    const to = lastIdx + rightOffset;
+    return { from: to - barSpan, to };
+  }
+
+  return null;
+}
+
 export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
   ({ pane, isActive, showActiveBorder }, ref) => {
     const isAdmin = useAuthStore((s) => isAdminUser(s.user));
@@ -232,8 +358,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       theme,
       timezone,
       setTimezone,
+      activeLayoutId,
+      layoutLoadVersion,
       setActivePaneId,
       updatePane,
+      updatePaneViewport,
       toggleIndicatorVisibility,
       duplicateIndicator,
       resetIndicatorSettings,
@@ -260,8 +389,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         theme: s.theme,
         timezone: s.timezone,
         setTimezone: s.setTimezone,
+        activeLayoutId: s.activeLayoutId,
+        layoutLoadVersion: s.layoutLoadVersion,
         setActivePaneId: s.setActivePaneId,
         updatePane: s.updatePane,
+        updatePaneViewport: s.updatePaneViewport,
         toggleIndicatorVisibility: s.toggleIndicatorVisibility,
         duplicateIndicator: s.duplicateIndicator,
         resetIndicatorSettings: s.resetIndicatorSettings,
@@ -325,11 +457,19 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     paneIntervalRef.current = pane.interval;
     const paneLogScaleRef = useRef(pane.logScale);
     paneLogScaleRef.current = pane.logScale;
+    const panePercentScaleRef = useRef(pane.percentScale);
+    panePercentScaleRef.current = pane.percentScale;
     const paneAutoScaleRef = useRef(pane.autoScale);
     paneAutoScaleRef.current = pane.autoScale;
     const paneInvertScaleRef = useRef(Boolean(pane.invertScale));
     paneInvertScaleRef.current = Boolean(pane.invertScale);
     const showScrollToRecentRef = useRef(false);
+    const isRestoringViewportRef = useRef(false);
+    const restoreTokenRef = useRef(0);
+    const viewportSaveTimerRef = useRef<number | null>(null);
+    const isPointerDownInChartRef = useRef(false);
+    const loadedSymbolIntervalRef = useRef<string>('');
+    const lastLayoutKeyRef = useRef<string>(`${activeLayoutId}:${layoutLoadVersion}`);
 
     // Direct DOM refs for zero-lag OHLCV updates (no React re-renders on crosshair move)
     const oRef = useRef<HTMLSpanElement>(null);
@@ -514,23 +654,196 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       [measurePane0, pane.id, updatePane]
     );
 
+    const captureLiveViewport = useCallback((): LivePaneViewportSnapshot | null => {
+      const chart = chartRef.current;
+      const candles = candlesRef.current;
+      if (!chart || candles.length === 0 || isRestoringViewportRef.current) return null;
+      try {
+        const logicalRange = chart.timeScale().getVisibleLogicalRange();
+        if (
+          !logicalRange ||
+          !Number.isFinite(logicalRange.from) ||
+          !Number.isFinite(logicalRange.to) ||
+          logicalRange.to <= logicalRange.from
+        ) {
+          return null;
+        }
+        const lastIdx = candles.length - 1;
+        const barSpan = Number((logicalRange.to - logicalRange.from).toFixed(4));
+        const rightOffset = Number((logicalRange.to - lastIdx).toFixed(4));
+        const viewport: ChartViewportState = {
+          symbol: symbolRef.current,
+          interval: paneIntervalRef.current,
+          rightOffset,
+          barSpan,
+          priceRange: null,
+        };
+        if (rightOffset < -0.5) {
+          const anchorIdx = Math.max(0, Math.min(lastIdx, Math.floor(logicalRange.to)));
+          viewport.anchorTime = candles[anchorIdx].time;
+          viewport.anchorDelta = Number((logicalRange.to - anchorIdx).toFixed(4));
+        }
+        const priceScale = chart.priceScale('right');
+        const lwcAuto = Boolean(priceScale.options().autoScale);
+        if (!lwcAuto && !panePercentScaleRef.current) {
+          const pr = priceScale.getVisibleRange();
+          if (
+            pr &&
+            Number.isFinite(pr.from) &&
+            Number.isFinite(pr.to) &&
+            pr.from < pr.to
+          ) {
+            viewport.priceRange = { from: pr.from, to: pr.to };
+          }
+        }
+        return { autoScale: lwcAuto, viewport };
+      } catch {
+        return null;
+      }
+    }, []);
+
+    const persistViewportNow = useCallback(() => {
+      if (viewportSaveTimerRef.current !== null) {
+        window.clearTimeout(viewportSaveTimerRef.current);
+        viewportSaveTimerRef.current = null;
+      }
+      const snap = captureLiveViewport();
+      if (!snap) return;
+      paneAutoScaleRef.current = snap.autoScale;
+      updatePaneViewport(pane.id, snap);
+    }, [captureLiveViewport, pane.id, updatePaneViewport]);
+
+    const scheduleViewportSave = useCallback(() => {
+      if (isRestoringViewportRef.current || candlesRef.current.length === 0) return;
+      if (viewportSaveTimerRef.current !== null) {
+        window.clearTimeout(viewportSaveTimerRef.current);
+      }
+      viewportSaveTimerRef.current = window.setTimeout(() => {
+        viewportSaveTimerRef.current = null;
+        if (isRestoringViewportRef.current || candlesRef.current.length === 0) return;
+        const snap = captureLiveViewport();
+        if (!snap) return;
+        paneAutoScaleRef.current = snap.autoScale;
+        updatePaneViewport(pane.id, snap);
+      }, 250);
+    }, [captureLiveViewport, pane.id, updatePaneViewport]);
+
+    const restoreViewportToChart = useCallback(
+      (chart: IChartApi, candles: Candle[], targetPane: ChartPaneConfig) => {
+        if (viewportSaveTimerRef.current !== null) {
+          window.clearTimeout(viewportSaveTimerRef.current);
+          viewportSaveTimerRef.current = null;
+        }
+        const token = ++restoreTokenRef.current;
+        isRestoringViewportRef.current = true;
+
+        const hasSaved = isViewportMatchingPane(
+          targetPane.viewport,
+          targetPane.symbol,
+          targetPane.interval
+        );
+        const restoredLogical =
+          hasSaved && targetPane.viewport
+            ? computeRestoredLogicalRange(candles, targetPane.viewport)
+            : null;
+
+        if (restoredLogical) {
+          chart.timeScale().setVisibleLogicalRange(restoredLogical);
+        } else {
+          chart.timeScale().fitContent();
+          if (candles.length > 140) {
+            chart.timeScale().setVisibleLogicalRange({
+              from: candles.length - 140,
+              to: candles.length + 8,
+            });
+          }
+        }
+
+        const effectiveAuto = applyPriceScaleState(chart, {
+          logScale: targetPane.logScale,
+          percentScale: targetPane.percentScale,
+          autoScale: hasSaved ? targetPane.autoScale : true,
+          invertScale: Boolean(targetPane.invertScale),
+          priceRange: hasSaved ? targetPane.viewport?.priceRange : null,
+        });
+        paneAutoScaleRef.current = effectiveAuto;
+
+        window.requestAnimationFrame(() => {
+          if (restoreTokenRef.current !== token || chartRef.current !== chart) return;
+          if (restoredLogical) {
+            chart.timeScale().setVisibleLogicalRange(restoredLogical);
+          }
+          if (!effectiveAuto) {
+            applyPriceScaleState(chart, {
+              logScale: targetPane.logScale,
+              percentScale: targetPane.percentScale,
+              autoScale: false,
+              invertScale: Boolean(targetPane.invertScale),
+              priceRange: hasSaved ? targetPane.viewport?.priceRange : null,
+            });
+          }
+          measurePane0();
+          window.requestAnimationFrame(() => {
+            if (restoreTokenRef.current !== token || chartRef.current !== chart) return;
+            isRestoringViewportRef.current = false;
+            try {
+              const pos = chart.timeScale().scrollPosition();
+              const shouldShow = candlesRef.current.length > 0 && pos < -0.5;
+              showScrollToRecentRef.current = shouldShow;
+              setShowScrollToRecent(shouldShow);
+            } catch {
+              // ignore
+            }
+            measurePane0();
+          });
+        });
+      },
+      [measurePane0]
+    );
+
+    useEffect(() => {
+      const unregister = registerPaneViewportCapturer(pane.id, captureLiveViewport);
+      return () => {
+        unregister();
+        if (viewportSaveTimerRef.current !== null) {
+          window.clearTimeout(viewportSaveTimerRef.current);
+          viewportSaveTimerRef.current = null;
+        }
+      };
+    }, [captureLiveViewport, pane.id]);
+
     const syncAutoScaleFromChart = useCallback(() => {
       const chart = chartRef.current;
-      if (!chart || candlesRef.current.length === 0) return;
+      if (!chart || candlesRef.current.length === 0 || isRestoringViewportRef.current) return;
       try {
         const lwcAuto = Boolean(chart.priceScale('right').options().autoScale);
         if (lwcAuto !== paneAutoScaleRef.current) {
           paneAutoScaleRef.current = lwcAuto;
           updatePane(pane.id, { autoScale: lwcAuto });
         }
+        scheduleViewportSave();
       } catch {
         // chart might be disposed
       }
-    }, [pane.id, updatePane]);
+    }, [pane.id, scheduleViewportSave, updatePane]);
+
+    useEffect(() => {
+      const handleWindowPointerUp = () => {
+        if (!isPointerDownInChartRef.current) return;
+        isPointerDownInChartRef.current = false;
+        window.requestAnimationFrame(() => {
+          measurePane0();
+          syncAutoScaleFromChart();
+        });
+      };
+      window.addEventListener('pointerup', handleWindowPointerUp);
+      return () => window.removeEventListener('pointerup', handleWindowPointerUp);
+    }, [measurePane0, syncAutoScaleFromChart]);
 
     const scrollToRecent = useCallback(() => {
       chartRef.current?.timeScale().scrollToRealTime();
-    }, []);
+      scheduleViewportSave();
+    }, [scheduleViewportSave]);
 
     const shiftPointsVertically = useCallback(
       (points: DrawingPoint[], deltaY: number): DrawingPoint[] | null => {
@@ -1823,6 +2136,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           showScrollToRecentRef.current = shouldShow;
           setShowScrollToRecent(shouldShow);
         }
+        if (!isRestoringViewportRef.current && candlesRef.current.length > 0) {
+          scheduleViewportSave();
+        }
         if (
           range &&
           range.from < 20 &&
@@ -1971,7 +2287,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     // Apply price scale mode (log / percent / auto / invert)
     useEffect(() => {
       const chart = chartRef.current;
-      if (!chart) return;
+      if (!chart || isRestoringViewportRef.current) return;
+      const layoutKey = `${activeLayoutId}:${layoutLoadVersion}`;
+      if (lastLayoutKeyRef.current !== layoutKey) return;
       const mode = pane.percentScale
         ? PriceScaleMode.Percentage
         : pane.logScale
@@ -1983,7 +2301,32 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         invertScale: Boolean(pane.invertScale),
       });
       window.requestAnimationFrame(measurePane0);
-    }, [pane.logScale, pane.percentScale, pane.autoScale, pane.invertScale, measurePane0]);
+      if (candlesRef.current.length > 0) {
+        scheduleViewportSave();
+      }
+    }, [
+      activeLayoutId,
+      layoutLoadVersion,
+      pane.logScale,
+      pane.percentScale,
+      pane.autoScale,
+      pane.invertScale,
+      measurePane0,
+      scheduleViewportSave,
+    ]);
+
+    // Re-apply saved viewport when switching layouts that share the same symbol & interval
+    useEffect(() => {
+      const layoutKey = `${activeLayoutId}:${layoutLoadVersion}`;
+      if (lastLayoutKeyRef.current === layoutKey) return;
+      lastLayoutKeyRef.current = layoutKey;
+      const chart = chartRef.current;
+      if (!chart || candlesRef.current.length === 0) return;
+      if (loadedSymbolIntervalRef.current !== `${pane.symbol}:${pane.interval}`) return;
+      const curPane = useTradeStore.getState().panes.find((p) => p.id === pane.id) ?? pane;
+      restoreViewportToChart(chart, candlesRef.current, curPane);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeLayoutId, layoutLoadVersion]);
 
     // Apply persisted main-pane maximized state when changed externally (layout switch, account sync, indicator actions)
     useEffect(() => {
@@ -2004,6 +2347,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       if (!chart) return;
 
       let cancelled = false;
+      loadedSymbolIntervalRef.current = '';
       setLoading(true);
       setActiveExchange(symbolInfo.exchange);
       hasMoreHistoryRef.current = true;
@@ -2057,29 +2401,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         if (last) lastBarTimeRef.current = last.time;
 
         syncIndicatorsToChart(chart, candles, useTradeStore.getState().panes.find((p) => p.id === pane.id)?.indicators ?? pane.indicators);
-        chart.timeScale().fitContent();
-        if (candles.length > 140) {
-          chart.timeScale().setVisibleLogicalRange({
-            from: candles.length - 140,
-            to: candles.length + 8,
-          });
-        }
+        loadedSymbolIntervalRef.current = `${pane.symbol}:${pane.interval}`;
+        lastLayoutKeyRef.current = `${useTradeStore.getState().activeLayoutId}:${useTradeStore.getState().layoutLoadVersion}`;
         const curPaneAfterLoad = useTradeStore.getState().panes.find((p) => p.id === pane.id) ?? pane;
-        const loadScaleMode = curPaneAfterLoad.percentScale
-          ? PriceScaleMode.Percentage
-          : curPaneAfterLoad.logScale
-          ? PriceScaleMode.Logarithmic
-          : PriceScaleMode.Normal;
-        chart.priceScale('right').applyOptions({
-          mode: loadScaleMode,
-          autoScale: true,
-          invertScale: Boolean(curPaneAfterLoad.invertScale),
-        });
-        chart.priceScale('right').setAutoScale(true);
-        if (!paneAutoScaleRef.current) {
-          paneAutoScaleRef.current = true;
-          updatePane(pane.id, { autoScale: true });
-        }
+        restoreViewportToChart(chart, candles, curPaneAfterLoad);
         setLoading(false);
         window.requestAnimationFrame(measurePane0);
       });
@@ -2186,6 +2511,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       const candles = candlesRef.current;
       if (!chart || candles.length === 0) return;
       const prevRange = chart.timeScale().getVisibleLogicalRange();
+      const prevAutoScale = Boolean(chart.priceScale('right').options().autoScale);
+      const prevPriceRange =
+        !prevAutoScale && !panePercentScaleRef.current
+          ? chart.priceScale('right').getVisibleRange()
+          : null;
       if (mainSeriesRef.current) {
         try {
           chart.removeSeries(mainSeriesRef.current);
@@ -2201,6 +2531,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       setSeriesInstance(series);
       syncIndicatorsToChart(chart, candles, pane.indicators);
       if (prevRange) chart.timeScale().setVisibleLogicalRange(prevRange);
+      if (!prevAutoScale && prevPriceRange) {
+        applyPriceScaleState(chart, {
+          logScale: paneLogScaleRef.current,
+          percentScale: panePercentScaleRef.current,
+          autoScale: false,
+          invertScale: paneInvertScaleRef.current,
+          priceRange: prevPriceRange,
+        });
+      }
       window.requestAnimationFrame(measurePane0);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pane.style]);
@@ -2219,6 +2558,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       if (!chart || arr.length === 0) return;
       if (seconds === 'all') {
         chart.timeScale().fitContent();
+        scheduleViewportSave();
         return;
       }
       const last = arr[arr.length - 1].time;
@@ -2232,6 +2572,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           to: arr.length + 6,
         });
       }
+      scheduleViewportSave();
     };
 
     const shown = lastCandle;
@@ -2600,12 +2941,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         <div
           className="relative min-h-0 flex-1 overflow-hidden"
           onMouseLeave={() => scheduleOhlcPaint(lastCandleRef.current)}
-          onPointerUp={() =>
-            window.requestAnimationFrame(() => {
-              measurePane0();
-              syncAutoScaleFromChart();
-            })
-          }
+          onPointerDown={() => {
+            isPointerDownInChartRef.current = true;
+          }}
           onDoubleClick={() => window.requestAnimationFrame(syncAutoScaleFromChart)}
           onWheel={() => window.requestAnimationFrame(syncAutoScaleFromChart)}
         >
@@ -3134,7 +3472,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               className={`tv-btn h-[34px] rounded-[6px] px-2 text-[14px] font-normal leading-[18px] ${
                 pane.autoScale ? 'tv-btn-active' : ''
               }`}
-              onClick={() => updatePane(pane.id, { autoScale: !pane.autoScale })}
+              onClick={() => {
+                const nextAuto = !pane.autoScale;
+                paneAutoScaleRef.current = nextAuto;
+                chartRef.current?.priceScale('right').applyOptions({ autoScale: nextAuto });
+                updatePane(pane.id, { autoScale: nextAuto });
+                window.requestAnimationFrame(() => persistViewportNow());
+              }}
               title="Toggle Auto Scale"
             >
               auto

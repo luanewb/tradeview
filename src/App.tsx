@@ -274,10 +274,12 @@ export const App: React.FC = () => {
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
+        useTradeStore.getState().flushPaneViewports();
         useAuthStore.getState().flushBeaconSync();
       }
     };
     const onPageHide = () => {
+      useTradeStore.getState().flushPaneViewports();
       useAuthStore.getState().flushBeaconSync();
     };
 

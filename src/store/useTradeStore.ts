@@ -32,6 +32,7 @@ import type {
   ChartPaneConfig,
   ChartStyle,
   ChartTimezone,
+  ChartViewportState,
   DrawingObject,
   DrawingSettingsTabId,
   DrawingTemplate,
@@ -81,6 +82,12 @@ import {
 import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
 import { getDefaultTimezone } from '../utils/timezones';
+import {
+  applyLivePaneViewportsToPanes,
+  areViewportsEqual,
+  captureAllPaneViewports,
+  cloneViewportState,
+} from '../utils/paneViewportRegistry';
 import {
   consumeBinanceBotFill,
   consumeBinanceManualClose,
@@ -278,8 +285,10 @@ function hasVisibleOscillator(indicators: IndicatorConfig[]): boolean {
 function clonePanes(panes: ChartPaneConfig[]): ChartPaneConfig[] {
   return panes.map((p) => ({
     ...p,
+    autoScale: typeof p.autoScale === 'boolean' ? p.autoScale : true,
     invertScale: Boolean(p.invertScale),
     mainPaneMaximized: Boolean(p.mainPaneMaximized),
+    viewport: cloneViewportState(p.viewport),
     indicators: p.indicators.map(cloneIndicator),
   }));
 }
@@ -461,6 +470,7 @@ interface TradeStore {
   activeLayoutId: string;
   layoutAutosave: boolean;
   layoutHasUnsavedChanges: boolean;
+  layoutLoadVersion: number;
 
   // Chart panes
   activePaneId: string;
@@ -602,6 +612,11 @@ interface TradeStore {
 
   setActivePaneId: (id: string) => void;
   updatePane: (id: string, patch: Partial<ChartPaneConfig>) => void;
+  updatePaneViewport: (
+    id: string,
+    patch: { autoScale?: boolean; viewport?: ChartViewportState | undefined }
+  ) => void;
+  flushPaneViewports: () => void;
   setActiveSymbol: (symbol: string) => void;
   setActiveInterval: (interval: Interval) => void;
   setActiveChartStyle: (style: ChartStyle) => void;
@@ -906,7 +921,7 @@ function normalizePersistedSnapshot(
   if (!panesNormalized && Array.isArray(merged.panes)) {
     merged.panes = clonePanes(merged.panes.length > 0 ? merged.panes : DEFAULT_PANES);
   }
-  merged.panes = merged.panes.map((p) => ({ ...p, autoScale: true }));
+  merged.panes = clonePanes(merged.panes);
   if (!merged.panes.some((p) => p.id === merged.activePaneId)) {
     merged.activePaneId = merged.panes[0].id;
   }
@@ -1037,6 +1052,7 @@ export const useTradeStore = create<TradeStore>()(
       activeLayoutId: 'layout-default',
       layoutAutosave: true,
       layoutHasUnsavedChanges: false,
+      layoutLoadVersion: 0,
 
       activePaneId: 'pane-1',
       panes: DEFAULT_PANES,
@@ -1225,7 +1241,9 @@ export const useTradeStore = create<TradeStore>()(
         const now = Date.now();
         const activeEntry = state.savedLayouts.find((l) => l.id === state.activeLayoutId);
         if (!activeEntry) return;
+        const livePanes = applyLivePaneViewportsToPanes(state.panes, captureAllPaneViewports());
         set({
+          panes: livePanes,
           layoutHasUnsavedChanges: false,
           savedLayouts: state.savedLayouts.map((entry) =>
             entry.id === state.activeLayoutId
@@ -1234,7 +1252,7 @@ export const useTradeStore = create<TradeStore>()(
                   layout: state.layout,
                   syncCrosshair: state.syncCrosshair,
                   activePaneId: state.activePaneId,
-                  panes: clonePanes(state.panes),
+                  panes: clonePanes(livePanes),
                   drawings: cloneDrawings(state.drawings),
                   updatedAt: now,
                 }
@@ -1250,11 +1268,20 @@ export const useTradeStore = create<TradeStore>()(
         const target = state.savedLayouts.find((l) => l.id === id);
         if (!target) return;
         const now = Date.now();
+        const livePanes = applyLivePaneViewportsToPanes(state.panes, captureAllPaneViewports());
         if (id === state.activeLayoutId) {
           set({
-            savedLayouts: state.savedLayouts.map((l) =>
-              l.id === id ? { ...l, lastUsedAt: now } : l
-            ),
+            panes: state.layoutAutosave ? livePanes : state.panes,
+            savedLayouts: state.savedLayouts.map((l) => {
+              if (l.id !== id) return l;
+              return state.layoutAutosave
+                ? {
+                    ...l,
+                    panes: clonePanes(livePanes),
+                    lastUsedAt: now,
+                  }
+                : { ...l, lastUsedAt: now };
+            }),
           });
           return;
         }
@@ -1265,7 +1292,7 @@ export const useTradeStore = create<TradeStore>()(
               layout: state.layout,
               syncCrosshair: state.syncCrosshair,
               activePaneId: state.activePaneId,
-              panes: clonePanes(state.panes),
+              panes: clonePanes(livePanes),
               drawings: cloneDrawings(state.drawings),
               updatedAt: now,
             };
@@ -1275,9 +1302,7 @@ export const useTradeStore = create<TradeStore>()(
           }
           return entry;
         });
-        const nextPanes = clonePanes(target.panes.length > 0 ? target.panes : DEFAULT_PANES).map(
-          (p) => ({ ...p, autoScale: true })
-        );
+        const nextPanes = clonePanes(target.panes.length > 0 ? target.panes : DEFAULT_PANES);
         const nextActivePaneId = nextPanes.some((p) => p.id === target.activePaneId)
           ? target.activePaneId
           : nextPanes[0].id;
@@ -1293,6 +1318,7 @@ export const useTradeStore = create<TradeStore>()(
           undoStack: [],
           redoStack: [],
           layoutHasUnsavedChanges: false,
+          layoutLoadVersion: state.layoutLoadVersion + 1,
         });
       },
       createSavedLayout: (name, options) => {
@@ -1300,7 +1326,8 @@ export const useTradeStore = create<TradeStore>()(
         const now = Date.now();
         const cleanName = name.trim() || 'New Layout';
         const copyCurrent = Boolean(options?.copyCurrent);
-        const activePane = state.panes.find((p) => p.id === state.activePaneId) ?? state.panes[0];
+        const livePanes = applyLivePaneViewportsToPanes(state.panes, captureAllPaneViewports());
+        const activePane = livePanes.find((p) => p.id === state.activePaneId) ?? livePanes[0];
 
         const savedBeforeCreate = state.layoutAutosave
           ? state.savedLayouts.map((entry) =>
@@ -1310,7 +1337,7 @@ export const useTradeStore = create<TradeStore>()(
                     layout: state.layout,
                     syncCrosshair: state.syncCrosshair,
                     activePaneId: state.activePaneId,
-                    panes: clonePanes(state.panes),
+                    panes: clonePanes(livePanes),
                     drawings: cloneDrawings(state.drawings),
                     updatedAt: now,
                   }
@@ -1319,7 +1346,7 @@ export const useTradeStore = create<TradeStore>()(
           : state.savedLayouts;
 
         const nextPanes = copyCurrent
-          ? clonePanes(state.panes)
+          ? clonePanes(livePanes)
           : createFreshPanes(activePane.symbol, activePane.interval);
         const nextLayout: LayoutMode = copyCurrent ? state.layout : '1';
         const nextSyncCrosshair = copyCurrent ? state.syncCrosshair : true;
@@ -1355,6 +1382,7 @@ export const useTradeStore = create<TradeStore>()(
           undoStack: [],
           redoStack: [],
           layoutHasUnsavedChanges: false,
+          layoutLoadVersion: state.layoutLoadVersion + 1,
         });
         return newId;
       },
@@ -1363,10 +1391,11 @@ export const useTradeStore = create<TradeStore>()(
         const src = state.savedLayouts.find((l) => l.id === id);
         if (!src) return null;
         const now = Date.now();
+        const livePanes = applyLivePaneViewportsToPanes(state.panes, captureAllPaneViewports());
         const isSrcActive = id === state.activeLayoutId;
         const srcLayout = isSrcActive ? state.layout : src.layout;
         const srcSync = isSrcActive ? state.syncCrosshair : src.syncCrosshair;
-        const srcPanes = clonePanes(isSrcActive ? state.panes : src.panes);
+        const srcPanes = clonePanes(isSrcActive ? livePanes : src.panes);
         const srcDrawings = cloneDrawings(isSrcActive ? state.drawings : src.drawings);
         const srcActivePaneId = isSrcActive ? state.activePaneId : src.activePaneId;
         const nextActivePaneId = srcPanes.some((p) => p.id === srcActivePaneId)
@@ -1381,7 +1410,7 @@ export const useTradeStore = create<TradeStore>()(
                     layout: state.layout,
                     syncCrosshair: state.syncCrosshair,
                     activePaneId: state.activePaneId,
-                    panes: clonePanes(state.panes),
+                    panes: clonePanes(livePanes),
                     drawings: cloneDrawings(state.drawings),
                     updatedAt: now,
                   }
@@ -1416,6 +1445,7 @@ export const useTradeStore = create<TradeStore>()(
           undoStack: [],
           redoStack: [],
           layoutHasUnsavedChanges: false,
+          layoutLoadVersion: state.layoutLoadVersion + 1,
         });
         return newId;
       },
@@ -1503,6 +1533,7 @@ export const useTradeStore = create<TradeStore>()(
           undoStack: [],
           redoStack: [],
           layoutHasUnsavedChanges: false,
+          layoutLoadVersion: state.layoutLoadVersion + 1,
         });
       },
       toggleStarSavedLayout: (id) =>
@@ -1546,9 +1577,10 @@ export const useTradeStore = create<TradeStore>()(
             : [],
           logScale: Boolean(p.logScale),
           percentScale: Boolean(p.percentScale),
-          autoScale: true,
+          autoScale: typeof p.autoScale === 'boolean' ? p.autoScale : true,
           invertScale: Boolean(p.invertScale),
           mainPaneMaximized: Boolean(p.mainPaneMaximized),
+          viewport: cloneViewportState(p.viewport),
         }));
         const nextActivePaneId =
           payload.activePaneId && normalizedPanes.some((p) => p.id === payload.activePaneId)
@@ -1558,6 +1590,7 @@ export const useTradeStore = create<TradeStore>()(
         const newId = `layout-${now}-${Math.random().toString(36).slice(2, 6)}`;
         const cleanName = (payload.name || 'Imported Layout').trim() || 'Imported Layout';
 
+        const livePanes = applyLivePaneViewportsToPanes(state.panes, captureAllPaneViewports());
         const savedBeforeImport = state.layoutAutosave
           ? state.savedLayouts.map((entry) =>
               entry.id === state.activeLayoutId
@@ -1566,7 +1599,7 @@ export const useTradeStore = create<TradeStore>()(
                     layout: state.layout,
                     syncCrosshair: state.syncCrosshair,
                     activePaneId: state.activePaneId,
-                    panes: clonePanes(state.panes),
+                    panes: clonePanes(livePanes),
                     drawings: cloneDrawings(state.drawings),
                     updatedAt: now,
                   }
@@ -1600,6 +1633,7 @@ export const useTradeStore = create<TradeStore>()(
           undoStack: [],
           redoStack: [],
           layoutHasUnsavedChanges: false,
+          layoutLoadVersion: state.layoutLoadVersion + 1,
         });
         return newId;
       },
@@ -1611,25 +1645,72 @@ export const useTradeStore = create<TradeStore>()(
             panes: s.panes.map((p) => (p.id === id ? { ...p, ...patch } : p)),
           })
         ),
+      updatePaneViewport: (id, patch) =>
+        set((s) => {
+          const existing = s.panes.find((p) => p.id === id);
+          if (!existing) return s;
+          const nextAutoScale =
+            typeof patch.autoScale === 'boolean' ? patch.autoScale : existing.autoScale;
+          const nextViewport =
+            'viewport' in patch ? cloneViewportState(patch.viewport) : existing.viewport;
+          if (
+            existing.autoScale === nextAutoScale &&
+            areViewportsEqual(existing.viewport, nextViewport)
+          ) {
+            return s;
+          }
+          const nextPanes = s.panes.map((p) =>
+            p.id === id ? { ...p, autoScale: nextAutoScale, viewport: nextViewport } : p
+          );
+          if (s.layoutAutosave) {
+            return withLayoutSync(s, { panes: nextPanes });
+          }
+          return { panes: nextPanes };
+        }),
+      flushPaneViewports: () => {
+        const snapshots = captureAllPaneViewports();
+        if (Object.keys(snapshots).length === 0) return;
+        const state = get();
+        const nextPanes = applyLivePaneViewportsToPanes(state.panes, snapshots);
+        const changed = nextPanes.some((p, i) => p !== state.panes[i]);
+        if (!changed) return;
+        if (state.layoutAutosave) {
+          set(withLayoutSync(state, { panes: nextPanes }));
+        } else {
+          set({ panes: nextPanes });
+        }
+      },
       setActiveSymbol: (symbol) => {
         const upper = symbol.toUpperCase();
-        set((s) =>
-          withLayoutSync(s, {
+        set((s) => {
+          const active = s.panes.find((p) => p.id === s.activePaneId);
+          if (active && active.symbol === upper) {
+            return s;
+          }
+          return withLayoutSync(s, {
             panes: s.panes.map((p) =>
-              p.id === s.activePaneId ? { ...p, symbol: upper, autoScale: true } : p
+              p.id === s.activePaneId
+                ? { ...p, symbol: upper, autoScale: true, viewport: undefined }
+                : p
             ),
             selectedDrawingId: null,
-          })
-        );
+          });
+        });
       },
       setActiveInterval: (interval) => {
-        set((s) =>
-          withLayoutSync(s, {
+        set((s) => {
+          const active = s.panes.find((p) => p.id === s.activePaneId);
+          if (active && active.interval === interval) {
+            return s;
+          }
+          return withLayoutSync(s, {
             panes: s.panes.map((p) =>
-              p.id === s.activePaneId ? { ...p, interval, autoScale: true } : p
+              p.id === s.activePaneId
+                ? { ...p, interval, autoScale: true, viewport: undefined }
+                : p
             ),
-          })
-        );
+          });
+        });
       },
       setActiveChartStyle: (style) => {
         set((s) =>
@@ -3800,6 +3881,7 @@ export const useTradeStore = create<TradeStore>()(
           pineDraftCode: next.pineDraftCode,
           layoutHasUnsavedChanges: false,
           layoutManagerOpen: false,
+          layoutLoadVersion: current.layoutLoadVersion + 1,
           undoStack: [],
           redoStack: [],
           selectedDrawingId: null,
@@ -4000,6 +4082,7 @@ export const useTradeStore = create<TradeStore>()(
           layoutAutosave: true,
           layoutHasUnsavedChanges: false,
           layoutManagerOpen: false,
+          layoutLoadVersion: get().layoutLoadVersion + 1,
           activePaneId: defaultLayout.activePaneId,
           panes: clonePanes(defaultLayout.panes),
           activeTool: 'cursor',

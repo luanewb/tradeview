@@ -343,6 +343,16 @@ export interface DrawingObject {
   locked: boolean;
 }
 
+export interface ChartViewportState {
+  symbol?: string;
+  interval?: Interval;
+  rightOffset?: number;
+  barSpan?: number;
+  anchorTime?: number;
+  anchorDelta?: number;
+  priceRange?: { from: number; to: number } | null;
+}
+
 export interface ChartPaneConfig {
   id: string;
   symbol: string;
@@ -354,6 +364,7 @@ export interface ChartPaneConfig {
   autoScale: boolean;
   invertScale: boolean;
   mainPaneMaximized?: boolean;
+  viewport?: ChartViewportState;
 }
 
 export interface TickerData {

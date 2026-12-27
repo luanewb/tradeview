@@ -215,6 +215,7 @@ export const LayoutManagerModal: React.FC = () => {
                   }}
                   onClick={() => {
                     if (isEditing) return;
+                    useTradeStore.getState().flushPaneViewports();
                     touchSavedLayout(entry.id);
                     const opened = openLayoutInNewTab(entry.id);
                     if (!opened) {
