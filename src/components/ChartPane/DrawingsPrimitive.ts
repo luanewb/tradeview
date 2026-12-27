@@ -1356,7 +1356,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       const ySl = coords[2].y;
       const profitColor = d.profitColor ?? '#089981';
       const stopColor = d.stopColor ?? '#F23645';
-      const bgAlpha = Math.max(0, Math.min(0.8, (d.bgOpacity ?? 20) / 100)) * strokeOpacity;
+      const bgAlpha = Math.max(0, Math.min(1, (d.bgOpacity ?? 20) / 100)) * strokeOpacity;
       const hasTp = Math.abs(tpPt.price - entryPt.price) > 1e-12;
       const hasSl = Math.abs(slPt.price - entryPt.price) > 1e-12;
 
@@ -1458,19 +1458,23 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
 
       const showPosLabels = d.showLabels !== false || isHovered || isDragging || isDraft;
       if (showPosLabels) {
-        const tpDelta = tpPt.price - entryPt.price;
-        const tpPct = entryPt.price !== 0 ? (tpDelta / entryPt.price) * 100 : 0;
-        const slDelta = slPt.price - entryPt.price;
-        const slPct = entryPt.price !== 0 ? (slDelta / entryPt.price) * 100 : 0;
+        const tpPct = entryPt.price !== 0 ? ((tpPt.price - entryPt.price) / entryPt.price) * 100 : 0;
+        const slPct = entryPt.price !== 0 ? ((slPt.price - entryPt.price) / entryPt.price) * 100 : 0;
         const rr = getPositionRR(d);
         const midX = x1 + boxW / 2;
         const pillH = 20;
+        const labelBgAlpha = d.showBackground === false ? 0 : bgAlpha;
+        const resolveLabelFg = (bg: string): string =>
+          labelBgAlpha >= 0.5
+            ? getContrastTextColor(bg)
+            : this._state.theme === 'dark'
+            ? '#FFFFFF'
+            : '#131722';
 
         const drawPill = (
           text: string,
           centerY: number,
           bg: string,
-          fg: string,
           borderColor?: string
         ) => {
           ctx.font = `600 10.5px ${CHART_FONT}`;
@@ -1478,102 +1482,63 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
           const pw = tw + 14;
           const px = Math.max(4, Math.min(width - pw - 4, midX - pw / 2));
           const py = Math.max(3, Math.min(height - pillH - 3, centerY - pillH / 2));
-          ctx.globalAlpha = 0.94;
-          ctx.setLineDash([]);
-          ctx.fillStyle = bg;
-          drawRoundedRect(ctx, px, py, pw, pillH, 4);
-          ctx.fill();
-          if (borderColor) {
-            ctx.strokeStyle = borderColor;
-            ctx.lineWidth = 1;
-            ctx.stroke();
+          if (labelBgAlpha > 0) {
+            ctx.globalAlpha = labelBgAlpha;
+            ctx.setLineDash([]);
+            ctx.fillStyle = bg;
+            drawRoundedRect(ctx, px, py, pw, pillH, 4);
+            ctx.fill();
+            if (borderColor) {
+              ctx.globalAlpha = Math.min(0.85, labelBgAlpha + 0.25);
+              ctx.strokeStyle = borderColor;
+              ctx.lineWidth = 1;
+              ctx.stroke();
+            }
           }
-          ctx.globalAlpha = 1;
-          ctx.fillStyle = fg;
+          ctx.globalAlpha = strokeOpacity;
+          ctx.fillStyle = resolveLabelFg(bg);
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(text, px + pw / 2, py + pillH / 2 + 0.5);
         };
 
-        const drawTwoLineBadge = (
-          line1: string,
-          line2: string,
-          centerY: number,
-          bg: string,
-          fg: string,
-          borderColor?: string
-        ) => {
-          ctx.font = `600 10.5px ${CHART_FONT}`;
-          const w1 = ctx.measureText(line1).width;
-          ctx.font = `500 10px ${CHART_FONT}`;
-          const w2 = ctx.measureText(line2).width;
-          const pw = Math.max(w1, w2) + 18;
-          const ph = 34;
-          const px = Math.max(4, Math.min(width - pw - 4, midX - pw / 2));
-          const py = Math.max(3, Math.min(height - ph - 3, centerY - ph / 2));
-          ctx.globalAlpha = 0.96;
-          ctx.setLineDash([]);
-          ctx.fillStyle = bg;
-          drawRoundedRect(ctx, px, py, pw, ph, 4);
-          ctx.fill();
-          if (borderColor) {
-            ctx.strokeStyle = borderColor;
-            ctx.lineWidth = 1;
-            ctx.stroke();
-          }
-          ctx.globalAlpha = 1;
-          ctx.fillStyle = fg;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.font = `600 10.5px ${CHART_FONT}`;
-          ctx.fillText(line1, px + pw / 2, py + 11.5);
-          ctx.font = `500 10px ${CHART_FONT}`;
-          ctx.fillText(line2, px + pw / 2, py + 24);
-        };
-
-        const tpText = `Target: ${tpDelta >= 0 ? '+' : '-'}${formatPrice(Math.abs(tpDelta), d.symbol)} (${tpPct >= 0 ? '+' : ''}${tpPct.toFixed(2)}%)`;
-        const slText = `Stop: ${slDelta >= 0 ? '+' : '-'}${formatPrice(Math.abs(slDelta), d.symbol)} (${slPct >= 0 ? '+' : ''}${slPct.toFixed(2)}%)`;
+        const tpText = `${tpPct >= 0 ? '+' : ''}${tpPct.toFixed(2)}%`;
+        const slText = `${slPct >= 0 ? '+' : ''}${slPct.toFixed(2)}%`;
         const rrLine = `R:R ${rr !== null ? rr.toFixed(2) : '—'}`;
 
-        let midLine1: string;
+        let midText: string;
         let midBg: string;
-        let midFg: string;
         let midBorder: string;
-        const activeBorder = 'rgba(255, 255, 255, 0.82)';
+        const activeBorder = labelBgAlpha >= 0.5 ? 'rgba(255, 255, 255, 0.82)' : undefined;
 
         if (trade.status === 'pending') {
-          midLine1 = `Entry: ${formatPrice(entryPt.price, d.symbol)}`;
+          midText = `Entry: ${formatPrice(entryPt.price, d.symbol)} · ${rrLine}`;
           midBg = this._state.theme === 'dark' ? '#363A45' : '#1E222D';
-          midFg = '#FFFFFF';
           midBorder = palette.borderStrong;
         } else if (trade.status === 'open') {
-          midLine1 = `Open P&L: ${trade.pnl >= 0 ? '+' : '-'}${formatPrice(Math.abs(trade.pnl), d.symbol)} (${trade.pnlPct >= 0 ? '+' : ''}${trade.pnlPct.toFixed(2)}%)`;
+          midText = `${trade.pnlPct >= 0 ? '+' : ''}${trade.pnlPct.toFixed(2)}% · ${rrLine}`;
           midBg = trade.pnl >= 0 ? profitColor : stopColor;
-          midFg = getContrastTextColor(midBg);
-          midBorder = activeBorder;
+          midBorder = activeBorder ?? midBg;
         } else if (trade.status === 'closed_tp') {
-          midLine1 = `Closed P&L: +${formatPrice(Math.abs(trade.pnl), d.symbol)} (+${Math.abs(trade.pnlPct).toFixed(2)}%) · TP`;
+          midText = `+${Math.abs(trade.pnlPct).toFixed(2)}% · ${rrLine}`;
           midBg = profitColor;
-          midFg = getContrastTextColor(midBg);
-          midBorder = activeBorder;
+          midBorder = activeBorder ?? midBg;
         } else if (trade.status === 'closed_sl') {
-          midLine1 = `Closed P&L: -${formatPrice(Math.abs(trade.pnl), d.symbol)} (-${Math.abs(trade.pnlPct).toFixed(2)}%) · SL`;
+          midText = `-${Math.abs(trade.pnlPct).toFixed(2)}% · ${rrLine}`;
           midBg = stopColor;
-          midFg = getContrastTextColor(midBg);
-          midBorder = activeBorder;
+          midBorder = activeBorder ?? midBg;
         } else {
-          midLine1 = `Closed P&L: ${trade.pnl >= 0 ? '+' : '-'}${formatPrice(Math.abs(trade.pnl), d.symbol)} (${trade.pnlPct >= 0 ? '+' : ''}${trade.pnlPct.toFixed(2)}%)`;
+          midText = `${trade.pnlPct >= 0 ? '+' : ''}${trade.pnlPct.toFixed(2)}% · ${rrLine}`;
           midBg = trade.pnl >= 0 ? profitColor : stopColor;
-          midFg = getContrastTextColor(midBg);
-          midBorder = activeBorder;
+          midBorder = activeBorder ?? midBg;
         }
 
         if (hasTp) {
-          drawPill(tpText, yTp < yEntry ? yTp - 14 : yTp + 14, profitColor, getContrastTextColor(profitColor));
+          drawPill(tpText, yTp < yEntry ? yTp - 14 : yTp + 14, profitColor);
         }
-        drawTwoLineBadge(midLine1, rrLine, yEntry, midBg, midFg, midBorder);
+        drawPill(midText, yEntry, midBg, midBorder);
         if (hasSl) {
-          drawPill(slText, ySl < yEntry ? ySl - 14 : ySl + 14, stopColor, getContrastTextColor(stopColor));
+          drawPill(slText, ySl < yEntry ? ySl - 14 : ySl + 14, stopColor);
         }
       }
       ctx.restore();

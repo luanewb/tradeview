@@ -468,7 +468,7 @@ export const DrawingSettingsModal: React.FC = () => {
                       <input
                         type="range"
                         min={0}
-                        max={60}
+                        max={100}
                         step={1}
                         disabled={drawing.showBackground === false}
                         value={drawing.bgOpacity ?? 20}
