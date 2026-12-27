@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Code2, KeyRound, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { cancelBinanceOrder, closeBinancePosition } from '../../services/binanceTrade';
+import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BottomPanelTab } from '../../types/trading';
+import { isAdminUser } from '../../utils/adminAuth';
 import { formatAlertInterval, getAlertConditionMeta } from '../../utils/alerts';
 import { formatCurrency, formatPrice } from '../../utils/indicators';
 import { parsePineHeader } from '../../utils/pineEngine';
@@ -63,8 +65,9 @@ export const TradingPanel: React.FC = () => {
   const [closingKey, setClosingKey] = useState<string | null>(null);
   const [cancelingKey, setCancelingKey] = useState<string | null>(null);
 
+  const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
-  const isBinance = tradingBroker === 'binance';
+  const isBinance = isAdmin && tradingBroker === 'binance';
   const activeMarket = positionOrderSettings.marketType;
 
   // Poll Binance account periodically while Binance mode is active and configured
@@ -303,6 +306,7 @@ export const TradingPanel: React.FC = () => {
               <span className="h-1.5 w-1.5 rounded-full bg-[#2962FF]" />
               Paper
             </button>
+            {isAdmin && (
             <button
               type="button"
               className="flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors"
@@ -336,6 +340,7 @@ export const TradingPanel: React.FC = () => {
                 </span>
               )}
             </button>
+            )}
           </div>
 
           <span className="h-[16px] w-px shrink-0" style={{ backgroundColor: 'var(--tv-border)' }} />

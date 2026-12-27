@@ -15,6 +15,7 @@ import {
   registerAccount,
   saveAccountProfile,
 } from '../services/accountSync';
+import { isAdminUser } from '../utils/adminAuth';
 import { useTradeStore } from './useTradeStore';
 
 interface AuthState {
@@ -97,6 +98,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       const session = await fetchCurrentSession();
       if (!session.user) {
         lastSyncedFingerprint = '';
+        useTradeStore.getState().setAdminSession(false);
         set({
           user: null,
           initialized: true,
@@ -106,6 +108,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         });
         return;
       }
+
+      const admin = isAdminUser(session.user);
+      useTradeStore.getState().setAdminSession(admin);
 
       set({
         user: session.user,
@@ -123,6 +128,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
               respectUrlLayoutId: true,
               preferredLayoutId: options?.preferredLayoutId ?? null,
             });
+            if (admin) {
+              void useTradeStore.getState().loadBinanceConfig();
+            } else {
+              useTradeStore.getState().setAdminSession(false);
+            }
             lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
             set({
               syncStatus: 'synced',
@@ -138,6 +148,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           });
           return;
         }
+      }
+
+      if (admin) {
+        void useTradeStore.getState().loadBinanceConfig();
+      } else {
+        useTradeStore.getState().setAdminSession(false);
       }
 
       lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
@@ -170,6 +186,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return { ok: false, error: 'Registration failed.' };
       }
 
+      const admin = isAdminUser(res.user);
+      useTradeStore.getState().setAdminSession(admin);
+
       if (!saveCurrentSettings) {
         useTradeStore.getState().resetWorkspaceToDefaults();
       }
@@ -182,6 +201,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         lastSyncedAt: res.profileUpdatedAt ?? Date.now(),
         lastError: null,
       });
+
+      if (admin) {
+        void useTradeStore.getState().loadBinanceConfig();
+      }
 
       if (saveCurrentSettings) {
         lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
@@ -213,6 +236,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return { ok: false, error: 'Sign in failed.' };
       }
 
+      const admin = isAdminUser(res.user);
+      useTradeStore.getState().setAdminSession(admin);
+
       set({
         user: res.user,
         initialized: true,
@@ -221,11 +247,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         lastError: null,
       });
 
-      void useTradeStore.getState().loadBinanceConfig();
+      if (admin) {
+        void useTradeStore.getState().loadBinanceConfig();
+      }
 
       const profileRes = await fetchAccountProfile();
       if (profileRes.profile) {
         applyFullProfileSnapshot(profileRes.profile, { respectUrlLayoutId: true });
+        if (!admin) {
+          useTradeStore.getState().setAdminSession(false);
+        }
         lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
         set({
           syncStatus: 'synced',
@@ -286,12 +317,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       useTradeStore.getState().resetWorkspaceToDefaults();
     }
 
-    useTradeStore.setState({
-      binanceConfig: null,
-      binanceAccount: null,
-      binanceError: null,
-    });
-    void useTradeStore.getState().loadBinanceConfig();
+    useTradeStore.getState().setAdminSession(false);
 
     useTradeStore
       .getState()
@@ -345,6 +371,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       } catch (err) {
         const status = (err as { status?: number })?.status;
         if (status === 401) {
+          useTradeStore.getState().setAdminSession(false);
           set({ user: null, syncStatus: 'idle', lastError: null });
           lastSyncedFingerprint = '';
         } else {
@@ -382,6 +409,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return false;
       }
       applyFullProfileSnapshot(res.profile, { respectUrlLayoutId: true });
+      if (!isAdminUser(user)) {
+        useTradeStore.getState().setAdminSession(false);
+      }
       lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
       set({
         syncStatus: 'synced',

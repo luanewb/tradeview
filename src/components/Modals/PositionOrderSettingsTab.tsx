@@ -5,6 +5,7 @@ import {
   fetchBinanceSymbolInfo,
   resolveBinanceTradingSymbol,
 } from '../../services/binanceTrade';
+import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
   BinanceMarginType,
@@ -16,6 +17,7 @@ import type {
   PositionSizingMode,
   TradingBroker,
 } from '../../types/trading';
+import { isAdminUser } from '../../utils/adminAuth';
 import { formatCurrency, formatPrice } from '../../utils/indicators';
 
 interface PositionOrderSettingsTabProps {
@@ -30,7 +32,9 @@ const SIZING_MODES: { id: PositionSizingMode; label: string }[] = [
 ];
 
 export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> = ({ drawing }) => {
+  const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const settings = useTradeStore((s) => s.positionOrderSettings);
+  const effectiveBroker: TradingBroker = isAdmin ? settings.broker : 'paper';
   const setSettings = useTradeStore((s) => s.setPositionOrderSettings);
   const binanceConfig = useTradeStore((s) => s.binanceConfig);
   const binanceAccount = useTradeStore((s) => s.binanceAccount);
@@ -53,14 +57,14 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
     0;
 
   useEffect(() => {
-    if (!binanceConfig) {
+    if (isAdmin && !binanceConfig) {
       void loadBinanceConfig();
     }
-  }, [binanceConfig, loadBinanceConfig]);
+  }, [isAdmin, binanceConfig, loadBinanceConfig]);
 
   useEffect(() => {
     let cancelled = false;
-    if (settings.broker !== 'binance' || !resolved.supported) {
+    if (!isAdmin || effectiveBroker !== 'binance' || !resolved.supported) {
       setFilters(null);
       setFilterErr(null);
       return;
@@ -80,7 +84,8 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
       cancelled = true;
     };
   }, [
-    settings.broker,
+    isAdmin,
+    effectiveBroker,
     settings.marketType,
     resolved.supported,
     resolved.supported ? resolved.binanceSymbol : '',
@@ -88,14 +93,14 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
   ]);
 
   const availableBalance =
-    settings.broker === 'binance' ? binanceAccount?.availableBalance ?? 0 : balance;
+    effectiveBroker === 'binance' ? binanceAccount?.availableBalance ?? 0 : balance;
   const computed = drawing
     ? computePositionOrderParams(
         drawing,
-        settings,
+        { ...settings, broker: effectiveBroker },
         livePrice,
         availableBalance,
-        settings.broker === 'binance' ? filters : null
+        effectiveBroker === 'binance' ? filters : null
       )
     : null;
 
@@ -131,10 +136,11 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
   return (
     <div className="flex flex-col gap-3 text-[12.5px]" data-testid="position-order-settings-tab">
       {/* Execution Target */}
+      {isAdmin && (
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between">
           <span style={{ color: 'var(--tv-text-secondary)' }}>Execution Target</span>
-          {settings.broker === 'binance' && (
+          {effectiveBroker === 'binance' && (
             <button
               type="button"
               onClick={() => setApiSettingsModalOpen(true)}
@@ -164,8 +170,8 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
               onClick={() => setSettings({ broker: b })}
               className="rounded py-1.5 transition-colors"
               style={{
-                backgroundColor: settings.broker === b ? 'var(--tv-accent)' : 'transparent',
-                color: settings.broker === b ? '#FFFFFF' : 'var(--tv-text-secondary)',
+                backgroundColor: effectiveBroker === b ? 'var(--tv-accent)' : 'transparent',
+                color: effectiveBroker === b ? '#FFFFFF' : 'var(--tv-text-secondary)',
               }}
             >
               {b === 'binance' ? 'Binance API' : 'Paper Trading'}
@@ -173,10 +179,11 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
           ))}
         </div>
       </div>
+      )}
 
       {/* Market Type & Order Type */}
       <div className="grid grid-cols-2 gap-2.5">
-        {settings.broker === 'binance' ? (
+        {effectiveBroker === 'binance' ? (
           <div className="flex flex-col gap-1">
             <span className="text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
               Market
@@ -357,7 +364,7 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
       )}
 
       {/* Futures Controls */}
-      {settings.broker === 'binance' && settings.marketType === 'futures' && (
+      {effectiveBroker === 'binance' && settings.marketType === 'futures' && (
         <div className="flex flex-col gap-2">
           <div className="grid grid-cols-3 gap-2">
             <label className="flex flex-col gap-1">
@@ -526,7 +533,7 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
       )}
 
       {/* Warnings / Errors */}
-      {settings.broker === 'binance' && !resolved.supported && (
+      {effectiveBroker === 'binance' && !resolved.supported && (
         <div
           className="flex items-start gap-2 rounded px-2.5 py-1.5 text-[11.5px]"
           style={{ backgroundColor: 'var(--tv-down-bg)', color: 'var(--tv-down)' }}

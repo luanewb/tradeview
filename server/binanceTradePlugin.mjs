@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getAuthenticatedSession, isLocalRequest } from './accountPlugin.mjs';
+import { getAuthenticatedSession, isAdminUser } from './accountPlugin.mjs';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const CONFIG_FILE = path.join(DATA_DIR, 'binance-api.json');
@@ -713,9 +713,16 @@ function createBinanceTradeMiddleware() {
       return;
     }
 
-    if (!isLocalRequest(req) && !getAuthenticatedSession(req)) {
+    const auth = getAuthenticatedSession(req);
+    if (!auth) {
       sendJson(res, 401, {
-        error: 'Sign in to your TradeView account to access Binance trading remotely.',
+        error: 'Sign in as admin (luandev) to access Binance Trading API.',
+      });
+      return;
+    }
+    if (!isAdminUser(auth.user)) {
+      sendJson(res, 403, {
+        error: 'Binance Trading API is restricted to admin account (luandev).',
       });
       return;
     }

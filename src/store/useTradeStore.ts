@@ -496,6 +496,7 @@ interface TradeStore {
   pineDraftCode: string;
 
   // Paper & Binance Trading
+  isAdminSession: boolean;
   tradingBroker: TradingBroker;
   positionOrderSettings: PositionOrderSettings;
   binanceConfig: BinanceConfigStatus | null;
@@ -672,6 +673,7 @@ interface TradeStore {
   dismissNotification: (id: string) => void;
   clearNotifications: () => void;
 
+  setAdminSession: (isAdmin: boolean) => void;
   setTradingBroker: (broker: TradingBroker) => void;
   setPositionOrderSettings: (patch: Partial<PositionOrderSettings>) => void;
   setBinanceConfig: (cfg: BinanceConfigStatus | null) => void;
@@ -1022,6 +1024,7 @@ export const useTradeStore = create<TradeStore>()(
       pineDraftCode:
         (PINE_TEMPLATES.find((t) => t.id === 'ema-cross-signals') ?? PINE_TEMPLATES[0]).code,
 
+      isAdminSession: false,
       tradingBroker: 'paper',
       positionOrderSettings: {
         ...DEFAULT_POSITION_ORDER_SETTINGS,
@@ -2770,23 +2773,55 @@ export const useTradeStore = create<TradeStore>()(
         set((s) => ({ notifications: s.notifications.filter((n) => n.id !== id) })),
       clearNotifications: () => set({ notifications: [] }),
 
-      setTradingBroker: (tradingBroker) => set({ tradingBroker }),
-      setPositionOrderSettings: (patch) =>
+      setAdminSession: (isAdmin) => {
+        if (isAdmin) {
+          set({ isAdminSession: true });
+          return;
+        }
         set((s) => ({
-          positionOrderSettings: { ...s.positionOrderSettings, ...patch },
+          isAdminSession: false,
+          tradingBroker: 'paper',
+          positionOrderSettings:
+            s.positionOrderSettings.broker === 'binance'
+              ? { ...s.positionOrderSettings, broker: 'paper' }
+              : s.positionOrderSettings,
+          binanceConfig: null,
+          binanceAccount: null,
+          binanceLoading: false,
+          binanceError: null,
+          binanceRateLimitedUntil: null,
+        }));
+      },
+      setTradingBroker: (tradingBroker) =>
+        set((s) => ({
+          tradingBroker: !s.isAdminSession && tradingBroker === 'binance' ? 'paper' : tradingBroker,
         })),
+      setPositionOrderSettings: (patch) =>
+        set((s) => {
+          const next = { ...s.positionOrderSettings, ...patch };
+          if (!s.isAdminSession && next.broker === 'binance') {
+            next.broker = 'paper';
+          }
+          return { positionOrderSettings: next };
+        }),
       setBinanceConfig: (binanceConfig) => set({ binanceConfig }),
       loadBinanceConfig: async () => {
+        if (!get().isAdminSession) return null;
         try {
           const cfg = await fetchBinanceConfig();
           set({ binanceConfig: cfg });
           return cfg;
-        } catch {
+        } catch (err) {
+          const status = (err as { status?: number })?.status;
+          if (status === 401 || status === 403) {
+            get().setAdminSession(false);
+          }
           return null;
         }
       },
       refreshBinanceAccount: async (symbol, options) => {
         const state = get();
+        if (!state.isAdminSession) return null;
         if (state.binanceRateLimitedUntil && Date.now() < state.binanceRateLimitedUntil) {
           const waitSec = Math.max(1, Math.ceil((state.binanceRateLimitedUntil - Date.now()) / 1000));
           set({
@@ -2836,6 +2871,10 @@ export const useTradeStore = create<TradeStore>()(
             retryAfterSec?: number;
             retryAfterMs?: number;
           };
+          if (reqErr?.status === 401 || reqErr?.status === 403) {
+            get().setAdminSession(false);
+            return null;
+          }
           const now = Date.now();
           let untilMs: number | null = null;
           if (typeof reqErr?.retryAfterMs === 'number' && reqErr.retryAfterMs > now) {
@@ -3467,6 +3506,12 @@ export const useTradeStore = create<TradeStore>()(
           preferredLayoutId: options?.preferredLayoutId ?? null,
           fromAccountSnapshot: true,
         });
+        if (!current.isAdminSession) {
+          next.tradingBroker = 'paper';
+          if (next.positionOrderSettings.broker === 'binance') {
+            next.positionOrderSettings = { ...next.positionOrderSettings, broker: 'paper' };
+          }
+        }
         document.documentElement.setAttribute('data-theme', next.theme);
         set({
           ...(extractPersistedTradeSnapshot(next) as Partial<TradeStore>),
@@ -3551,6 +3596,7 @@ export const useTradeStore = create<TradeStore>()(
           tradingBroker: 'paper',
       positionOrderSettings: {
         ...DEFAULT_POSITION_ORDER_SETTINGS,
+        broker: get().isAdminSession ? DEFAULT_POSITION_ORDER_SETTINGS.broker : 'paper',
       },
       binanceConfig: null,
       binanceAccount: null,

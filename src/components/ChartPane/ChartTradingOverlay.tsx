@@ -14,7 +14,9 @@ import {
   resolveBinanceTradingSymbol,
   setBinancePositionTpSl,
 } from '../../services/binanceTrade';
+import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
+import { isAdminUser } from '../../utils/adminAuth';
 import type {
   BinanceSymbolFilters,
   Candle,
@@ -165,8 +167,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
   const [ctxMenu, setCtxMenu] = useState<ChartContextMenuState | null>(null);
   const [bnFilters, setBnFilters] = useState<BinanceSymbolFilters | null>(null);
 
+  const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const bnResolved = useMemo(() => resolveBinanceTradingSymbol(symbol), [symbol]);
-  const isBinanceActive = tradingBroker === 'binance' && bnResolved.supported;
+  const isBinanceActive = isAdmin && tradingBroker === 'binance' && bnResolved.supported;
 
   // Build unified list of interactive trading lines for current symbol
   const tradingLines = useMemo<TradingLineItem[]>(() => {

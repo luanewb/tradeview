@@ -19,6 +19,7 @@ export interface AccountUser {
   id: string;
   username: string;
   displayName: string;
+  isAdmin?: boolean;
   createdAt: number;
 }
 

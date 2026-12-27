@@ -22,8 +22,10 @@ import {
   isPositionTool,
 } from '../../constants/drawingTools';
 import { executePositionDrawingOrder } from '../../services/binanceTrade';
+import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { DrawingObject } from '../../types/trading';
+import { isAdminUser } from '../../utils/adminAuth';
 import { TvColorPicker } from '../Common/TvColorPicker';
 
 interface DrawingStyleToolbarProps {
@@ -42,6 +44,7 @@ type PopoverType =
   | null;
 
 export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawing }) => {
+  const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const {
     drawingToolbarPos,
     setDrawingToolbarPos,
@@ -300,8 +303,9 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
         <>
           {(() => {
             const isLongPos = drawing.tool === 'long_position';
+            const effectiveBroker = isAdmin ? positionOrderSettings.broker : 'paper';
             const brokerTag =
-              positionOrderSettings.broker === 'paper'
+              effectiveBroker === 'paper'
                 ? 'Paper'
                 : binanceConfig?.mode === 'mainnet'
                 ? 'Binance LIVE'
@@ -337,7 +341,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                 title={`1-click ${brokerTag} ${positionOrderSettings.orderType.toUpperCase()} ${
                   isLongPos ? 'LONG' : 'SHORT'
                 } • ${sizingDesc}${
-                  positionOrderSettings.broker === 'binance' &&
+                  effectiveBroker === 'binance' &&
                   positionOrderSettings.marketType === 'futures'
                     ? ` • ${positionOrderSettings.leverage}x`
                     : ''

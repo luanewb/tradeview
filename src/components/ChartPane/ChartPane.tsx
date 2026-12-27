@@ -48,7 +48,9 @@ import { playChime } from '../../utils/sound';
 import { SymbolLogo } from '../Common/SymbolLogo';
 import { BUILTIN_24H_VOLUME_PINE_CODE } from '../../constants/pineTemplates';
 import { fetchKlines, klineWS } from '../../services/binance';
+import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
+import { isAdminUser } from '../../utils/adminAuth';
 import type {
   Candle,
   ChartPaneConfig,
@@ -222,6 +224,7 @@ function sanitizeLineData(points: LinePoint[]): { time: Time; value: number; col
 
 export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
   ({ pane, isActive, showActiveBorder }, ref) => {
+    const isAdmin = useAuthStore((s) => isAdminUser(s.user));
     const {
       theme,
       timezone,
@@ -2635,9 +2638,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
             {/* Instant Buy/Sell Buttons (TradingView outlined style) */}
             {showBuySellButtons && livePrice > 0 && (() => {
+              const isBinanceBroker = isAdmin && tradingBroker === 'binance';
               const runQuickMarket = (side: 'buy' | 'sell') => {
                 const qty = Number(quickQty) || 0.01;
-                if (tradingBroker !== 'binance') {
+                if (!isBinanceBroker) {
                   placeOrder({
                     symbol: pane.symbol,
                     side,
@@ -2704,7 +2708,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     e.stopPropagation();
                     runQuickMarket('sell');
                   }}
-                  title={tradingBroker === 'binance' ? 'Quick Binance Market Sell' : 'Quick Market Sell'}
+                  title={isBinanceBroker ? 'Quick Binance Market Sell' : 'Quick Market Sell'}
                   data-testid="quick-sell-btn"
                 >
                   <span className="text-[13px] font-normal tabular-nums leading-[14px]">
@@ -2743,7 +2747,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     e.stopPropagation();
                     runQuickMarket('buy');
                   }}
-                  title={tradingBroker === 'binance' ? 'Quick Binance Market Buy' : 'Quick Market Buy'}
+                  title={isBinanceBroker ? 'Quick Binance Market Buy' : 'Quick Market Buy'}
                   data-testid="quick-buy-btn"
                 >
                   <span className="text-[13px] font-normal tabular-nums leading-[14px]">

@@ -901,7 +901,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
               linkedPositionId,
               kind === 'tp' ? { takeProfit: committedPrice } : { stopLoss: committedPrice }
             );
-          } else {
+          } else if (st.isAdminSession) {
             const parts = linkedPositionId.split(':');
             const bnSymbol = parts[1];
             const bnPosSide = parts[2] || 'BOTH';

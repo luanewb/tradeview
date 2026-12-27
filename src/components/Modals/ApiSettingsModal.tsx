@@ -27,10 +27,13 @@ import {
   testTwelveDataConnection,
 } from '../../services/marketData';
 import { detectTelegramChatId, testTelegramConnection } from '../../services/notifications';
+import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BinanceEnvMode, BinanceMarginType, BinanceMarketType } from '../../types/trading';
+import { isAdminUser } from '../../utils/adminAuth';
 
 export const ApiSettingsModal: React.FC = () => {
+  const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const apiSettingsModalOpen = useTradeStore((s) => s.apiSettingsModalOpen);
   const setApiSettingsModalOpen = useTradeStore((s) => s.setApiSettingsModalOpen);
   const pushNotification = useTradeStore((s) => s.pushNotification);
@@ -116,21 +119,23 @@ export const ApiSettingsModal: React.FC = () => {
     setBnApiSecret('');
     setShowBnSecret(false);
     setBnStatus(null);
-    void loadBinanceConfig().then((cfg) => {
-      if (cfg) {
-        setBnMode(cfg.mode);
-        setBnMarket(cfg.marketType);
-        setBnLeverage(cfg.defaultLeverage);
-        setBnMarginType(cfg.marginType);
-      } else {
-        setBnMarket(positionOrderSettings.marketType);
-        setBnLeverage(positionOrderSettings.leverage);
-        setBnMarginType(positionOrderSettings.marginType);
-      }
-    });
-    void checkMt5();
+    if (isAdmin) {
+      void loadBinanceConfig().then((cfg) => {
+        if (cfg) {
+          setBnMode(cfg.mode);
+          setBnMarket(cfg.marketType);
+          setBnLeverage(cfg.defaultLeverage);
+          setBnMarginType(cfg.marginType);
+        } else {
+          setBnMarket(positionOrderSettings.marketType);
+          setBnLeverage(positionOrderSettings.leverage);
+          setBnMarginType(positionOrderSettings.marginType);
+        }
+      });
+      void checkMt5();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiSettingsModalOpen, telegramConfig.botToken, telegramConfig.chatId]);
+  }, [apiSettingsModalOpen, telegramConfig.botToken, telegramConfig.chatId, isAdmin]);
 
   if (!apiSettingsModalOpen) return null;
 
@@ -212,38 +217,40 @@ export const ApiSettingsModal: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBnSaving(true);
-    try {
-      const nextBn = await saveBinanceConfig({
-        apiKey: bnApiKey.trim() || undefined,
-        apiSecret: bnApiSecret.trim() || undefined,
-        mode: bnMode,
-        marketType: bnMarket,
-        defaultLeverage: Math.max(1, Math.min(125, Math.round(bnLeverage || 10))),
-        marginType: bnMarginType,
-      });
-      setBinanceConfig(nextBn);
-      setPositionOrderSettings({
-        marketType: bnMarket,
-        leverage: Math.max(1, Math.min(125, Math.round(bnLeverage || 10))),
-        marginType: bnMarginType,
-      });
-      if (nextBn.configured) {
-        void refreshBinanceAccount();
+    if (isAdmin) {
+      setBnSaving(true);
+      try {
+        const nextBn = await saveBinanceConfig({
+          apiKey: bnApiKey.trim() || undefined,
+          apiSecret: bnApiSecret.trim() || undefined,
+          mode: bnMode,
+          marketType: bnMarket,
+          defaultLeverage: Math.max(1, Math.min(125, Math.round(bnLeverage || 10))),
+          marginType: bnMarginType,
+        });
+        setBinanceConfig(nextBn);
+        setPositionOrderSettings({
+          marketType: bnMarket,
+          leverage: Math.max(1, Math.min(125, Math.round(bnLeverage || 10))),
+          marginType: bnMarginType,
+        });
+        if (nextBn.configured) {
+          void refreshBinanceAccount();
+        }
+      } catch (err) {
+        pushNotification(
+          'Binance config save failed',
+          err instanceof Error ? err.message : 'Unknown error',
+          'info'
+        );
+      } finally {
+        setBnSaving(false);
       }
-    } catch (err) {
-      pushNotification(
-        'Binance config save failed',
-        err instanceof Error ? err.message : 'Unknown error',
-        'info'
-      );
-    } finally {
-      setBnSaving(false);
-    }
 
-    setMt5BridgeEnabled(mt5Enabled);
-    if (mt5Enabled) {
-      void ensureMt5CatalogLoaded(true);
+      setMt5BridgeEnabled(mt5Enabled);
+      if (mt5Enabled) {
+        void ensureMt5CatalogLoaded(true);
+      }
     }
     setTwelveDataApiKey(apiKey);
     setTelegramConfig({
@@ -254,9 +261,11 @@ export const ApiSettingsModal: React.FC = () => {
     const trimmed = apiKey.trim();
     pushNotification(
       'API Settings updated',
-      trimmed
-        ? 'Saved Binance, MT5, Twelve Data & Telegram preferences.'
-        : `Saved API settings (${bnMarket} ${bnMode}).`,
+      isAdmin
+        ? trimmed
+          ? 'Saved Binance, MT5, Twelve Data & Telegram preferences.'
+          : `Saved API settings (${bnMarket} ${bnMode}).`
+        : 'Saved Twelve Data & Telegram preferences.',
       'info'
     );
     setApiSettingsModalOpen(false);
@@ -307,6 +316,8 @@ export const ApiSettingsModal: React.FC = () => {
         </div>
 
         <div className="max-h-[74vh] space-y-4 overflow-y-auto px-5 py-4">
+          {isAdmin && (
+          <>
           {/* Binance Trading API Section */}
           <div
             className="space-y-2.5 rounded-lg p-3"
@@ -621,9 +632,11 @@ export const ApiSettingsModal: React.FC = () => {
               </span>
             </label>
           </div>
+          </>
+          )}
 
           <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--tv-text-secondary)' }}>
-            Fallback when MT5 is offline: Spot{' '}
+            {isAdmin ? 'Fallback when MT5 is offline: Spot ' : 'Spot '}
             <strong style={{ color: 'var(--tv-text-bright)' }}>XAUUSD</strong> uses{' '}
             <strong style={{ color: 'var(--tv-text-bright)' }}>Twelve Data</strong> for historical
             OHLC candles and{' '}

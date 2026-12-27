@@ -80,11 +80,20 @@ function verifyPassword(password, salt, expectedHashHex) {
   }
 }
 
+export const ADMIN_USERNAME = 'luandev';
+
+export function isAdminUser(user) {
+  if (!user || typeof user !== 'object') return false;
+  const uname = String(user.usernameLower || user.username || '').trim().toLowerCase();
+  return uname === ADMIN_USERNAME;
+}
+
 function toPublicUser(user) {
   return {
     id: user.id,
     username: user.username,
     displayName: user.displayName || user.username,
+    isAdmin: isAdminUser(user),
     createdAt: user.createdAt,
   };
 }

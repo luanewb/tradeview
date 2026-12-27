@@ -587,10 +587,11 @@ export async function executePositionDrawingOrder(
   }
 
   // Paper Trading execution
-  if (settings.broker === 'paper') {
+  const effectiveBroker = store.isAdminSession ? settings.broker : 'paper';
+  if (effectiveBroker === 'paper') {
     const computed = computePositionOrderParams(
       drawing,
-      settings,
+      { ...settings, broker: 'paper' },
       livePrice,
       store.balance,
       null,

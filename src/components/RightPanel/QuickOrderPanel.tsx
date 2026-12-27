@@ -2,8 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { getSymbolInfo } from '../../constants/markets';
 import { placeBinanceOrder, resolveBinanceTradingSymbol } from '../../services/binanceTrade';
+import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BinanceMarginType, OrderSide, OrderType } from '../../types/trading';
+import { isAdminUser } from '../../utils/adminAuth';
 import { formatCurrency, formatPrice, formatPricePlain } from '../../utils/indicators';
 import { playChime } from '../../utils/sound';
 
@@ -30,7 +32,8 @@ export const QuickOrderPanel: React.FC = () => {
   const activeInfo = getSymbolInfo(activePane.symbol);
   const livePrice = tickers[activePane.symbol]?.price ?? 0;
 
-  const isBinance = tradingBroker === 'binance';
+  const isAdmin = useAuthStore((s) => isAdminUser(s.user));
+  const isBinance = isAdmin && tradingBroker === 'binance';
   const marketType = positionOrderSettings.marketType;
   const availableBal = isBinance ? binanceAccount?.availableBalance ?? 0 : balance;
   const effectiveLeverage =
@@ -161,6 +164,7 @@ export const QuickOrderPanel: React.FC = () => {
         className="flex flex-1 flex-col gap-3 overflow-y-auto p-3"
       >
         {/* Broker toggle */}
+        {isAdmin && (
         <div
           className="grid grid-cols-2 gap-1 rounded p-0.5 text-[11px] font-medium"
           style={{ backgroundColor: 'var(--tv-bg-elevated)' }}
@@ -191,6 +195,7 @@ export const QuickOrderPanel: React.FC = () => {
             Binance {isBinance ? `(${marketType === 'futures' ? 'Fut' : 'Spot'})` : ''}
           </button>
         </div>
+        )}
 
         {/* Buy / Sell tabs */}
         <div
