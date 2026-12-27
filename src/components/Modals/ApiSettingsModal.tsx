@@ -104,11 +104,11 @@ export const ApiSettingsModal: React.FC = () => {
 
   useEffect(() => {
     if (!apiSettingsModalOpen) return;
-    setApiKey(getTwelveDataApiKey());
+    setApiKey(isAdmin ? getTwelveDataApiKey() : '');
     setShowKey(false);
     setTesting(false);
     setTestResult(null);
-    setUsingCustom(hasCustomTwelveDataKey());
+    setUsingCustom(isAdmin ? hasCustomTwelveDataKey() : false);
     setMt5Enabled(isMt5BridgeEnabled());
     setMt5Status(null);
     setTgToken(telegramConfig.botToken);
@@ -251,23 +251,29 @@ export const ApiSettingsModal: React.FC = () => {
       if (mt5Enabled) {
         void ensureMt5CatalogLoaded(true);
       }
+      setTwelveDataApiKey(apiKey);
     }
-    setTwelveDataApiKey(apiKey);
     setTelegramConfig({
       botToken: tgToken.trim(),
       chatId: tgChatId.trim(),
       enabled: Boolean(tgToken.trim() && tgChatId.trim()),
     });
     const trimmed = apiKey.trim();
-    pushNotification(
-      'API Settings updated',
-      isAdmin
-        ? trimmed
+    if (isAdmin) {
+      pushNotification(
+        'API Settings updated',
+        trimmed
           ? 'Saved Binance, MT5, Twelve Data & Telegram preferences.'
-          : `Saved API settings (${bnMarket} ${bnMode}).`
-        : 'Saved Twelve Data & Telegram preferences.',
-      'info'
-    );
+          : `Saved API settings (${bnMarket} ${bnMode}).`,
+        'info'
+      );
+    } else {
+      pushNotification(
+        'Telegram Settings updated',
+        'Saved Telegram bot alert settings.',
+        'info'
+      );
+    }
     setApiSettingsModalOpen(false);
   };
 
@@ -300,9 +306,13 @@ export const ApiSettingsModal: React.FC = () => {
           style={{ borderBottom: '1px solid var(--tv-border)' }}
         >
           <div className="flex items-center gap-2">
-            <KeyRound size={17} style={{ color: 'var(--tv-accent)' }} />
+            {isAdmin ? (
+              <KeyRound size={17} style={{ color: 'var(--tv-accent)' }} />
+            ) : (
+              <Send size={17} style={{ color: '#26A5E4' }} />
+            )}
             <span className="text-[16px] font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
-              Data Feed API Keys
+              {isAdmin ? 'Data Feed API Keys' : 'Telegram Bot Alerts'}
             </span>
           </div>
           <button
@@ -632,11 +642,9 @@ export const ApiSettingsModal: React.FC = () => {
               </span>
             </label>
           </div>
-          </>
-          )}
 
           <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--tv-text-secondary)' }}>
-            {isAdmin ? 'Fallback when MT5 is offline: Spot ' : 'Spot '}
+            Fallback when MT5 is offline: Spot{' '}
             <strong style={{ color: 'var(--tv-text-bright)' }}>XAUUSD</strong> uses{' '}
             <strong style={{ color: 'var(--tv-text-bright)' }}>Twelve Data</strong> for historical
             OHLC candles and{' '}
@@ -719,6 +727,8 @@ export const ApiSettingsModal: React.FC = () => {
               )}
               <span>{testResult.message}</span>
             </div>
+          )}
+          </>
           )}
 
           {/* Telegram Bot Alert Settings */}
@@ -857,14 +867,18 @@ export const ApiSettingsModal: React.FC = () => {
           className="flex items-center justify-between px-5 py-3"
           style={{ borderTop: '1px solid var(--tv-border)' }}
         >
-          <button
-            type="button"
-            className="rounded px-2.5 py-1.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--tv-bg-hover)]"
-            style={{ color: 'var(--tv-text-secondary)' }}
-            onClick={handleClear}
-          >
-            Clear custom key
-          </button>
+          {isAdmin ? (
+            <button
+              type="button"
+              className="rounded px-2.5 py-1.5 text-[12.5px] font-medium transition-colors hover:bg-[var(--tv-bg-hover)]"
+              style={{ color: 'var(--tv-text-secondary)' }}
+              onClick={handleClear}
+            >
+              Clear custom key
+            </button>
+          ) : (
+            <div />
+          )}
           <div className="flex items-center gap-2">
             <button
               type="button"

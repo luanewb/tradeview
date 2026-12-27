@@ -8,6 +8,7 @@ import {
   LogOut,
   Pencil,
   RotateCcw,
+  Send,
   User,
 } from 'lucide-react';
 import {
@@ -21,6 +22,7 @@ import { APP_VERSION } from '../../constants/version';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { ChartStyle } from '../../types/trading';
+import { isAdminUser } from '../../utils/adminAuth';
 import {
   AlertClockIcon,
   AreaChartIcon,
@@ -133,6 +135,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       logout: s.logout,
     }))
   );
+  const isAdmin = isAdminUser(user);
 
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
   const [openMenu, setOpenMenu] = useState<
@@ -245,8 +248,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                 }}
                 data-testid="topbar-api-settings-btn"
               >
-                <KeyRound size={15} style={{ color: 'var(--tv-text-secondary)' }} />
-                <span>Data Feed API Key</span>
+                {isAdmin ? (
+                  <KeyRound size={15} style={{ color: 'var(--tv-text-secondary)' }} />
+                ) : (
+                  <Send size={15} style={{ color: '#26A5E4' }} />
+                )}
+                <span>{isAdmin ? 'Data Feed API Key' : 'Telegram Alerts'}</span>
               </button>
               <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
               <button
