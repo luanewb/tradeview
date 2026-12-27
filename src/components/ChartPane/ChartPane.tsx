@@ -657,7 +657,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const captureLiveViewport = useCallback((): LivePaneViewportSnapshot | null => {
       const chart = chartRef.current;
       const candles = candlesRef.current;
-      if (!chart || candles.length === 0 || isRestoringViewportRef.current) return null;
+      if (
+        !chart ||
+        candles.length === 0 ||
+        isRestoringViewportRef.current ||
+        loadedSymbolIntervalRef.current !== `${symbolRef.current}:${paneIntervalRef.current}`
+      ) {
+        return null;
+      }
       try {
         const logicalRange = chart.timeScale().getVisibleLogicalRange();
         if (
@@ -671,11 +678,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const lastIdx = candles.length - 1;
         const barSpan = Number((logicalRange.to - logicalRange.from).toFixed(4));
         const rightOffset = Number((logicalRange.to - lastIdx).toFixed(4));
+        const priceScale = chart.priceScale('right');
+        const lwcAuto = Boolean(priceScale.options().autoScale);
         const viewport: ChartViewportState = {
           symbol: symbolRef.current,
           interval: paneIntervalRef.current,
           rightOffset,
           barSpan,
+          autoScale: lwcAuto,
           priceRange: null,
         };
         if (rightOffset < -0.5) {
@@ -683,8 +693,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           viewport.anchorTime = candles[anchorIdx].time;
           viewport.anchorDelta = Number((logicalRange.to - anchorIdx).toFixed(4));
         }
-        const priceScale = chart.priceScale('right');
-        const lwcAuto = Boolean(priceScale.options().autoScale);
         if (!lwcAuto && !panePercentScaleRef.current) {
           const pr = priceScale.getVisibleRange();
           if (
@@ -714,13 +722,25 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     }, [captureLiveViewport, pane.id, updatePaneViewport]);
 
     const scheduleViewportSave = useCallback(() => {
-      if (isRestoringViewportRef.current || candlesRef.current.length === 0) return;
+      if (
+        isRestoringViewportRef.current ||
+        candlesRef.current.length === 0 ||
+        loadedSymbolIntervalRef.current !== `${symbolRef.current}:${paneIntervalRef.current}`
+      ) {
+        return;
+      }
       if (viewportSaveTimerRef.current !== null) {
         window.clearTimeout(viewportSaveTimerRef.current);
       }
       viewportSaveTimerRef.current = window.setTimeout(() => {
         viewportSaveTimerRef.current = null;
-        if (isRestoringViewportRef.current || candlesRef.current.length === 0) return;
+        if (
+          isRestoringViewportRef.current ||
+          candlesRef.current.length === 0 ||
+          loadedSymbolIntervalRef.current !== `${symbolRef.current}:${paneIntervalRef.current}`
+        ) {
+          return;
+        }
         const snap = captureLiveViewport();
         if (!snap) return;
         paneAutoScaleRef.current = snap.autoScale;
@@ -814,7 +834,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
     const syncAutoScaleFromChart = useCallback(() => {
       const chart = chartRef.current;
-      if (!chart || candlesRef.current.length === 0 || isRestoringViewportRef.current) return;
+      if (
+        !chart ||
+        candlesRef.current.length === 0 ||
+        isRestoringViewportRef.current ||
+        loadedSymbolIntervalRef.current !== `${symbolRef.current}:${paneIntervalRef.current}`
+      ) {
+        return;
+      }
       try {
         const lwcAuto = Boolean(chart.priceScale('right').options().autoScale);
         if (lwcAuto !== paneAutoScaleRef.current) {
@@ -2288,6 +2315,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart || isRestoringViewportRef.current) return;
+      if (loadedSymbolIntervalRef.current !== `${pane.symbol}:${pane.interval}`) return;
       const layoutKey = `${activeLayoutId}:${layoutLoadVersion}`;
       if (lastLayoutKeyRef.current !== layoutKey) return;
       const mode = pane.percentScale
@@ -2347,6 +2375,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       if (!chart) return;
 
       let cancelled = false;
+      if (viewportSaveTimerRef.current !== null) {
+        window.clearTimeout(viewportSaveTimerRef.current);
+        viewportSaveTimerRef.current = null;
+      }
       loadedSymbolIntervalRef.current = '';
       setLoading(true);
       setActiveExchange(symbolInfo.exchange);

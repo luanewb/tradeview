@@ -1,5 +1,7 @@
 import type { ChartPaneConfig, ChartViewportState, Interval } from '../types/trading';
 
+export const MAX_VIEWPORT_HISTORY_PER_PANE = 100;
+
 export interface LivePaneViewportSnapshot {
   autoScale: boolean;
   viewport: ChartViewportState;
@@ -8,6 +10,10 @@ export interface LivePaneViewportSnapshot {
 type ViewportCapturer = () => LivePaneViewportSnapshot | null;
 
 const capturers = new Map<string, ViewportCapturer>();
+
+export function makeViewportKey(symbol: string, interval: Interval): string {
+  return `${symbol.toUpperCase()}:${interval}`;
+}
 
 export function registerPaneViewportCapturer(
   paneId: string,
@@ -73,7 +79,63 @@ export function cloneViewportState(vp?: ChartViewportState): ChartViewportState 
       to: vp.priceRange.to,
     };
   }
+  if (typeof vp.autoScale === 'boolean') {
+    out.autoScale = vp.autoScale;
+  }
+  if (typeof vp.updatedAt === 'number' && Number.isFinite(vp.updatedAt)) {
+    out.updatedAt = vp.updatedAt;
+  }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function cloneViewportMap(
+  map?: Record<string, ChartViewportState>,
+  maxEntries = MAX_VIEWPORT_HISTORY_PER_PANE
+): Record<string, ChartViewportState> | undefined {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return undefined;
+  const entries: [string, ChartViewportState][] = [];
+  for (const [key, raw] of Object.entries(map)) {
+    if (!key) continue;
+    const cloned = cloneViewportState(raw);
+    if (cloned) {
+      entries.push([key, cloned]);
+    }
+  }
+  if (entries.length === 0) return undefined;
+  if (entries.length > maxEntries) {
+    entries.sort((a, b) => (b[1].updatedAt ?? 0) - (a[1].updatedAt ?? 0));
+    entries.length = maxEntries;
+  }
+  const out: Record<string, ChartViewportState> = {};
+  for (const [k, v] of entries) {
+    out[k] = v;
+  }
+  return out;
+}
+
+export function upsertPaneViewportMap(
+  existingMap: Record<string, ChartViewportState> | undefined,
+  symbol: string,
+  interval: Interval,
+  vp: ChartViewportState | undefined,
+  autoScale: boolean,
+  maxEntries = MAX_VIEWPORT_HISTORY_PER_PANE
+): Record<string, ChartViewportState> | undefined {
+  const base = cloneViewportMap(existingMap, maxEntries) ?? {};
+  if (vp && isViewportMatchingPane(vp, symbol, interval)) {
+    const key = makeViewportKey(symbol, interval);
+    const entry = cloneViewportState({
+      ...vp,
+      symbol: symbol.toUpperCase(),
+      interval,
+      autoScale,
+      updatedAt: vp.updatedAt ?? Date.now(),
+    });
+    if (entry) {
+      base[key] = entry;
+    }
+  }
+  return cloneViewportMap(base, maxEntries);
 }
 
 export function isViewportMatchingPane(
@@ -96,6 +158,7 @@ export function areViewportsEqual(
   if (!a || !b) return false;
   if ((a.symbol ?? '') !== (b.symbol ?? '')) return false;
   if ((a.interval ?? '') !== (b.interval ?? '')) return false;
+  if (a.autoScale !== b.autoScale) return false;
   const numEq = (x?: number, y?: number) => {
     if (x === undefined && y === undefined) return true;
     if (x === undefined || y === undefined) return false;
@@ -121,17 +184,34 @@ export function applyLivePaneViewportsToPanes(
     if (!snap || !isViewportMatchingPane(snap.viewport, pane.symbol, pane.interval)) {
       return pane;
     }
-    const nextViewport = cloneViewportState(snap.viewport);
+    const nextViewport = cloneViewportState({
+      ...snap.viewport,
+      symbol: pane.symbol.toUpperCase(),
+      interval: pane.interval,
+      autoScale: snap.autoScale,
+    });
+    const key = makeViewportKey(pane.symbol, pane.interval);
+    const existingMapEntry = pane.viewportByKey?.[key];
     if (
       pane.autoScale === snap.autoScale &&
-      areViewportsEqual(pane.viewport, nextViewport)
+      areViewportsEqual(pane.viewport, nextViewport) &&
+      existingMapEntry &&
+      areViewportsEqual(existingMapEntry, nextViewport)
     ) {
       return pane;
     }
+    const stamped = nextViewport ? { ...nextViewport, updatedAt: Date.now() } : undefined;
     return {
       ...pane,
       autoScale: snap.autoScale,
-      viewport: nextViewport,
+      viewport: stamped,
+      viewportByKey: upsertPaneViewportMap(
+        pane.viewportByKey,
+        pane.symbol,
+        pane.interval,
+        stamped,
+        snap.autoScale
+      ),
     };
   });
 }

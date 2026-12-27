@@ -86,7 +86,10 @@ import {
   applyLivePaneViewportsToPanes,
   areViewportsEqual,
   captureAllPaneViewports,
+  cloneViewportMap,
   cloneViewportState,
+  makeViewportKey,
+  upsertPaneViewportMap,
 } from '../utils/paneViewportRegistry';
 import {
   consumeBinanceBotFill,
@@ -283,14 +286,110 @@ function hasVisibleOscillator(indicators: IndicatorConfig[]): boolean {
 }
 
 function clonePanes(panes: ChartPaneConfig[]): ChartPaneConfig[] {
-  return panes.map((p) => ({
-    ...p,
-    autoScale: typeof p.autoScale === 'boolean' ? p.autoScale : true,
-    invertScale: Boolean(p.invertScale),
-    mainPaneMaximized: Boolean(p.mainPaneMaximized),
-    viewport: cloneViewportState(p.viewport),
-    indicators: p.indicators.map(cloneIndicator),
-  }));
+  return panes.map((p) => {
+    const autoScale = typeof p.autoScale === 'boolean' ? p.autoScale : true;
+    const viewport = cloneViewportState(p.viewport);
+    let viewportByKey = cloneViewportMap(p.viewportByKey);
+    if (
+      viewport &&
+      (!viewport.symbol || viewport.symbol.toUpperCase() === p.symbol.toUpperCase()) &&
+      (!viewport.interval || viewport.interval === p.interval) &&
+      !viewportByKey?.[makeViewportKey(p.symbol, p.interval)]
+    ) {
+      viewportByKey = upsertPaneViewportMap(
+        viewportByKey,
+        p.symbol,
+        p.interval,
+        viewport,
+        autoScale
+      );
+    }
+    return {
+      ...p,
+      autoScale,
+      invertScale: Boolean(p.invertScale),
+      mainPaneMaximized: Boolean(p.mainPaneMaximized),
+      viewport,
+      viewportByKey,
+      indicators: p.indicators.map(cloneIndicator),
+    };
+  });
+}
+
+function resolveNextPaneViewportForSwitch(
+  pane: ChartPaneConfig,
+  nextSymbol: string,
+  nextInterval: Interval
+): {
+  autoScale: boolean;
+  viewport: ChartViewportState | undefined;
+  viewportByKey: Record<string, ChartViewportState> | undefined;
+} {
+  const now = Date.now();
+  const upperNext = nextSymbol.toUpperCase();
+  let nextMap = upsertPaneViewportMap(
+    pane.viewportByKey,
+    pane.symbol,
+    pane.interval,
+    pane.viewport,
+    pane.autoScale
+  );
+  const targetKey = makeViewportKey(upperNext, nextInterval);
+  const saved = nextMap?.[targetKey];
+  if (saved) {
+    const hasManualRange = Boolean(
+      saved.priceRange &&
+        Number.isFinite(saved.priceRange.from) &&
+        Number.isFinite(saved.priceRange.to) &&
+        saved.priceRange.from < saved.priceRange.to
+    );
+    const nextAutoScale =
+      typeof saved.autoScale === 'boolean' ? saved.autoScale : !hasManualRange;
+    const nextViewport = cloneViewportState({
+      ...saved,
+      symbol: upperNext,
+      interval: nextInterval,
+      autoScale: nextAutoScale,
+      updatedAt: now,
+    });
+    nextMap = upsertPaneViewportMap(
+      nextMap,
+      upperNext,
+      nextInterval,
+      nextViewport,
+      nextAutoScale
+    );
+    return {
+      autoScale: nextAutoScale,
+      viewport: nextViewport,
+      viewportByKey: nextMap,
+    };
+  }
+
+  const inheritedViewport: ChartViewportState | undefined =
+    pane.viewport &&
+    typeof pane.viewport.rightOffset === 'number' &&
+    Number.isFinite(pane.viewport.rightOffset) &&
+    pane.viewport.rightOffset >= -0.5 &&
+    typeof pane.viewport.barSpan === 'number' &&
+    Number.isFinite(pane.viewport.barSpan) &&
+    pane.viewport.barSpan > 1
+      ? {
+          symbol: upperNext,
+          interval: nextInterval,
+          rightOffset: pane.viewport.rightOffset,
+          barSpan: pane.viewport.barSpan,
+          autoScale: true,
+          priceRange: null,
+          updatedAt: now,
+        }
+      : undefined;
+
+  return {
+    autoScale: true,
+    viewport: inheritedViewport,
+    viewportByKey: nextMap,
+  };
 }
 
 function createInitialPineScripts(): PineScriptItem[] {
@@ -1581,6 +1680,7 @@ export const useTradeStore = create<TradeStore>()(
           invertScale: Boolean(p.invertScale),
           mainPaneMaximized: Boolean(p.mainPaneMaximized),
           viewport: cloneViewportState(p.viewport),
+          viewportByKey: cloneViewportMap(p.viewportByKey),
         }));
         const nextActivePaneId =
           payload.activePaneId && normalizedPanes.some((p) => p.id === payload.activePaneId)
@@ -1651,16 +1751,43 @@ export const useTradeStore = create<TradeStore>()(
           if (!existing) return s;
           const nextAutoScale =
             typeof patch.autoScale === 'boolean' ? patch.autoScale : existing.autoScale;
-          const nextViewport =
+          const rawNextViewport =
             'viewport' in patch ? cloneViewportState(patch.viewport) : existing.viewport;
+          const nextViewport = rawNextViewport
+            ? cloneViewportState({
+                ...rawNextViewport,
+                symbol: existing.symbol.toUpperCase(),
+                interval: existing.interval,
+                autoScale: nextAutoScale,
+              })
+            : undefined;
+          const key = makeViewportKey(existing.symbol, existing.interval);
+          const existingMapEntry = existing.viewportByKey?.[key];
           if (
             existing.autoScale === nextAutoScale &&
-            areViewportsEqual(existing.viewport, nextViewport)
+            areViewportsEqual(existing.viewport, nextViewport) &&
+            (!nextViewport || (existingMapEntry && areViewportsEqual(existingMapEntry, nextViewport)))
           ) {
             return s;
           }
+          const now = Date.now();
+          const stampedViewport = nextViewport ? { ...nextViewport, updatedAt: now } : undefined;
+          const nextMap = upsertPaneViewportMap(
+            existing.viewportByKey,
+            existing.symbol,
+            existing.interval,
+            stampedViewport,
+            nextAutoScale
+          );
           const nextPanes = s.panes.map((p) =>
-            p.id === id ? { ...p, autoScale: nextAutoScale, viewport: nextViewport } : p
+            p.id === id
+              ? {
+                  ...p,
+                  autoScale: nextAutoScale,
+                  viewport: stampedViewport,
+                  viewportByKey: nextMap,
+                }
+              : p
           );
           if (s.layoutAutosave) {
             return withLayoutSync(s, { panes: nextPanes });
@@ -1682,15 +1809,24 @@ export const useTradeStore = create<TradeStore>()(
       },
       setActiveSymbol: (symbol) => {
         const upper = symbol.toUpperCase();
+        const liveSnapshots = captureAllPaneViewports();
         set((s) => {
-          const active = s.panes.find((p) => p.id === s.activePaneId);
-          if (active && active.symbol === upper) {
+          const livePanes = applyLivePaneViewportsToPanes(s.panes, liveSnapshots);
+          const active = livePanes.find((p) => p.id === s.activePaneId);
+          if (!active || active.symbol === upper) {
             return s;
           }
+          const resolved = resolveNextPaneViewportForSwitch(active, upper, active.interval);
           return withLayoutSync(s, {
-            panes: s.panes.map((p) =>
+            panes: livePanes.map((p) =>
               p.id === s.activePaneId
-                ? { ...p, symbol: upper, autoScale: true, viewport: undefined }
+                ? {
+                    ...p,
+                    symbol: upper,
+                    autoScale: resolved.autoScale,
+                    viewport: resolved.viewport,
+                    viewportByKey: resolved.viewportByKey,
+                  }
                 : p
             ),
             selectedDrawingId: null,
@@ -1698,15 +1834,24 @@ export const useTradeStore = create<TradeStore>()(
         });
       },
       setActiveInterval: (interval) => {
+        const liveSnapshots = captureAllPaneViewports();
         set((s) => {
-          const active = s.panes.find((p) => p.id === s.activePaneId);
-          if (active && active.interval === interval) {
+          const livePanes = applyLivePaneViewportsToPanes(s.panes, liveSnapshots);
+          const active = livePanes.find((p) => p.id === s.activePaneId);
+          if (!active || active.interval === interval) {
             return s;
           }
+          const resolved = resolveNextPaneViewportForSwitch(active, active.symbol, interval);
           return withLayoutSync(s, {
-            panes: s.panes.map((p) =>
+            panes: livePanes.map((p) =>
               p.id === s.activePaneId
-                ? { ...p, interval, autoScale: true, viewport: undefined }
+                ? {
+                    ...p,
+                    interval,
+                    autoScale: resolved.autoScale,
+                    viewport: resolved.viewport,
+                    viewportByKey: resolved.viewportByKey,
+                  }
                 : p
             ),
           });

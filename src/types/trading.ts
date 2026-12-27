@@ -351,6 +351,8 @@ export interface ChartViewportState {
   anchorTime?: number;
   anchorDelta?: number;
   priceRange?: { from: number; to: number } | null;
+  autoScale?: boolean;
+  updatedAt?: number;
 }
 
 export interface ChartPaneConfig {
@@ -365,6 +367,7 @@ export interface ChartPaneConfig {
   invertScale: boolean;
   mainPaneMaximized?: boolean;
   viewport?: ChartViewportState;
+  viewportByKey?: Record<string, ChartViewportState>;
 }
 
 export interface TickerData {
