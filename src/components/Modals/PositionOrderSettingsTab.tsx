@@ -324,7 +324,7 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
           <div className="flex items-center gap-2">
             <input
               type="number"
-              step="0.1"
+              step="any"
               min="0.05"
               max="50"
               value={settings.defaultSlPct ?? 1}
