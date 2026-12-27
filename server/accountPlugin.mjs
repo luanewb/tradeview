@@ -84,6 +84,7 @@ export const ADMIN_USERNAME = 'luandev';
 
 export function isAdminUser(user) {
   if (!user || typeof user !== 'object') return false;
+  if (user.isAdmin === true) return true;
   const uname = String(user.usernameLower || user.username || '').trim().toLowerCase();
   return uname === ADMIN_USERNAME;
 }
@@ -298,7 +299,7 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function createAccountMiddleware() {
+export function createAccountMiddleware() {
   return async (req, res, next) => {
     const rawUrl = req.url || '';
     const pathname = rawUrl.split('?')[0];
@@ -361,6 +362,7 @@ function createAccountMiddleware() {
         }
 
         const now = Date.now();
+        const isFirstUser = users.length === 0;
         const salt = crypto.randomBytes(16).toString('hex');
         const passwordHash = hashPassword(password, salt);
         const user = {
@@ -368,6 +370,7 @@ function createAccountMiddleware() {
           username,
           usernameLower,
           displayName,
+          isAdmin: isFirstUser,
           passwordSalt: salt,
           passwordHash,
           createdAt: now,

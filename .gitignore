@@ -1,6 +1,7 @@
 node_modules
 dist
 dist-ssr
+dist-portable/
 *.local
 .DS_Store
 Thumbs.db

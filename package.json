@@ -1,12 +1,14 @@
 {
   "name": "tradeview",
   "private": true,
-  "version": "1.0.76",
+  "version": "1.0.77",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "standalone": "node server/standalone.mjs",
+    "package:portable": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-portable.ps1",
     "mt5": "python mt5_bridge/server.py"
   },
   "dependencies": {

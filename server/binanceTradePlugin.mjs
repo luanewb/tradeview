@@ -1039,7 +1039,7 @@ function normalizeFuturesOpenOrder(o, isAlgo = false) {
   };
 }
 
-function createBinanceTradeMiddleware() {
+export function createBinanceTradeMiddleware() {
   return async (req, res, next) => {
     const rawUrl = req.url || '';
     const qIdx = rawUrl.indexOf('?');
@@ -1052,13 +1052,13 @@ function createBinanceTradeMiddleware() {
     const auth = getAuthenticatedSession(req);
     if (!auth) {
       sendJson(res, 401, {
-        error: 'Sign in as admin (luandev) to access Binance Trading API.',
+        error: 'Sign in as an admin account to access Binance Trading API.',
       });
       return;
     }
     if (!isAdminUser(auth.user)) {
       sendJson(res, 403, {
-        error: 'Binance Trading API is restricted to admin account (luandev).',
+        error: 'Binance Trading API is restricted to admin accounts.',
       });
       return;
     }
