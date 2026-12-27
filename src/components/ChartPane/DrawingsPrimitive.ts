@@ -15,6 +15,7 @@ import { INTERVAL_SECONDS } from '../../constants/defaults';
 import {
   getPositionRR,
   isFibGannTool,
+  isFreehandTool,
   isGeometricGroupTool,
   isPositionTool,
 } from '../../constants/drawingTools';
@@ -491,7 +492,13 @@ class CrosshairTimeAxisView implements ISeriesPrimitiveAxisView {
       return;
     }
     try {
-      const x = timeToXCoord(pt.time, chart, candles, INTERVAL_SECONDS[st.interval]);
+      const x = timeToXCoord(
+        pt.time,
+        chart,
+        candles,
+        INTERVAL_SECONDS[st.interval],
+        !isFreehandTool(st.activeTool)
+      );
       const paneWidth = chart.paneSize(0).width;
       if (
         x === null ||
@@ -917,7 +924,14 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       if (isDrawingMode) {
         const activePt = st.magnetSnapPoint ?? st.drawingCursorPoint;
         if (activePt) {
-          const ptXY = pointToXY(activePt, chart, series, candles, stepSec);
+          const ptXY = pointToXY(
+            activePt,
+            chart,
+            series,
+            candles,
+            stepSec,
+            !isFreehandTool(st.activeTool)
+          );
           if (ptXY) {
             const cx = snapHalf(ptXY.x);
             const cy = snapHalf(ptXY.y);
@@ -996,7 +1010,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     palette: ReturnType<typeof getThemeColors>
   ): void {
     const coords = d.points
-      .map((pt) => pointToXY(pt, chart, series, candles, stepSec))
+      .map((pt) => pointToXY(pt, chart, series, candles, stepSec, !isFreehandTool(d.tool)))
       .filter((c): c is XY => c !== null);
     if (coords.length === 0) return;
 

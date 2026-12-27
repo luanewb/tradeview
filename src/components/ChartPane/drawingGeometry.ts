@@ -1,5 +1,9 @@
 import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
-import { getDefaultLevelsForTool, getRequiredPointCount } from '../../constants/drawingTools';
+import {
+  getDefaultLevelsForTool,
+  getRequiredPointCount,
+  isFreehandTool,
+} from '../../constants/drawingTools';
 import type {
   Candle,
   DrawingObject,
@@ -223,10 +227,28 @@ export function isVisibleOnInterval(d: DrawingObject, interval: Interval): boole
   return true;
 }
 
+function getLastBarEndTime(lastTime: number, stepSec: number): number {
+  if (stepSec >= 2592000) {
+    const dt = new Date(lastTime * 1000);
+    return Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 1) / 1000);
+  }
+  return lastTime + stepSec;
+}
+
+function getFutureOrPastBarTime(baseTime: number, barOffset: number, stepSec: number): number {
+  if (barOffset === 0) return baseTime;
+  if (stepSec >= 2592000) {
+    const dt = new Date(baseTime * 1000);
+    return Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + barOffset, 1) / 1000);
+  }
+  return Math.round(baseTime + barOffset * stepSec);
+}
+
 export function timeToLogicalIndex(
   time: number,
   candles: Candle[],
-  stepSec: number
+  stepSec: number,
+  snapToBar = true
 ): number {
   if (candles.length === 0) return 0;
 
@@ -234,10 +256,19 @@ export function timeToLogicalIndex(
   const lastIdx = candles.length - 1;
   const last = candles[lastIdx].time;
 
-  if (time <= first) {
-    return (time - first) / stepSec;
+  if (time < first) {
+    const raw = (time - first) / stepSec;
+    return snapToBar ? Math.floor(raw) : raw;
+  }
+  if (time === first) {
+    return 0;
   }
   if (time >= last) {
+    if (snapToBar) {
+      const lastEnd = getLastBarEndTime(last, stepSec);
+      if (time < lastEnd) return lastIdx;
+      return lastIdx + 1 + Math.floor((time - lastEnd) / stepSec);
+    }
     return lastIdx + (time - last) / stepSec;
   }
   let lo = 0;
@@ -246,6 +277,9 @@ export function timeToLogicalIndex(
     const mid = (lo + hi) >> 1;
     if (candles[mid].time <= time) lo = mid;
     else hi = mid;
+  }
+  if (snapToBar) {
+    return lo;
   }
   const span = candles[hi].time - candles[lo].time || stepSec;
   return lo + (time - candles[lo].time) / span;
@@ -281,7 +315,7 @@ export function shiftDrawingPointTimeByBars(
   if (candles.length === 0) {
     return { ...point, time: Math.round(point.time + deltaBars * stepSec) };
   }
-  const logical = timeToLogicalIndex(point.time, candles, stepSec);
+  const logical = timeToLogicalIndex(point.time, candles, stepSec, false);
   return { ...point, time: logicalIndexToTime(logical + deltaBars, candles, stepSec) };
 }
 
@@ -289,11 +323,12 @@ export function timeToXCoord(
   time: number,
   chart: IChartApi,
   candles: Candle[],
-  stepSec: number
+  stepSec: number,
+  snapToBar = true
 ): number | null {
   if (candles.length === 0) return null;
 
-  const logical = timeToLogicalIndex(time, candles, stepSec);
+  const logical = timeToLogicalIndex(time, candles, stepSec, snapToBar);
 
   const ts = chart.timeScale();
   const i0 = Math.floor(logical);
@@ -314,11 +349,12 @@ export function pointToXY(
   chart: IChartApi,
   series: ISeriesApi<SeriesType>,
   candles: Candle[],
-  stepSec: number
+  stepSec: number,
+  snapToBar = true
 ): XY | null {
   const y = series.priceToCoordinate(pt.price);
   if (y === null || candles.length === 0) return null;
-  const x = timeToXCoord(pt.time, chart, candles, stepSec);
+  const x = timeToXCoord(pt.time, chart, candles, stepSec, snapToBar);
   if (x === null) return null;
   return { x, y };
 }
@@ -350,7 +386,7 @@ export function xyToPointWithSnap(
   stepSec: number,
   magnet: boolean,
   magnetStrength: MagnetStrength = 'weak',
-  options?: { fallbackTime?: number }
+  options?: { fallbackTime?: number; snapToBar?: boolean }
 ): XYToPointResult | null {
   const priceRaw = series.coordinateToPrice(y);
   const logicalRaw = chart.timeScale().coordinateToLogical(x);
@@ -358,8 +394,18 @@ export function xyToPointWithSnap(
 
   const logical = Number(logicalRaw);
   const lastIdx = candles.length - 1;
+  const snapToBar = options?.snapToBar !== false;
   let time: number;
-  if (logical <= 0) {
+  if (snapToBar) {
+    const barIdx = Math.round(logical);
+    if (barIdx <= 0) {
+      time = getFutureOrPastBarTime(candles[0].time, barIdx, stepSec);
+    } else if (barIdx >= lastIdx) {
+      time = getFutureOrPastBarTime(candles[lastIdx].time, barIdx - lastIdx, stepSec);
+    } else {
+      time = candles[barIdx].time;
+    }
+  } else if (logical <= 0) {
     time = Math.round(candles[0].time + logical * stepSec);
   } else if (logical >= lastIdx) {
     time = Math.round(candles[lastIdx].time + (logical - lastIdx) * stepSec);
@@ -488,10 +534,12 @@ export function xyToPoint(
   candles: Candle[],
   stepSec: number,
   magnet: boolean,
-  magnetStrength: MagnetStrength = 'weak'
+  magnetStrength: MagnetStrength = 'weak',
+  options?: { snapToBar?: boolean }
 ): DrawingPoint | null {
   return (
-    xyToPointWithSnap(x, y, chart, series, candles, stepSec, magnet, magnetStrength)?.point ?? null
+    xyToPointWithSnap(x, y, chart, series, candles, stepSec, magnet, magnetStrength, options)
+      ?.point ?? null
   );
 }
 
@@ -534,7 +582,18 @@ export function snapPointToAngle45(
   const proj = dx * ux + dy * uy;
   const snappedX = anchorXY.x + proj * ux;
   const snappedY = anchorXY.y + proj * uy;
-  return xyToPoint(snappedX, snappedY, chart, series, candles, stepSec, false) ?? { ...anchor };
+  const rawPt = xyToPoint(snappedX, snappedY, chart, series, candles, stepSec, false);
+  if (!rawPt) return { ...anchor };
+  const barX = timeToXCoord(rawPt.time, chart, candles, stepSec, true);
+  if (barX !== null) {
+    const slope = sector === 1 || sector === 5 ? 1 : -1;
+    const alignedY = anchorXY.y + slope * (barX - anchorXY.x);
+    const alignedPrice = series.coordinateToPrice(alignedY);
+    if (alignedPrice !== null && Number.isFinite(Number(alignedPrice))) {
+      return { time: rawPt.time, price: Number(alignedPrice) };
+    }
+  }
+  return rawPt;
 }
 
 export function extendLine(
@@ -1436,7 +1495,7 @@ export function hitTestDrawings(
     const selected = drawings.find((d) => d.id === selectedDrawingId);
     if (selected) {
       const coords = selected.points
-        .map((pt) => pointToXY(pt, chart, series, candles, stepSec))
+        .map((pt) => pointToXY(pt, chart, series, candles, stepSec, !isFreehandTool(selected.tool)))
         .filter((c): c is XY => c !== null);
       const vpMidY =
         selected.tool === 'volume_profile'
@@ -1467,7 +1526,7 @@ export function hitTestDrawings(
     if (d.id === selectedDrawingId) continue;
     if (d.tool !== 'long_position' && d.tool !== 'short_position') continue;
     const coords = d.points
-      .map((pt) => pointToXY(pt, chart, series, candles, stepSec))
+      .map((pt) => pointToXY(pt, chart, series, candles, stepSec, !isFreehandTool(d.tool)))
       .filter((c): c is XY => c !== null);
     const handles = getHandlePositions(d, coords, width, height);
     let bestHandle: { handle: HandlePos; dist: number } | null = null;
@@ -1491,7 +1550,7 @@ export function hitTestDrawings(
   for (let i = drawings.length - 1; i >= 0; i--) {
     const d = drawings[i];
     const coords = d.points
-      .map((pt) => pointToXY(pt, chart, series, candles, stepSec))
+      .map((pt) => pointToXY(pt, chart, series, candles, stepSec, !isFreehandTool(d.tool)))
       .filter((c): c is XY => c !== null);
     const dist = getDrawingBodyHitDistance(
       x,
@@ -1729,7 +1788,7 @@ export function computeDrawingAlertBadges(params: {
     const linked = byDrawing.get(d.id);
     if (!linked || linked.length === 0) continue;
     const coords = d.points
-      .map((pt) => pointToXY(pt, chart, series, candles, stepSec))
+      .map((pt) => pointToXY(pt, chart, series, candles, stepSec, !isFreehandTool(d.tool)))
       .filter((c): c is XY => c !== null);
     if (coords.length === 0) continue;
 

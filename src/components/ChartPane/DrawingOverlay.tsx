@@ -319,7 +319,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         getSnapCandles(),
         cur.stepSec,
         cur.magnetMode,
-        cur.magnetStrength
+        cur.magnetStrength,
+        { snapToBar: !isFreehandTool(cur.activeTool) }
       );
     },
     [chart, mainSeries, candlesRef, getSnapCandles]
@@ -658,7 +659,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         return;
       }
 
-      const startPoint = xyToPoint(x, y, chart, mainSeries, candlesRef.current, cur.stepSec, false);
+      const startPoint = xyToPoint(x, y, chart, mainSeries, candlesRef.current, cur.stepSec, false, 'weak', {
+        snapToBar: !isFreehandTool(hit.drawing.tool),
+      });
       if (!startPoint) return;
 
       const originalPoints = hit.drawing.points.map((p) => ({ ...p }));
@@ -847,7 +850,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             mainSeries,
             candlesRef.current,
             latest.stepSec,
-            false
+            false,
+            'weak',
+            { snapToBar: !isFreehandTool(drawingTool) }
           );
           if (!pt) return;
           const dt = pt.time - startPoint.time;
@@ -1076,7 +1081,17 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     e.stopPropagation();
 
     const startXY = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-    const startPt = xyToPoint(startXY.x, startXY.y, chart, mainSeries, candlesRef.current, stepSec, false);
+    const startPt = xyToPoint(
+      startXY.x,
+      startXY.y,
+      chart,
+      mainSeries,
+      candlesRef.current,
+      stepSec,
+      false,
+      'weak',
+      { snapToBar: false }
+    );
     if (!startPt) return;
 
     const tool = activeTool;
@@ -1096,7 +1111,17 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       const mx = ev.clientX - curRect.left;
       const my = ev.clientY - curRect.top;
       if (Math.hypot(mx - lastRecXY.x, my - lastRecXY.y) < 3) return;
-      const pt = xyToPoint(mx, my, chart, mainSeries, candlesRef.current, latestRef.current.stepSec, false);
+      const pt = xyToPoint(
+        mx,
+        my,
+        chart,
+        mainSeries,
+        candlesRef.current,
+        latestRef.current.stepSec,
+        false,
+        'weak',
+        { snapToBar: false }
+      );
       if (!pt) return;
       lastRecXY = { x: mx, y: my };
       draftPointsRef.current = [...draftPointsRef.current, pt];
