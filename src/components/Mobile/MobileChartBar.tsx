@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Camera,
   Check,
+  FolderOpen,
+  LayoutGrid,
   Maximize2,
   MoreHorizontal,
   Pencil,
@@ -13,11 +15,13 @@ import {
   CHART_STYLES,
   INTERVAL_FULL_LABELS,
   INTERVAL_LABELS,
+  INTERVAL_TV_SUBTITLE_LABELS,
 } from '../../constants/defaults';
 import { useTradeStore } from '../../store/useTradeStore';
 import {
   AlertClockIcon,
   IndicatorsIcon,
+  StarIcon,
   TvUndoIcon,
 } from '../icons/TvIcons';
 
@@ -53,6 +57,11 @@ export const MobileChartBar: React.FC<MobileChartBarProps> = ({
     toggleLockDrawings,
     hideDrawings,
     toggleHideDrawings,
+    savedLayouts,
+    activeLayoutId,
+    selectSavedLayout,
+    toggleStarSavedLayout,
+    setLayoutManagerOpen,
   } = useTradeStore(
     useShallow((s) => ({
       activePane: s.panes.find((p) => p.id === s.activePaneId) ?? s.panes[0],
@@ -75,30 +84,55 @@ export const MobileChartBar: React.FC<MobileChartBarProps> = ({
       toggleLockDrawings: s.toggleLockDrawings,
       hideDrawings: s.hideDrawings,
       toggleHideDrawings: s.toggleHideDrawings,
+      savedLayouts: s.savedLayouts,
+      activeLayoutId: s.activeLayoutId,
+      selectSavedLayout: s.selectSavedLayout,
+      toggleStarSavedLayout: s.toggleStarSavedLayout,
+      setLayoutManagerOpen: s.setLayoutManagerOpen,
     }))
   );
 
   const [tfSheetOpen, setTfSheetOpen] = useState(false);
+  const [layoutSheetOpen, setLayoutSheetOpen] = useState(false);
   const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+
+  const activeLayout = savedLayouts.find((l) => l.id === activeLayoutId) ?? savedLayouts[0];
+  const sortedLayouts = useMemo(
+    () =>
+      [...savedLayouts].sort((a, b) => {
+        if (a.starred !== b.starred) return a.starred ? -1 : 1;
+        return b.lastUsedAt - a.lastUsedAt;
+      }),
+    [savedLayouts]
+  );
+
+  const dismissSelectedDrawing = () => {
+    const st = useTradeStore.getState();
+    if (st.activeTool === 'cursor' && st.selectedDrawingId !== null) {
+      st.setSelectedDrawingId(null);
+    }
+  };
 
   const isDrawingActive = activeTool !== 'cursor';
 
   return (
     <>
       <div
-        className="relative z-30 flex h-[44px] w-full shrink-0 items-center justify-between px-3"
+        className="relative z-30 flex h-[44px] w-full shrink-0 items-center justify-between px-2.5"
         style={{
           backgroundColor: 'var(--tv-bg-panel)',
           borderTop: '1px solid var(--tv-border-subtle)',
         }}
+        onTouchStart={dismissSelectedDrawing}
+        onMouseDown={dismissSelectedDrawing}
         data-testid="mobile-chart-bar"
       >
-        {/* Left: Symbol + Timeframe */}
-        <div className="flex min-w-0 items-center gap-2">
+        {/* Left: Symbol + Timeframe + Layout */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 pr-1">
           <button
             type="button"
             onClick={() => setSymbolSearchOpen(true, 'chart')}
-            className="max-w-[132px] truncate rounded px-1 py-1 text-[15px] font-semibold tracking-tight active:opacity-70"
+            className="min-w-0 max-w-[116px] truncate rounded px-1 py-1 text-[14.5px] font-semibold tracking-tight active:opacity-70"
             style={{ color: 'var(--tv-text-white)' }}
             data-testid="mobile-symbol-btn"
           >
@@ -108,68 +142,207 @@ export const MobileChartBar: React.FC<MobileChartBarProps> = ({
           <button
             type="button"
             onClick={() => setTfSheetOpen(true)}
-            className="rounded px-1.5 py-1 text-[15px] font-semibold uppercase active:opacity-70"
+            className="shrink-0 rounded px-1.5 py-1 text-[14.5px] font-semibold uppercase active:opacity-70"
             style={{ color: 'var(--tv-text-bright)' }}
             data-testid="mobile-tf-btn"
           >
             {INTERVAL_LABELS[activePane.interval]}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setLayoutSheetOpen(true)}
+            className="flex min-w-0 max-w-[88px] items-center gap-1 rounded-[6px] px-2 py-1 text-[12.5px] font-medium active:opacity-70"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border-subtle)',
+              color: 'var(--tv-text-bright)',
+            }}
+            aria-label="Chọn layout"
+            data-testid="mobile-layout-btn"
+          >
+            <LayoutGrid size={13} className="shrink-0" style={{ color: 'var(--tv-text-secondary)' }} />
+            <span className="truncate">{activeLayout?.name || 'Layout'}</span>
+          </button>
         </div>
 
         {/* Right: Draw, Indicators, More, Undo, Fullscreen */}
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={onOpenDrawingSheet}
-            className={`tv-btn h-[36px] w-[36px] rounded-[8px] ${isDrawingActive ? 'tv-btn-active' : ''}`}
+            className={`tv-btn h-[34px] w-[34px] rounded-[8px] ${isDrawingActive ? 'tv-btn-active' : ''}`}
             style={isDrawingActive ? { color: 'var(--tv-accent)' } : undefined}
             aria-label="Drawing tools"
             data-testid="mobile-draw-btn"
           >
-            <Pencil size={20} strokeWidth={1.8} />
+            <Pencil size={19} strokeWidth={1.8} />
           </button>
 
           <button
             type="button"
             onClick={() => setIndicatorsModalOpen(true)}
-            className="tv-btn h-[36px] w-[36px] rounded-[8px]"
+            className="tv-btn h-[34px] w-[34px] rounded-[8px]"
             aria-label="Indicators"
             data-testid="mobile-indicators-btn"
           >
-            <IndicatorsIcon size={24} />
+            <IndicatorsIcon size={23} />
           </button>
 
           <button
             type="button"
             onClick={() => setMoreSheetOpen(true)}
-            className="tv-btn h-[36px] w-[36px] rounded-[8px]"
+            className="tv-btn h-[34px] w-[34px] rounded-[8px]"
             aria-label="Chart options"
             data-testid="mobile-more-btn"
           >
-            <MoreHorizontal size={21} />
+            <MoreHorizontal size={20} />
           </button>
 
           <button
             type="button"
             onClick={undoDrawing}
             disabled={undoCount === 0}
-            className="tv-btn h-[36px] w-[36px] rounded-[8px] disabled:opacity-35"
+            className="tv-btn h-[34px] w-[34px] rounded-[8px] disabled:opacity-35"
             aria-label="Undo"
           >
-            <TvUndoIcon size={21} />
+            <TvUndoIcon size={20} />
           </button>
 
           <button
             type="button"
             onClick={onEnterImmersive}
-            className="tv-btn h-[36px] w-[36px] rounded-[8px]"
+            className="tv-btn h-[34px] w-[34px] rounded-[8px]"
             aria-label="Fullscreen chart"
             data-testid="mobile-fullscreen-btn"
           >
-            <Maximize2 size={18} strokeWidth={1.8} />
+            <Maximize2 size={17} strokeWidth={1.8} />
           </button>
         </div>
       </div>
+
+      {/* Layout Bottom Sheet */}
+      {layoutSheetOpen && (
+        <div className="fixed inset-0 z-50 flex flex-col justify-end">
+          <div className="absolute inset-0 bg-black/60" onClick={() => setLayoutSheetOpen(false)} />
+          <div
+            className="relative flex max-h-[75dvh] flex-col overflow-hidden rounded-t-[16px]"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              borderTop: '1px solid var(--tv-border-strong)',
+              paddingBottom: 'var(--sab)',
+            }}
+            data-testid="mobile-layout-sheet"
+          >
+            <div className="flex items-center justify-between px-4 py-3">
+              <span className="text-[15px] font-semibold" style={{ color: 'var(--tv-text-white)' }}>
+                Chọn Layout
+              </span>
+              <button
+                type="button"
+                className="tv-btn h-8 w-8 rounded-full"
+                onClick={() => setLayoutSheetOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="overflow-y-auto px-3 pb-3">
+              <div
+                className="overflow-hidden rounded-[10px]"
+                style={{ backgroundColor: 'var(--tv-bg-panel)' }}
+              >
+                {sortedLayouts.map((entry, idx) => {
+                  const active = entry.id === activeLayoutId;
+                  const primary =
+                    entry.panes.find((p) => p.id === entry.activePaneId) ?? entry.panes[0];
+                  const gridLabel =
+                    entry.layout === '1'
+                      ? '1 chart'
+                      : entry.layout === '2x2'
+                      ? '4 charts'
+                      : '2 charts';
+                  const subtitle = primary
+                    ? `${primary.symbol}, ${INTERVAL_TV_SUBTITLE_LABELS[primary.interval]} · ${gridLabel} · ${entry.drawings.length} nét vẽ`
+                    : `${gridLabel} · ${entry.drawings.length} nét vẽ`;
+                  return (
+                    <div
+                      key={entry.id}
+                      className="flex items-center gap-2 px-2 py-2.5 active:bg-[var(--tv-bg-hover)]"
+                      style={{
+                        borderBottom:
+                          idx < sortedLayouts.length - 1
+                            ? '1px solid var(--tv-border-subtle)'
+                            : 'none',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full active:bg-[var(--tv-bg-hover)]"
+                        style={{
+                          color: entry.starred ? '#F2B705' : 'var(--tv-text-muted)',
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleStarSavedLayout(entry.id);
+                        }}
+                        aria-label={entry.starred ? 'Bỏ gắn sao' : 'Gắn sao'}
+                      >
+                        <StarIcon size={16} filled={entry.starred} />
+                      </button>
+                      <button
+                        type="button"
+                        className="flex min-w-0 flex-1 items-center justify-between gap-2 pr-2 text-left"
+                        onClick={() => {
+                          selectSavedLayout(entry.id);
+                          setLayoutSheetOpen(false);
+                        }}
+                        data-testid={`mobile-layout-item-${entry.id}`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="truncate text-[14px] font-medium"
+                            style={{
+                              color: active ? 'var(--tv-accent)' : 'var(--tv-text-white)',
+                            }}
+                          >
+                            {entry.name}
+                          </div>
+                          <div
+                            className="mt-0.5 truncate text-[11.5px]"
+                            style={{ color: 'var(--tv-text-secondary)' }}
+                          >
+                            {subtitle}
+                          </div>
+                        </div>
+                        {active && (
+                          <Check size={16} className="shrink-0" style={{ color: 'var(--tv-accent)' }} />
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setLayoutSheetOpen(false);
+                  setLayoutManagerOpen(true);
+                }}
+                className="mt-3 flex w-full items-center justify-center gap-2 rounded-[10px] py-3 text-[13.5px] font-medium active:opacity-80"
+                style={{
+                  backgroundColor: 'var(--tv-bg-panel)',
+                  color: 'var(--tv-text-bright)',
+                  border: '1px solid var(--tv-border-subtle)',
+                }}
+                data-testid="mobile-manage-layouts-btn"
+              >
+                <FolderOpen size={16} />
+                <span>Quản lý / Tạo layout mới...</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Timeframe Bottom Sheet */}
       {tfSheetOpen && (

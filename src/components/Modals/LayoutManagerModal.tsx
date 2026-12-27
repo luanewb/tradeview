@@ -5,6 +5,7 @@ import { INTERVAL_TV_SUBTITLE_LABELS } from '../../constants/defaults';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { SavedChartLayout } from '../../types/trading';
 import { exportLayoutJsonFile, openLayoutInNewTab } from '../../utils/layoutShare';
+import { useIsMobile } from '../../utils/useIsMobile';
 import { StarIcon } from '../icons/TvIcons';
 
 function formatRelativeTime(ts: number): string {
@@ -30,7 +31,12 @@ function getLayoutSubtitle(entry: SavedChartLayout): string {
   return `${symTf} · ${gridLabel} · ${drwLabel} · ${formatRelativeTime(entry.updatedAt)}`;
 }
 
-export const LayoutManagerModal: React.FC = () => {
+interface LayoutManagerModalProps {
+  onLayoutSelected?: () => void;
+}
+
+export const LayoutManagerModal: React.FC<LayoutManagerModalProps> = ({ onLayoutSelected }) => {
+  const isMobile = useIsMobile();
   const {
     open,
     setOpen,
@@ -95,6 +101,7 @@ export const LayoutManagerModal: React.FC = () => {
     pushNotification('Layout created', `Switched to "${clean}"`, 'info');
     setNewName('');
     setOpen(false);
+    if (isMobile) onLayoutSelected?.();
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -108,6 +115,7 @@ export const LayoutManagerModal: React.FC = () => {
         if (importedId) {
           pushNotification('Layout imported', `Opened "${parsed.name || 'Imported Layout'}"`, 'info');
           setOpen(false);
+          if (isMobile) onLayoutSelected?.();
         } else {
           pushNotification('Import failed', 'Invalid layout JSON format', 'alert');
         }
@@ -215,6 +223,12 @@ export const LayoutManagerModal: React.FC = () => {
                   }}
                   onClick={() => {
                     if (isEditing) return;
+                    if (isMobile) {
+                      selectSavedLayout(entry.id);
+                      setOpen(false);
+                      onLayoutSelected?.();
+                      return;
+                    }
                     useTradeStore.getState().flushPaneViewports();
                     touchSavedLayout(entry.id);
                     const opened = openLayoutInNewTab(entry.id);

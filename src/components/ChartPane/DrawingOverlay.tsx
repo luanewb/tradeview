@@ -1737,6 +1737,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
             color: 'var(--tv-text-bright)',
             border: '1px solid var(--tv-accent)',
           }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
           onBlur={(e) => {
             updateDrawing(
               editingTextDrawing.id,
@@ -1784,6 +1786,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
               color: 'var(--tv-text-primary)',
             }}
             onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
             data-testid="position-context-menu"
           >

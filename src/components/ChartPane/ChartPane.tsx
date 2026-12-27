@@ -2765,6 +2765,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             }`}
             style={{ color: 'var(--tv-text-bright)' }}
             onMouseDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
           >
             <button
               type="button"
@@ -2836,6 +2837,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     boxShadow: 'var(--tv-shadow)',
                   }}
                   onMouseDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
                 >
                   <button
                     type="button"
@@ -2967,6 +2969,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           if (!isActive) setActivePaneId(pane.id);
           if (openMoreIndId !== null) setOpenMoreIndId(null);
           if (Date.now() - lastTouchDrawingSelectTsRef.current < 450) return;
+          const st = useTradeStore.getState();
+          if (st.activeTool === 'cursor' && st.selectedDrawingId !== null) {
+            st.setSelectedDrawingId(null);
+          }
+        }}
+        onTouchStart={() => {
+          if (!isActive) setActivePaneId(pane.id);
+          if (openMoreIndId !== null) setOpenMoreIndId(null);
           const st = useTradeStore.getState();
           if (st.activeTool === 'cursor' && st.selectedDrawingId !== null) {
             st.setSelectedDrawingId(null);

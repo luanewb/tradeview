@@ -621,7 +621,10 @@ export const App: React.FC = () => {
           activeTab={mobileTab}
           onSelectTab={(tab) => {
             setMobileTab(tab);
-            if (tab !== 'chart') setMobileImmersive(false);
+            if (tab !== 'chart') {
+              setMobileImmersive(false);
+              useTradeStore.getState().setSelectedDrawingId(null);
+            }
           }}
         />
       )}
@@ -643,7 +646,7 @@ export const App: React.FC = () => {
       <AutoTradeModal />
       <DrawingSettingsModal />
       <WatchlistManagerModal />
-      <LayoutManagerModal />
+      <LayoutManagerModal onLayoutSelected={() => setMobileTab('chart')} />
       <ApiSettingsModal />
       <OrderSettingsModal />
       <AuthModal />
