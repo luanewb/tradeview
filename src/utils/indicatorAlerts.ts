@@ -756,6 +756,34 @@ function checkNumericCondition(
   }
 }
 
+export function seedAutoTradeBotState(
+  ind: IndicatorConfig,
+  candles: Candle[]
+): {
+  lastProcessedBarTime?: number;
+  lastProcessedEventKey?: string;
+  processedEventKeys: string[];
+} {
+  if (candles.length === 0) {
+    return { processedEventKeys: [] };
+  }
+  const lastCandle = candles[candles.length - 1];
+  const prevCandle = candles.length >= 2 ? candles[candles.length - 2] : lastCandle;
+  const evalRes = computeIndicatorEvaluation(ind, candles);
+  const lastBarEvents = evalRes.strategyEvents.filter((e) => e.time === lastCandle.time);
+  const prevBarEvents =
+    prevCandle.time !== lastCandle.time
+      ? evalRes.strategyEvents.filter((e) => e.time === prevCandle.time)
+      : [];
+  const combined = [...prevBarEvents, ...lastBarEvents];
+  const lastEv = lastBarEvents[lastBarEvents.length - 1];
+  return {
+    lastProcessedBarTime: prevCandle.time,
+    lastProcessedEventKey: lastEv?.eventKey,
+    processedEventKeys: combined.map((e) => e.eventKey).slice(-30),
+  };
+}
+
 export function seedIndicatorAlertState(
   alert: Pick<
     PriceAlert,

@@ -25,6 +25,7 @@ import {
   type Time,
 } from 'lightweight-charts';
 import {
+  Bot,
   ChevronsRight,
   Code2,
   Copy,
@@ -43,6 +44,7 @@ import {
   isOscillatorIndicator,
 } from '../../constants/defaults';
 import { getSymbolInfo } from '../../constants/markets';
+import { evaluateAndExecuteAutoTradeBots } from '../../services/autoTradeEngine';
 import { placeBinanceOrder, resolveBinanceTradingSymbol } from '../../services/binanceTrade';
 import { playChime } from '../../utils/sound';
 import { SymbolLogo } from '../Common/SymbolLogo';
@@ -61,6 +63,7 @@ import type {
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
 import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
 import { isIndicatorOrStrategyAlert } from '../../utils/alerts';
+import { isStrategyIndicator } from '../../utils/indicatorAlerts';
 import { AlertClockIcon } from '../icons/TvIcons';
 import {
   calculateADL,
@@ -238,6 +241,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       setEditingIndicator,
       openPineEditor,
       openAlertModal,
+      autoTradeBots,
+      openAutoTradeModal,
+      openEditAutoTradeBotModal,
       showBuySellButtons,
       placeOrder,
       tradingBroker,
@@ -263,6 +269,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         setEditingIndicator: s.setEditingIndicator,
         openPineEditor: s.openPineEditor,
         openAlertModal: s.openAlertModal,
+        autoTradeBots: s.autoTradeBots,
+        openAutoTradeModal: s.openAutoTradeModal,
+        openEditAutoTradeBotModal: s.openEditAutoTradeBotModal,
         showBuySellButtons: s.showBuySellButtons,
         placeOrder: s.placeOrder,
         tradingBroker: s.tradingBroker,
@@ -2155,6 +2164,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           if (hasIndAlert) {
             st.evaluateIndicatorAlertsForCandles(pane.symbol, pane.interval, arr, isBarClose);
           }
+          const hasAutoBot = st.autoTradeBots.some(
+            (b) => b.enabled && b.symbol === pane.symbol && b.interval === pane.interval
+          );
+          if (hasAutoBot) {
+            void evaluateAndExecuteAutoTradeBots(pane.symbol, pane.interval, arr, isBarClose);
+          }
         }
       });
 
@@ -2235,6 +2250,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       const tracks = indicatorValuesRef.current.get(ind.id) ?? [];
       const isMoreOpen = openMoreIndId === ind.id;
       const isHiddenTf = !isIndicatorVisibleOnInterval(ind, pane.interval);
+      const isStrat = isStrategyIndicator(ind);
+      const matchedAutoBot = isStrat
+        ? autoTradeBots.find(
+            (b) =>
+              b.indicatorId === ind.id &&
+              b.symbol === pane.symbol &&
+              b.interval === pane.interval
+          )
+        : undefined;
       const dim = !ind.visible || isHiddenTf;
       const actionBtnCls =
         'flex h-[24px] w-[24px] items-center justify-center rounded-[5px] transition-colors hover:bg-[var(--tv-bg-hover)]';
@@ -2276,6 +2300,33 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               >
                 {parts.inputs}
               </span>
+            )}
+            {matchedAutoBot && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openEditAutoTradeBotModal(matchedAutoBot.id);
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold leading-none transition-opacity hover:opacity-85"
+                style={{
+                  backgroundColor: matchedAutoBot.enabled
+                    ? 'rgba(8, 153, 129, 0.2)'
+                    : 'rgba(120, 123, 134, 0.22)',
+                  color: matchedAutoBot.enabled ? '#089981' : 'var(--tv-text-secondary)',
+                }}
+                title={`Auto-Trade ${matchedAutoBot.enabled ? 'RUNNING' : 'PAUSED'} — click to configure`}
+                data-testid={`indicator-auto-badge-${ind.id}`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${matchedAutoBot.enabled ? 'animate-pulse' : ''}`}
+                  style={{
+                    backgroundColor: matchedAutoBot.enabled ? '#089981' : '#787B86',
+                  }}
+                />
+                {matchedAutoBot.enabled ? 'AUTO' : 'AUTO OFF'}
+              </button>
             )}
           </div>
 
@@ -2437,6 +2488,48 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                       Alt + A
                     </span>
                   </button>
+                  {isStrat && (
+                    <button
+                      type="button"
+                      className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
+                      onClick={() => {
+                        if (matchedAutoBot) {
+                          openEditAutoTradeBotModal(matchedAutoBot.id);
+                        } else {
+                          openAutoTradeModal({
+                            symbol: pane.symbol,
+                            interval: pane.interval,
+                            sourcePaneId: pane.id,
+                            sourceIndicatorId: ind.id,
+                          });
+                        }
+                        setOpenMoreIndId(null);
+                      }}
+                      data-testid={`indicator-auto-trade-${ind.id}`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Bot size={15} className="shrink-0" style={{ color: '#089981' }} />
+                        <span className="truncate">
+                          {matchedAutoBot
+                            ? `Auto-Trade settings (${matchedAutoBot.enabled ? 'ON' : 'OFF'})...`
+                            : `Auto-Trade on ${parts.title}...`}
+                        </span>
+                      </span>
+                      {matchedAutoBot && (
+                        <span
+                          className="shrink-0 rounded px-1 py-0.5 text-[9.5px] font-bold uppercase"
+                          style={{
+                            backgroundColor: matchedAutoBot.enabled
+                              ? 'rgba(8, 153, 129, 0.2)'
+                              : 'rgba(120, 123, 134, 0.2)',
+                            color: matchedAutoBot.enabled ? '#089981' : 'var(--tv-text-secondary)',
+                          }}
+                        >
+                          {matchedAutoBot.enabled ? 'ON' : 'OFF'}
+                        </span>
+                      )}
+                    </button>
+                  )}
                   <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
                   <button
                     type="button"

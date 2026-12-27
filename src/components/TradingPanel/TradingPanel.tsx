@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { BarChart3, Code2, KeyRound, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { BarChart3, Bot, Code2, KeyRound, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { cancelBinanceOrder, closeBinancePosition } from '../../services/binanceTrade';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -16,6 +16,7 @@ import {
   TvCollapsePanelIcon,
   TvMaximizePanelIcon,
 } from '../icons/TvIcons';
+import { AutoTradePanel } from './AutoTradePanel';
 import { PineEditorPanel } from './PineEditorPanel';
 import { StrategyTesterPanel } from './StrategyTesterPanel';
 
@@ -51,6 +52,7 @@ export const TradingPanel: React.FC = () => {
     openOrders,
     orderHistory,
     alertLogs,
+    autoTradeBots,
     tickers,
     closePosition,
     cancelOrder,
@@ -237,6 +239,7 @@ export const TradingPanel: React.FC = () => {
     }
   };
 
+  const activeBotsCount = autoTradeBots.filter((b) => b.enabled).length;
   const tabs: { id: BottomPanelTab; label: string; icon?: React.ReactNode; alwaysShow?: boolean }[] = [
     {
       id: 'positions',
@@ -245,6 +248,19 @@ export const TradingPanel: React.FC = () => {
     { id: 'orders', label: `Orders (${orderCount})` },
     { id: 'history', label: `History (${historyCount})` },
     { id: 'alerts', label: `Alerts Log (${alertLogs.length})` },
+    {
+      id: 'autotrade',
+      label: `Auto-Trade (${activeBotsCount}/${autoTradeBots.length})`,
+      icon: (
+        <span className="relative inline-flex items-center">
+          <Bot size={13} style={activeBotsCount > 0 ? { color: '#089981' } : undefined} />
+          {activeBotsCount > 0 && (
+            <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-[#089981]" />
+          )}
+        </span>
+      ),
+      alwaysShow: true,
+    },
     { id: 'strategy', label: activeStrategyLabel, icon: <BarChart3 size={13} />, alwaysShow: true },
     { id: 'pine', label: 'Pine Editor', icon: <Code2 size={13} />, alwaysShow: true },
   ];
@@ -469,12 +485,20 @@ export const TradingPanel: React.FC = () => {
           <StrategyTesterPanel />
         </div>
       )}
+      {bottomPanelOpen && bottomPanelTab === 'autotrade' && (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <AutoTradePanel />
+        </div>
+      )}
       {bottomPanelOpen && bottomPanelTab === 'pine' && (
         <div className="min-h-0 flex-1 overflow-hidden">
           <PineEditorPanel />
         </div>
       )}
-      {bottomPanelOpen && bottomPanelTab !== 'pine' && bottomPanelTab !== 'strategy' && (
+      {bottomPanelOpen &&
+        bottomPanelTab !== 'pine' &&
+        bottomPanelTab !== 'strategy' &&
+        bottomPanelTab !== 'autotrade' && (
         <div className="min-h-0 flex-1 overflow-auto">
           {/* Binance not configured state */}
           {isBinance &&

@@ -16,6 +16,7 @@ import {
   ArrowDownRight,
   ArrowUp,
   ArrowUpRight,
+  Bot,
   Calendar,
   ChevronDown,
   ChevronRight,
@@ -234,6 +235,9 @@ export const StrategyTesterPanel: React.FC = () => {
     setBottomPanelTab,
     setIndicatorsModalOpen,
     openAlertModal,
+    autoTradeBots,
+    openAutoTradeModal,
+    openEditAutoTradeBotModal,
   } = useTradeStore();
 
   const isDark = theme === 'dark';
@@ -1341,6 +1345,50 @@ export const StrategyTesterPanel: React.FC = () => {
         >
           <AlertClockIcon size={15} />
         </button>
+
+        {/* Auto-Trade button */}
+        {(() => {
+          const matchedBot = selectedStrat
+            ? autoTradeBots.find(
+                (b) =>
+                  b.indicatorId === selectedStrat.ind.id &&
+                  b.symbol === activePane.symbol &&
+                  b.interval === activePane.interval
+              )
+            : undefined;
+          return (
+            <button
+              type="button"
+              className="tv-btn relative inline-flex h-[26px] shrink-0 items-center gap-1 px-2 text-[11.5px] font-medium"
+              style={{
+                color: matchedBot?.enabled ? '#089981' : 'var(--tv-text-secondary)',
+                backgroundColor: matchedBot?.enabled ? 'rgba(8, 153, 129, 0.14)' : 'transparent',
+              }}
+              onClick={() => {
+                if (!selectedStrat) return;
+                if (matchedBot) {
+                  openEditAutoTradeBotModal(matchedBot.id);
+                } else {
+                  openAutoTradeModal({
+                    symbol: activePane.symbol,
+                    interval: activePane.interval,
+                    sourcePaneId: activePane.id,
+                    sourceIndicatorId: selectedStrat.ind.id,
+                  });
+                }
+              }}
+              title={
+                matchedBot
+                  ? `Auto-Trade ${matchedBot.enabled ? 'RUNNING' : 'PAUSED'} — click to configure`
+                  : 'Add Auto-Trade on this strategy'
+              }
+              data-testid="strategy-tester-auto-trade-btn"
+            >
+              <Bot size={14} />
+              <span>{matchedBot?.enabled ? 'Auto ON' : 'Auto-Trade'}</span>
+            </button>
+          );
+        })()}
 
         {/* Strategy settings button */}
         <button

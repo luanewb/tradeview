@@ -655,7 +655,75 @@ export interface SymbolInfo {
 }
 
 export type RightPanelTab = 'watchlist' | 'alerts' | 'order' | 'objects' | null;
-export type BottomPanelTab = 'positions' | 'orders' | 'history' | 'alerts' | 'strategy' | 'pine';
+export type BottomPanelTab = 'positions' | 'orders' | 'history' | 'alerts' | 'strategy' | 'pine' | 'autotrade';
+
+export type AutoTradeDirection = 'both' | 'long_only' | 'short_only';
+export type AutoTradeSizingMode = 'margin_usd' | 'balance_pct' | 'quantity';
+export type AutoTradeTiming = 'on_bar_close' | 'realtime';
+
+export interface StrategyAutoTradeBot {
+  id: string;
+  name: string;
+  symbol: string;
+  interval: Interval;
+  enabled: boolean;
+  indicatorId: string;
+  indicatorTitle: string;
+  indicatorSnapshot: IndicatorConfig;
+  broker: TradingBroker;
+  marketType: BinanceMarketType;
+  direction: AutoTradeDirection;
+  sizingMode: AutoTradeSizingMode;
+  marginUsd: number;
+  balancePct: number;
+  quantity: number;
+  leverage: number;
+  marginType: BinanceMarginType;
+  workingType: BinanceWorkingType;
+  timing: AutoTradeTiming;
+  useTpPct: boolean;
+  tpPct: number;
+  useSlPct: boolean;
+  slPct: number;
+  notifyToast: boolean;
+  notifySound: boolean;
+  notifyTelegram: boolean;
+  lastProcessedBarTime?: number;
+  lastProcessedEventKey?: string;
+  processedEventKeys?: string[];
+  consecutiveErrors: number;
+  lastError?: string;
+  lastSignalSummary?: string;
+  lastExecutedAt?: number;
+  totalExecutions: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AutoTradeLogEntry {
+  id: string;
+  botId: string;
+  botName: string;
+  symbol: string;
+  interval: Interval;
+  broker: TradingBroker;
+  marketType?: BinanceMarketType;
+  eventKind: 'entry_long' | 'entry_short' | 'close_long' | 'close_short' | 'system';
+  action: 'buy' | 'sell' | 'close' | 'info';
+  status: 'filled' | 'skipped' | 'error';
+  qty?: number;
+  price?: number;
+  comment?: string;
+  message: string;
+  time: number;
+}
+
+export interface AutoTradeModalDefaults {
+  symbol?: string;
+  interval?: Interval;
+  sourcePaneId?: string;
+  sourceIndicatorId?: string;
+}
 
 export type WatchlistItem =
   | { type: 'symbol'; symbol: string }

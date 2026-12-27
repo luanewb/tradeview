@@ -23,6 +23,8 @@ import type {
   AlertNotification,
   AlertPopupItem,
   AlertsPanelTab,
+  AutoTradeLogEntry,
+  AutoTradeModalDefaults,
   BinanceAccountSnapshot,
   BinanceConfigStatus,
   BottomPanelTab,
@@ -51,6 +53,7 @@ import type {
   PriceAlert,
   RightPanelTab,
   SavedChartLayout,
+  StrategyAutoTradeBot,
   SymbolSearchMode,
   TelegramConfig,
   ThemeMode,
@@ -69,8 +72,10 @@ import {
 } from '../utils/alerts';
 import { getSymbolCandles } from '../utils/activeCandlesRegistry';
 import {
+  cloneIndicatorSnapshot,
   evaluateIndicatorAlertOnCandles,
   resolveAlertPlaceholders,
+  seedAutoTradeBotState,
   seedIndicatorAlertState,
 } from '../utils/indicatorAlerts';
 import { formatPrice } from '../utils/indicators';
@@ -435,6 +440,11 @@ interface TradeStore {
     sourceIndicatorId?: string;
   } | null;
   editingAlertId: string | null;
+  autoTradeModalOpen: boolean;
+  autoTradeModalDefaults: AutoTradeModalDefaults | null;
+  editingAutoTradeBotId: string | null;
+  autoTradeBots: StrategyAutoTradeBot[];
+  autoTradeLogs: AutoTradeLogEntry[];
   watchlistManagerOpen: boolean;
   layoutManagerOpen: boolean;
   apiSettingsModalOpen: boolean;
@@ -542,6 +552,30 @@ interface TradeStore {
   ) => void;
   openEditAlertModal: (alertId: string) => void;
   closeAlertModal: () => void;
+  openAutoTradeModal: (defaults?: AutoTradeModalDefaults) => void;
+  openEditAutoTradeBotModal: (botId: string) => void;
+  closeAutoTradeModal: () => void;
+  addAutoTradeBot: (
+    input: Omit<
+      StrategyAutoTradeBot,
+      | 'id'
+      | 'consecutiveErrors'
+      | 'totalExecutions'
+      | 'createdAt'
+      | 'updatedAt'
+      | 'lastProcessedBarTime'
+      | 'lastProcessedEventKey'
+      | 'processedEventKeys'
+    >
+  ) => string;
+  updateAutoTradeBot: (
+    id: string,
+    patch: Partial<StrategyAutoTradeBot>
+  ) => void;
+  toggleAutoTradeBot: (id: string) => void;
+  deleteAutoTradeBot: (id: string) => void;
+  recordAutoTradeLog: (entry: Omit<AutoTradeLogEntry, 'id'>) => void;
+  clearAutoTradeLogs: () => void;
   setWatchlistManagerOpen: (open: boolean) => void;
   setLayoutManagerOpen: (open: boolean) => void;
   setApiSettingsModalOpen: (open: boolean) => void;
@@ -757,6 +791,8 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     alerts: state.alerts,
     alertLogs: state.alertLogs,
     telegramConfig: state.telegramConfig,
+    autoTradeBots: state.autoTradeBots,
+    autoTradeLogs: state.autoTradeLogs,
     favoriteIndicators: state.favoriteIndicators,
     pineScripts: state.pineScripts,
     activePineScriptId: state.activePineScriptId,
@@ -906,6 +942,15 @@ function normalizePersistedSnapshot(
   merged.alertsPanelTab = 'alerts';
   merged.editingAlertId = null;
   merged.alertModalDefaults = null;
+  merged.autoTradeModalOpen = false;
+  merged.autoTradeModalDefaults = null;
+  merged.editingAutoTradeBotId = null;
+  merged.autoTradeBots = Array.isArray(persisted.autoTradeBots)
+    ? (persisted.autoTradeBots as StrategyAutoTradeBot[])
+    : [];
+  merged.autoTradeLogs = Array.isArray(persisted.autoTradeLogs)
+    ? (persisted.autoTradeLogs as AutoTradeLogEntry[])
+    : [];
   merged.highlightedAlertLogIds = [];
   merged.editingDrawingInitialTab = null;
   merged.tradingBroker = persisted.tradingBroker === 'binance' ? 'binance' : 'paper';
@@ -969,6 +1014,11 @@ export const useTradeStore = create<TradeStore>()(
       alertModalDefaultPrice: null,
       alertModalDefaults: null,
       editingAlertId: null,
+      autoTradeModalOpen: false,
+      autoTradeModalDefaults: null,
+      editingAutoTradeBotId: null,
+      autoTradeBots: [],
+      autoTradeLogs: [],
       watchlistManagerOpen: false,
       layoutManagerOpen: false,
       apiSettingsModalOpen: false,
@@ -1602,32 +1652,45 @@ export const useTradeStore = create<TradeStore>()(
         );
       },
       updateIndicator: (paneId, indicatorId, patch) =>
-        set((s) =>
-          withLayoutSync(s, {
-            panes: s.panes.map((p) => {
-              if (p.id !== paneId) return p;
-              let becameVisibleOscillator = false;
-              const nextIndicators = p.indicators.map((i) => {
-                if (i.id !== indicatorId) return i;
-                const nextInd = { ...i, ...patch };
-                if (
-                  !(i.visible && isOscillatorIndicator(i)) &&
-                  nextInd.visible &&
-                  isOscillatorIndicator(nextInd)
-                ) {
-                  becameVisibleOscillator = true;
-                }
-                return nextInd;
-              });
-              const shouldUnmaximize = becameVisibleOscillator || !hasVisibleOscillator(nextIndicators);
-              return {
-                ...p,
-                indicators: nextIndicators,
-                ...(shouldUnmaximize ? { mainPaneMaximized: false } : {}),
-              };
-            }),
-          })
-        ),
+        set((s) => {
+          let updatedInd: IndicatorConfig | null = null;
+          const nextPanes = s.panes.map((p) => {
+            if (p.id !== paneId) return p;
+            let becameVisibleOscillator = false;
+            const nextIndicators = p.indicators.map((i) => {
+              if (i.id !== indicatorId) return i;
+              const nextInd = { ...i, ...patch };
+              updatedInd = nextInd;
+              if (
+                !(i.visible && isOscillatorIndicator(i)) &&
+                nextInd.visible &&
+                isOscillatorIndicator(nextInd)
+              ) {
+                becameVisibleOscillator = true;
+              }
+              return nextInd;
+            });
+            const shouldUnmaximize = becameVisibleOscillator || !hasVisibleOscillator(nextIndicators);
+            return {
+              ...p,
+              indicators: nextIndicators,
+              ...(shouldUnmaximize ? { mainPaneMaximized: false } : {}),
+            };
+          });
+          const nextBots = updatedInd
+            ? s.autoTradeBots.map((b) =>
+                b.indicatorId === indicatorId
+                  ? { ...b, indicatorSnapshot: cloneIndicatorSnapshot(updatedInd!) }
+                  : b
+              )
+            : s.autoTradeBots;
+          return withLayoutSync(s, {
+            panes: nextPanes,
+            ...(updatedInd && nextBots.some((b, idx) => b !== s.autoTradeBots[idx])
+              ? { autoTradeBots: nextBots }
+              : {}),
+          });
+        }),
       removeIndicator: (paneId, indicatorId) =>
         set((s) =>
           withLayoutSync(s, {
@@ -3533,6 +3596,168 @@ export const useTradeStore = create<TradeStore>()(
         syncLayoutIdInUrl(next.activeLayoutId);
       },
 
+      openAutoTradeModal: (defaults) =>
+        set({
+          autoTradeModalOpen: true,
+          autoTradeModalDefaults: defaults ?? null,
+          editingAutoTradeBotId: null,
+        }),
+      openEditAutoTradeBotModal: (botId) =>
+        set({
+          autoTradeModalOpen: true,
+          autoTradeModalDefaults: null,
+          editingAutoTradeBotId: botId,
+        }),
+      closeAutoTradeModal: () =>
+        set({
+          autoTradeModalOpen: false,
+          autoTradeModalDefaults: null,
+          editingAutoTradeBotId: null,
+        }),
+      addAutoTradeBot: (input) => {
+        const upperSym = input.symbol.toUpperCase();
+        const entry = getSymbolCandles(upperSym, input.interval);
+        const seed =
+          entry && entry.candles.length > 0
+            ? seedAutoTradeBotState(input.indicatorSnapshot, entry.candles)
+            : { processedEventKeys: [] };
+        const now = Date.now();
+        const id = `atbot-${now}-${Math.random().toString(36).slice(2, 6)}`;
+        const bot: StrategyAutoTradeBot = {
+          ...input,
+          symbol: upperSym,
+          indicatorSnapshot: cloneIndicatorSnapshot(input.indicatorSnapshot),
+          lastProcessedBarTime: seed.lastProcessedBarTime,
+          lastProcessedEventKey: seed.lastProcessedEventKey,
+          processedEventKeys: seed.processedEventKeys,
+          consecutiveErrors: 0,
+          totalExecutions: 0,
+          id,
+          createdAt: now,
+          updatedAt: now,
+        };
+        set((s) => ({
+          autoTradeBots: [bot, ...s.autoTradeBots],
+        }));
+        get().recordAutoTradeLog({
+          botId: id,
+          botName: bot.name,
+          symbol: upperSym,
+          interval: bot.interval,
+          broker: bot.broker,
+          marketType: bot.marketType,
+          eventKind: 'system',
+          action: 'info',
+          status: 'skipped',
+          message: bot.enabled
+            ? `Auto-Trade started on ${bot.indicatorTitle} (${bot.timing === 'on_bar_close' ? 'Bar Close' : 'Realtime'})`
+            : `Auto-Trade created (paused) on ${bot.indicatorTitle}`,
+          time: now,
+        });
+        get().pushNotification(
+          `Auto-Trade ${bot.enabled ? 'started' : 'saved'} · ${upperSym}`,
+          `${bot.name} (${bot.broker === 'binance' ? 'Binance' : 'Paper'})`,
+          'info'
+        );
+        return id;
+      },
+      updateAutoTradeBot: (id, patch) => {
+        const existing = get().autoTradeBots.find((b) => b.id === id);
+        if (!existing) return;
+        const now = Date.now();
+        const enabling = patch.enabled === true && !existing.enabled;
+        const nextSymbol = (patch.symbol ?? existing.symbol).toUpperCase();
+        const nextInterval = patch.interval ?? existing.interval;
+        const nextSnapshot = patch.indicatorSnapshot
+          ? cloneIndicatorSnapshot(patch.indicatorSnapshot)
+          : existing.indicatorSnapshot;
+
+        let reseed: {
+          lastProcessedBarTime?: number;
+          lastProcessedEventKey?: string;
+          processedEventKeys?: string[];
+        } = {};
+        if (enabling) {
+          const entry = getSymbolCandles(nextSymbol, nextInterval);
+          if (entry && entry.candles.length > 0) {
+            reseed = seedAutoTradeBotState(nextSnapshot, entry.candles);
+          }
+        }
+
+        set((s) => ({
+          autoTradeBots: s.autoTradeBots.map((b) => {
+            if (b.id !== id) return b;
+            return {
+              ...b,
+              ...patch,
+              symbol: nextSymbol,
+              interval: nextInterval,
+              indicatorSnapshot: nextSnapshot,
+              ...(enabling
+                ? {
+                    consecutiveErrors: 0,
+                    lastError: undefined,
+                    lastProcessedBarTime: reseed.lastProcessedBarTime ?? b.lastProcessedBarTime,
+                    lastProcessedEventKey: reseed.lastProcessedEventKey,
+                    processedEventKeys: reseed.processedEventKeys ?? b.processedEventKeys,
+                  }
+                : {}),
+              updatedAt: now,
+            };
+          }),
+        }));
+
+        if (enabling) {
+          get().recordAutoTradeLog({
+            botId: id,
+            botName: patch.name ?? existing.name,
+            symbol: nextSymbol,
+            interval: nextInterval,
+            broker: patch.broker ?? existing.broker,
+            marketType: patch.marketType ?? existing.marketType,
+            eventKind: 'system',
+            action: 'info',
+            status: 'skipped',
+            message: 'Auto-Trade resumed (cursor synced to latest bar)',
+            time: now,
+          });
+        } else if (patch.enabled === false && existing.enabled) {
+          get().recordAutoTradeLog({
+            botId: id,
+            botName: patch.name ?? existing.name,
+            symbol: nextSymbol,
+            interval: nextInterval,
+            broker: patch.broker ?? existing.broker,
+            marketType: patch.marketType ?? existing.marketType,
+            eventKind: 'system',
+            action: 'info',
+            status: 'skipped',
+            message: 'Auto-Trade paused by user',
+            time: now,
+          });
+        }
+      },
+      toggleAutoTradeBot: (id) => {
+        const bot = get().autoTradeBots.find((b) => b.id === id);
+        if (!bot) return;
+        get().updateAutoTradeBot(id, { enabled: !bot.enabled });
+      },
+      deleteAutoTradeBot: (id) =>
+        set((s) => ({
+          autoTradeBots: s.autoTradeBots.filter((b) => b.id !== id),
+          editingAutoTradeBotId: s.editingAutoTradeBotId === id ? null : s.editingAutoTradeBotId,
+        })),
+      recordAutoTradeLog: (entry) =>
+        set((s) => ({
+          autoTradeLogs: [
+            {
+              ...entry,
+              id: `atlog-${entry.time}-${Math.random().toString(36).slice(2, 6)}`,
+            },
+            ...s.autoTradeLogs,
+          ].slice(0, 200),
+        })),
+      clearAutoTradeLogs: () => set({ autoTradeLogs: [] }),
       resetWorkspaceToDefaults: () => {
         const defaultLayout = createDefaultSavedLayout();
         const defaultWatchlist = createDefaultWatchlist();
@@ -3586,6 +3811,11 @@ export const useTradeStore = create<TradeStore>()(
           watchlistSortDir: 'asc',
           alerts: [],
           alertLogs: [],
+          autoTradeBots: [],
+          autoTradeLogs: [],
+          autoTradeModalOpen: false,
+          autoTradeModalDefaults: null,
+          editingAutoTradeBotId: null,
           highlightedAlertLogIds: [],
           telegramConfig: { botToken: '', chatId: '', enabled: false },
           favoriteIndicators: DEFAULT_FAVORITE_INDICATORS,

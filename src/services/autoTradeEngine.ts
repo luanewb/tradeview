@@ -1,0 +1,651 @@
+import { getSymbolInfo } from '../constants/markets';
+import { useTradeStore } from '../store/useTradeStore';
+import type {
+  AutoTradeLogEntry,
+  Candle,
+  Interval,
+  OrderSide,
+  StrategyAutoTradeBot,
+  TradingBroker,
+} from '../types/trading';
+import { computeIndicatorEvaluation } from '../utils/indicatorAlerts';
+import { formatPrice } from '../utils/indicators';
+import type { PineStrategyEvent } from '../utils/pineEngine';
+import { playChime } from '../utils/sound';
+import {
+  closeBinancePosition,
+  fetchBinanceSymbolInfo,
+  placeBinanceOrder,
+  resolveBinanceTradingSymbol,
+  roundByStep,
+} from './binanceTrade';
+import { formatTelegramAlertHtml, sendTelegramMessage } from './notifications';
+
+const MAX_CONSECUTIVE_ERRORS = 3;
+const MAX_PROCESSED_KEYS = 40;
+const inFlightBotIds = new Set<string>();
+
+function roundQtyFallback(rawQty: number, price: number): number {
+  if (!Number.isFinite(rawQty) || rawQty <= 0) return 0;
+  if (price >= 10000) return Number(rawQty.toFixed(5));
+  if (price >= 1000) return Number(rawQty.toFixed(4));
+  if (price >= 10) return Number(rawQty.toFixed(3));
+  if (price >= 1) return Number(rawQty.toFixed(2));
+  return Number(rawQty.toFixed(0));
+}
+
+function sendBotTelegram(
+  bot: StrategyAutoTradeBot,
+  payload: {
+    title: string;
+    conditionSummary: string;
+    triggerPrice: number;
+    message: string;
+    strategyAction?: 'buy' | 'sell';
+  }
+) {
+  if (!bot.notifyTelegram) return;
+  const tg = useTradeStore.getState().telegramConfig;
+  if (!tg.botToken.trim() || !tg.chatId.trim()) return;
+  const html = formatTelegramAlertHtml({
+    title: payload.title,
+    symbol: bot.symbol,
+    interval: bot.interval,
+    sourceKind: 'strategy',
+    indicatorTitle: bot.indicatorTitle,
+    conditionSummary: payload.conditionSummary,
+    triggerPrice: payload.triggerPrice,
+    message: payload.message,
+    triggeredAt: Date.now(),
+    strategyAction: payload.strategyAction,
+  });
+  void sendTelegramMessage(tg.botToken, tg.chatId, html).catch(() => null);
+}
+
+function recordLog(
+  bot: StrategyAutoTradeBot,
+  effectiveBroker: TradingBroker,
+  patch: Omit<AutoTradeLogEntry, 'id' | 'botId' | 'botName' | 'symbol' | 'interval' | 'broker' | 'marketType' | 'time'>
+) {
+  useTradeStore.getState().recordAutoTradeLog({
+    botId: bot.id,
+    botName: bot.name,
+    symbol: bot.symbol,
+    interval: bot.interval,
+    broker: effectiveBroker,
+    marketType: effectiveBroker === 'binance' ? bot.marketType : undefined,
+    time: Date.now(),
+    ...patch,
+  });
+}
+
+function handleExecutionSuccess(
+  bot: StrategyAutoTradeBot,
+  effectiveBroker: TradingBroker,
+  ev: PineStrategyEvent,
+  summary: string,
+  qty: number | undefined,
+  price: number | undefined,
+  message: string
+) {
+  const store = useTradeStore.getState();
+  const latestBot = store.autoTradeBots.find((b) => b.id === bot.id) ?? bot;
+  const now = Date.now();
+  store.updateAutoTradeBot(bot.id, {
+    consecutiveErrors: 0,
+    lastError: undefined,
+    lastSignalSummary: summary,
+    lastExecutedAt: now,
+    totalExecutions: (latestBot.totalExecutions || 0) + 1,
+  });
+  recordLog(latestBot, effectiveBroker, {
+    eventKind: ev.kind,
+    action: ev.kind.startsWith('close') ? 'close' : ev.action,
+    status: 'filled',
+    qty,
+    price,
+    comment: ev.comment,
+    message,
+  });
+  if (latestBot.notifySound) playChime('order');
+  if (latestBot.notifyToast) {
+    store.pushNotification(
+      `Auto-Trade · ${latestBot.name}`,
+      message,
+      'order'
+    );
+  }
+  sendBotTelegram(latestBot, {
+    title: `🤖 Auto-Trade: ${latestBot.name}`,
+    conditionSummary: `${summary} (${effectiveBroker === 'binance' ? `Binance ${latestBot.marketType.toUpperCase()}` : 'Paper'})`,
+    triggerPrice: price ?? ev.price,
+    message,
+    strategyAction: ev.action,
+  });
+}
+
+function handleExecutionError(
+  bot: StrategyAutoTradeBot,
+  effectiveBroker: TradingBroker,
+  ev: PineStrategyEvent,
+  errorMsg: string
+) {
+  const store = useTradeStore.getState();
+  const latestBot = store.autoTradeBots.find((b) => b.id === bot.id) ?? bot;
+  const nextErrors = (latestBot.consecutiveErrors || 0) + 1;
+  const shouldPause = nextErrors >= MAX_CONSECUTIVE_ERRORS;
+
+  recordLog(latestBot, effectiveBroker, {
+    eventKind: ev.kind,
+    action: ev.kind.startsWith('close') ? 'close' : ev.action,
+    status: 'error',
+    price: ev.price,
+    comment: ev.comment,
+    message: errorMsg,
+  });
+
+  store.updateAutoTradeBot(bot.id, {
+    consecutiveErrors: nextErrors,
+    lastError: errorMsg,
+    ...(shouldPause ? { enabled: false } : {}),
+  });
+
+  if (latestBot.notifyToast) {
+    store.pushNotification(
+      `Auto-Trade error · ${latestBot.name}`,
+      errorMsg,
+      'info'
+    );
+  }
+  sendBotTelegram(latestBot, {
+    title: `⚠️ Auto-Trade Error: ${latestBot.name}`,
+    conditionSummary: `${ev.kind} (${effectiveBroker})`,
+    triggerPrice: ev.price,
+    message: errorMsg,
+    strategyAction: ev.action,
+  });
+
+  if (shouldPause) {
+    const pauseMsg = `Auto-paused after ${MAX_CONSECUTIVE_ERRORS} consecutive errors: ${errorMsg}`;
+    recordLog(latestBot, effectiveBroker, {
+      eventKind: 'system',
+      action: 'info',
+      status: 'error',
+      message: pauseMsg,
+    });
+    if (latestBot.notifyToast) {
+      store.pushNotification(
+        `Auto-Trade paused · ${latestBot.name}`,
+        pauseMsg,
+        'info'
+      );
+    }
+    sendBotTelegram(latestBot, {
+      title: `⛔ Auto-Trade Paused: ${latestBot.name}`,
+      conditionSummary: 'Safety guard triggered',
+      triggerPrice: ev.price,
+      message: pauseMsg,
+    });
+  }
+}
+
+function isNoPositionError(msg: string): boolean {
+  const low = msg.toLowerCase();
+  return low.includes('no open position') || low.includes('position does not exist');
+}
+
+function calcEntryQty(
+  bot: StrategyAutoTradeBot,
+  effectiveBroker: TradingBroker,
+  price: number,
+  availableBalance: number
+): number {
+  if (bot.sizingMode === 'quantity') {
+    return Math.max(0, Number(bot.quantity) || 0);
+  }
+  if (!Number.isFinite(price) || price <= 0) return 0;
+  const lev =
+    effectiveBroker === 'binance' && bot.marketType === 'futures'
+      ? Math.max(1, Math.min(125, Math.round(bot.leverage || 1)))
+      : 1;
+  if (bot.sizingMode === 'margin_usd') {
+    return (Math.max(0, Number(bot.marginUsd) || 0) * lev) / price;
+  }
+  // balance_pct
+  return (Math.max(0, availableBalance) * (Math.max(0, Number(bot.balancePct) || 0) / 100) * lev) / price;
+}
+
+function calcProtectivePrices(
+  bot: StrategyAutoTradeBot,
+  side: OrderSide,
+  entryPrice: number,
+  tickSize?: string
+): { takeProfit?: number; stopLoss?: number } {
+  let takeProfit: number | undefined;
+  let stopLoss: number | undefined;
+  if (bot.useTpPct && bot.tpPct > 0 && entryPrice > 0) {
+    const raw =
+      side === 'buy'
+        ? entryPrice * (1 + bot.tpPct / 100)
+        : entryPrice * (1 - bot.tpPct / 100);
+    takeProfit = tickSize ? roundByStep(raw, tickSize, 'nearest') : raw;
+  }
+  if (bot.useSlPct && bot.slPct > 0 && entryPrice > 0) {
+    const raw =
+      side === 'buy'
+        ? entryPrice * (1 - bot.slPct / 100)
+        : entryPrice * (1 + bot.slPct / 100);
+    stopLoss = tickSize ? roundByStep(raw, tickSize, 'nearest') : raw;
+  }
+  return { takeProfit, stopLoss };
+}
+
+async function executePaperEvent(
+  bot: StrategyAutoTradeBot,
+  ev: PineStrategyEvent,
+  livePrice: number
+) {
+  const store = useTradeStore.getState();
+  const fillPrice = livePrice > 0 ? livePrice : ev.price;
+
+  if (ev.kind === 'close_long' || ev.kind === 'close_short') {
+    const targetSide: OrderSide = ev.kind === 'close_long' ? 'buy' : 'sell';
+    const matching = store.positions.filter(
+      (p) => p.symbol === bot.symbol && p.side === targetSide
+    );
+    if (matching.length === 0) {
+      recordLog(bot, 'paper', {
+        eventKind: ev.kind,
+        action: 'close',
+        status: 'skipped',
+        price: fillPrice,
+        comment: ev.comment,
+        message: `Skipped ${ev.kind}: no open paper ${targetSide === 'buy' ? 'LONG' : 'SHORT'} position`,
+      });
+      return;
+    }
+    let totalClosed = 0;
+    for (const pos of matching) {
+      store.closePosition(pos.id, fillPrice, 'manual');
+      totalClosed += pos.qty;
+    }
+    handleExecutionSuccess(
+      bot,
+      'paper',
+      ev,
+      `CLOSE ${targetSide === 'buy' ? 'LONG' : 'SHORT'}`,
+      totalClosed,
+      fillPrice,
+      `[Paper] Closed ${targetSide === 'buy' ? 'LONG' : 'SHORT'} ${totalClosed} ${bot.symbol} @ ${formatPrice(fillPrice, bot.symbol)} (${ev.comment})`
+    );
+    return;
+  }
+
+  // Entry event
+  const side: OrderSide = ev.kind === 'entry_long' ? 'buy' : 'sell';
+  const oppSide: OrderSide = side === 'buy' ? 'sell' : 'buy';
+  const oppPositions = store.positions.filter(
+    (p) => p.symbol === bot.symbol && p.side === oppSide
+  );
+  for (const pos of oppPositions) {
+    store.closePosition(pos.id, fillPrice, 'manual');
+  }
+
+  const rawQty = calcEntryQty(bot, 'paper', fillPrice, store.balance);
+  const qty = bot.sizingMode === 'quantity' ? rawQty : roundQtyFallback(rawQty, fillPrice);
+  if (!Number.isFinite(qty) || qty <= 0) {
+    handleExecutionError(bot, 'paper', ev, 'Calculated order quantity is 0. Check sizing settings.');
+    return;
+  }
+
+  const { takeProfit, stopLoss } = calcProtectivePrices(bot, side, fillPrice);
+  store.placeOrder({
+    symbol: bot.symbol,
+    side,
+    type: 'market',
+    qty,
+    price: fillPrice,
+    takeProfit,
+    stopLoss,
+    openBottomPanel: false,
+  });
+
+  const sideLabel = side === 'buy' ? 'LONG' : 'SHORT';
+  const tpSlBits: string[] = [];
+  if (takeProfit) tpSlBits.push(`TP ${formatPrice(takeProfit, bot.symbol)}`);
+  if (stopLoss) tpSlBits.push(`SL ${formatPrice(stopLoss, bot.symbol)}`);
+  handleExecutionSuccess(
+    bot,
+    'paper',
+    ev,
+    `OPEN ${sideLabel}`,
+    qty,
+    fillPrice,
+    `[Paper] Opened ${sideLabel} ${qty} ${bot.symbol} @ ${formatPrice(fillPrice, bot.symbol)}${tpSlBits.length ? ` • ${tpSlBits.join(' / ')}` : ''} (${ev.comment})`
+  );
+}
+
+async function executeBinanceEvent(
+  bot: StrategyAutoTradeBot,
+  ev: PineStrategyEvent,
+  livePrice: number
+) {
+  const store = useTradeStore.getState();
+  let cfg = store.binanceConfig;
+  if (!cfg) {
+    cfg = await store.loadBinanceConfig().catch(() => null);
+  }
+  if (!cfg?.configured) {
+    handleExecutionError(bot, 'binance', ev, 'Binance API is not configured. Open API Settings.');
+    return;
+  }
+
+  const resolved = resolveBinanceTradingSymbol(bot.symbol);
+  if (!resolved.supported) {
+    handleExecutionError(bot, 'binance', ev, resolved.reason);
+    return;
+  }
+  const binanceSym = resolved.binanceSymbol;
+  const market = bot.marketType;
+
+  if (market === 'spot' && (ev.kind === 'entry_short' || ev.kind === 'close_short')) {
+    recordLog(bot, 'binance', {
+      eventKind: ev.kind,
+      action: 'info',
+      status: 'skipped',
+      price: ev.price,
+      comment: ev.comment,
+      message: 'Skipped SHORT signal on Binance Spot market.',
+    });
+    return;
+  }
+
+  const filters = await fetchBinanceSymbolInfo(binanceSym, market, cfg.mode);
+  const refPrice = filters.markPrice && filters.markPrice > 0 ? filters.markPrice : livePrice > 0 ? livePrice : ev.price;
+
+  // Close event
+  if (ev.kind === 'close_long' || ev.kind === 'close_short') {
+    if (market === 'futures') {
+      const targetPosSide = ev.kind === 'close_long' ? 'LONG' : 'SHORT';
+      const dualSide = store.binanceAccount?.dualSidePosition ?? false;
+      try {
+        await closeBinancePosition({
+          symbol: binanceSym,
+          positionSide: dualSide ? targetPosSide : undefined,
+          cancelOpenOrders: true,
+        });
+        void store.refreshBinanceAccount(binanceSym, { force: true });
+        handleExecutionSuccess(
+          bot,
+          'binance',
+          ev,
+          `CLOSE ${targetPosSide}`,
+          undefined,
+          refPrice,
+          `[Binance ${cfg.mode === 'mainnet' ? 'LIVE' : 'TEST'}] Closed ${targetPosSide} ${binanceSym} (${ev.comment})`
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to close Binance Futures position';
+        if (isNoPositionError(msg)) {
+          recordLog(bot, 'binance', {
+            eventKind: ev.kind,
+            action: 'close',
+            status: 'skipped',
+            price: refPrice,
+            comment: ev.comment,
+            message: `Skipped ${ev.kind}: no open Binance Futures ${targetPosSide} position`,
+          });
+          return;
+        }
+        handleExecutionError(bot, 'binance', ev, msg);
+      }
+      return;
+    }
+
+    // Binance Spot close_long -> sell free base balance
+    const acct = await store.refreshBinanceAccount(binanceSym, { force: true });
+    const symInfo = getSymbolInfo(bot.symbol);
+    const baseAsset = symInfo.baseAsset.toUpperCase();
+    const bal = acct?.balances.find((b) => b.asset.toUpperCase() === baseAsset);
+    const freeQty = bal ? bal.free : 0;
+    const sellQty = roundByStep(freeQty, filters.stepSize, 'floor');
+    if (sellQty <= 0 || sellQty < filters.minQty || sellQty * refPrice < filters.minNotional) {
+      recordLog(bot, 'binance', {
+        eventKind: ev.kind,
+        action: 'close',
+        status: 'skipped',
+        price: refPrice,
+        comment: ev.comment,
+        message: `Skipped Spot sell: available ${baseAsset} (${freeQty}) is below min order size`,
+      });
+      return;
+    }
+    const res = await placeBinanceOrder({
+      symbol: binanceSym,
+      market: 'spot',
+      side: 'SELL',
+      type: 'MARKET',
+      quantity: sellQty,
+    });
+    void store.refreshBinanceAccount(binanceSym, { force: true });
+    handleExecutionSuccess(
+      bot,
+      'binance',
+      ev,
+      'CLOSE SPOT LONG',
+      res.quantity,
+      res.price,
+      `[Binance ${res.mode === 'mainnet' ? 'LIVE' : 'TEST'} SPOT] Sold ${res.quantity} ${binanceSym} @ ${formatPrice(res.price, bot.symbol)} (${ev.comment})`
+    );
+    return;
+  }
+
+  // Entry event
+  const side: OrderSide = ev.kind === 'entry_long' ? 'buy' : 'sell';
+  const oppPosSide = side === 'buy' ? 'SHORT' : 'LONG';
+
+  // Auto-reverse on Futures if an opposite position is open
+  if (market === 'futures') {
+    const dualSide = store.binanceAccount?.dualSidePosition ?? false;
+    const hasKnownOpposite = store.binanceAccount?.positions.some(
+      (p) =>
+        p.symbol === binanceSym &&
+        ((side === 'buy' && p.side === 'sell') || (side === 'sell' && p.side === 'buy'))
+    );
+    if (hasKnownOpposite) {
+      try {
+        await closeBinancePosition({
+          symbol: binanceSym,
+          positionSide: dualSide ? oppPosSide : undefined,
+          cancelOpenOrders: true,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (!isNoPositionError(msg)) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  let availableBalance = store.binanceAccount?.availableBalance ?? 0;
+  if (
+    bot.sizingMode === 'balance_pct' &&
+    (!store.binanceAccount || store.binanceAccount.market !== market)
+  ) {
+    const acct = await store.refreshBinanceAccount(binanceSym, { force: true });
+    availableBalance = acct?.availableBalance ?? 0;
+  }
+
+  const rawQty = calcEntryQty(bot, 'binance', refPrice, availableBalance);
+  const qty = roundByStep(rawQty, filters.stepSize, 'floor');
+  if (!Number.isFinite(qty) || qty <= 0 || qty < filters.minQty) {
+    handleExecutionError(
+      bot,
+      'binance',
+      ev,
+      `Qty ${qty} is below minimum lot ${filters.minQty} (${binanceSym}).`
+    );
+    return;
+  }
+  if (refPrice > 0 && qty * refPrice < filters.minNotional) {
+    handleExecutionError(
+      bot,
+      'binance',
+      ev,
+      `Order notional $${(qty * refPrice).toFixed(2)} is below min notional $${filters.minNotional}.`
+    );
+    return;
+  }
+
+  const { takeProfit, stopLoss } = calcProtectivePrices(bot, side, refPrice, filters.tickSize);
+  const res = await placeBinanceOrder({
+    symbol: binanceSym,
+    market,
+    side: side === 'buy' ? 'BUY' : 'SELL',
+    type: 'MARKET',
+    quantity: qty,
+    takeProfit,
+    stopLoss,
+    leverage: market === 'futures' ? bot.leverage : undefined,
+    marginType: market === 'futures' ? bot.marginType : undefined,
+    workingType: market === 'futures' ? bot.workingType : undefined,
+  });
+  void store.refreshBinanceAccount(binanceSym, { force: true });
+
+  const sideLabel = side === 'buy' ? 'LONG' : 'SHORT';
+  const envLabel = res.mode === 'mainnet' ? 'LIVE' : 'TEST';
+  const tpSlBits: string[] = [];
+  if (takeProfit) tpSlBits.push(res.tpOrder ? `TP ${formatPrice(takeProfit, bot.symbol)}` : 'TP ✕');
+  if (stopLoss) tpSlBits.push(res.slOrder ? `SL ${formatPrice(stopLoss, bot.symbol)}` : 'SL ✕');
+  handleExecutionSuccess(
+    bot,
+    'binance',
+    ev,
+    `OPEN ${sideLabel}`,
+    res.quantity,
+    res.price,
+    `[Binance ${envLabel} ${market.toUpperCase()}] Opened ${sideLabel} ${res.quantity} ${binanceSym} @ ${formatPrice(res.price, bot.symbol)}${tpSlBits.length ? ` • ${tpSlBits.join(' / ')}` : ''} (${ev.comment})`
+  );
+}
+
+export async function evaluateAndExecuteAutoTradeBots(
+  symbol: string,
+  interval: Interval,
+  candles: Candle[],
+  isBarClose: boolean
+): Promise<void> {
+  if (candles.length < 2) return;
+  const upperSym = symbol.toUpperCase();
+  const state = useTradeStore.getState();
+  const candidates = state.autoTradeBots.filter(
+    (b) => b.enabled && b.symbol === upperSym && b.interval === interval
+  );
+  if (candidates.length === 0) return;
+
+  for (const bot of candidates) {
+    if (inFlightBotIds.has(bot.id)) continue;
+    if (bot.timing === 'on_bar_close' && !isBarClose) continue;
+
+    const evalIdx =
+      bot.timing === 'on_bar_close' || isBarClose ? candles.length - 2 : candles.length - 1;
+    if (evalIdx < 1) continue;
+
+    const evalBar = candles[evalIdx];
+    const minBarTime = bot.lastProcessedBarTime ?? 0;
+    if (evalBar.time < minBarTime) continue;
+    if (bot.timing === 'on_bar_close' && bot.lastProcessedBarTime === evalBar.time) continue;
+
+    const evalRes = computeIndicatorEvaluation(bot.indicatorSnapshot, candles, {
+      symbol: upperSym,
+      interval,
+    });
+    const barEvents = evalRes.strategyEvents.filter((e) => e.time === evalBar.time);
+    if (barEvents.length === 0) continue;
+
+    const seenKeys = new Set(bot.processedEventKeys ?? []);
+    const lastIdxOnSameBar =
+      bot.lastProcessedBarTime === evalBar.time && bot.lastProcessedEventKey
+        ? Number(bot.lastProcessedEventKey.split(':')[1])
+        : NaN;
+
+    const freshEvents = barEvents.filter((ev) => {
+      if (seenKeys.has(ev.eventKey)) return false;
+      if (bot.lastProcessedEventKey && ev.eventKey === bot.lastProcessedEventKey) return false;
+      if (Number.isFinite(lastIdxOnSameBar)) {
+        const curIdx = Number(ev.eventKey.split(':')[1]);
+        if (Number.isFinite(curIdx) && curIdx <= lastIdxOnSameBar) return false;
+      }
+      return true;
+    });
+
+    if (freshEvents.length === 0) continue;
+
+    // Immediately advance cursor before awaiting broker API calls to prevent duplicate orders
+    const nextKeys = [
+      ...(bot.processedEventKeys ?? []),
+      ...freshEvents.map((e) => e.eventKey),
+    ].slice(-MAX_PROCESSED_KEYS);
+    const lastFresh = freshEvents[freshEvents.length - 1];
+    state.updateAutoTradeBot(bot.id, {
+      lastProcessedBarTime: evalBar.time,
+      lastProcessedEventKey: lastFresh.eventKey,
+      processedEventKeys: nextKeys,
+    });
+
+    inFlightBotIds.add(bot.id);
+    try {
+      const livePrice =
+        useTradeStore.getState().tickers[upperSym]?.price ??
+        candles[candles.length - 1]?.close ??
+        evalBar.close;
+
+      for (const ev of freshEvents) {
+        const latestState = useTradeStore.getState();
+        const latestBot = latestState.autoTradeBots.find((b) => b.id === bot.id);
+        if (!latestBot || !latestBot.enabled) break;
+
+        const effectiveBroker: TradingBroker = latestState.isAdminSession
+          ? latestBot.broker
+          : 'paper';
+
+        // Direction filter applies to entry orders
+        if (ev.kind === 'entry_long' && latestBot.direction === 'short_only') {
+          recordLog(latestBot, effectiveBroker, {
+            eventKind: ev.kind,
+            action: 'buy',
+            status: 'skipped',
+            price: livePrice,
+            comment: ev.comment,
+            message: 'Skipped LONG entry (bot set to Short Only)',
+          });
+          continue;
+        }
+        if (ev.kind === 'entry_short' && latestBot.direction === 'long_only') {
+          recordLog(latestBot, effectiveBroker, {
+            eventKind: ev.kind,
+            action: 'sell',
+            status: 'skipped',
+            price: livePrice,
+            comment: ev.comment,
+            message: 'Skipped SHORT entry (bot set to Long Only)',
+          });
+          continue;
+        }
+
+        try {
+          if (effectiveBroker === 'binance') {
+            await executeBinanceEvent(latestBot, ev, livePrice);
+          } else {
+            await executePaperEvent(latestBot, ev, livePrice);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Auto-trade execution failed';
+          handleExecutionError(latestBot, effectiveBroker, ev, msg);
+        }
+      }
+    } finally {
+      inFlightBotIds.delete(bot.id);
+    }
+  }
+}

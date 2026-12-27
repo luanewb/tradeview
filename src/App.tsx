@@ -12,6 +12,7 @@ import { AlertModal } from './components/Modals/AlertModal';
 import { AlertPopupModal } from './components/Modals/AlertPopupModal';
 import { ApiSettingsModal } from './components/Modals/ApiSettingsModal';
 import { AuthModal } from './components/Modals/AuthModal';
+import { AutoTradeModal } from './components/Modals/AutoTradeModal';
 import { DrawingSettingsModal } from './components/Modals/DrawingSettingsModal';
 import { IndicatorsModal } from './components/Modals/IndicatorsModal';
 import { IndicatorSettingsModal } from './components/Modals/IndicatorSettingsModal';
@@ -27,6 +28,7 @@ import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { MultiChartGrid } from './components/Workspace/MultiChartGrid';
 import { INTERVAL_SECONDS } from './constants/defaults';
 import { fetch24hTickers, fetchExchangeSymbols, fetchKlines, klineWS, tickerWS } from './services/binance';
+import { evaluateAndExecuteAutoTradeBots } from './services/autoTradeEngine';
 import { isApplyingRemoteSnapshot } from './services/accountSync';
 import { useAuthStore } from './store/useAuthStore';
 import { extractPersistedTradeSnapshot, getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
@@ -57,6 +59,7 @@ export const App: React.FC = () => {
     openAlertModal,
     activeAlertSymbolsKey,
     activeBgIndicatorAlertStreamsKey,
+    activeAutoTradeSymbolsKey,
   } = useTradeStore(
     useShallow((s) => ({
       theme: s.theme,
@@ -80,12 +83,20 @@ export const App: React.FC = () => {
       )
         .sort()
         .join(','),
+      activeAutoTradeSymbolsKey: Array.from(
+        new Set(s.autoTradeBots.filter((b) => b.enabled).map((b) => b.symbol))
+      )
+        .sort()
+        .join(','),
       activeBgIndicatorAlertStreamsKey: Array.from(
-        new Set(
-          s.alerts
+        new Set([
+          ...s.alerts
             .filter((a) => a.active && isIndicatorOrStrategyAlert(a) && a.interval)
-            .map((a) => `${a.symbol}:${a.interval}`)
-        )
+            .map((a) => `${a.symbol}:${a.interval}`),
+          ...s.autoTradeBots
+            .filter((b) => b.enabled)
+            .map((b) => `${b.symbol}:${b.interval}`),
+        ])
       )
         .sort()
         .join(','),
@@ -106,9 +117,10 @@ export const App: React.FC = () => {
           ...watchlistSymbols,
           ...panes.map((p) => p.symbol),
           ...(activeAlertSymbolsKey ? activeAlertSymbolsKey.split(',') : []),
+          ...(activeAutoTradeSymbolsKey ? activeAutoTradeSymbolsKey.split(',') : []),
         ])
       ),
-    [watchlistSymbols, paneSymbolsKey, activeAlertSymbolsKey]
+    [watchlistSymbols, paneSymbolsKey, activeAlertSymbolsKey, activeAutoTradeSymbolsKey]
   );
   const subscribedKey = subscribedSymbols.join(',');
 
@@ -196,6 +208,7 @@ export const App: React.FC = () => {
         if (isBarClose || now - lastEval >= 2000) {
           lastEval = now;
           useTradeStore.getState().evaluateIndicatorAlertsForCandles(sym, tf, candles, isBarClose);
+          void evaluateAndExecuteAutoTradeBots(sym, tf, candles, isBarClose);
         }
       });
       unsubs.push(unsub);
@@ -352,6 +365,7 @@ export const App: React.FC = () => {
         useAuthStore.getState().closeAuthModal();
         useAuthStore.getState().setChangePasswordModalOpen(false);
         useTradeStore.getState().closeAlertModal();
+        useTradeStore.getState().closeAutoTradeModal();
         useTradeStore.getState().clearAlertPopups();
         useTradeStore.getState().setSelectedDrawingId(null);
         return;
@@ -444,6 +458,7 @@ export const App: React.FC = () => {
           state.symbolSearchOpen ||
           state.indicatorsModalOpen ||
           state.alertModalOpen ||
+          state.autoTradeModalOpen ||
           state.watchlistManagerOpen ||
           state.layoutManagerOpen ||
           state.apiSettingsModalOpen ||
@@ -573,6 +588,7 @@ export const App: React.FC = () => {
       <IndicatorsModal />
       <IndicatorSettingsModal />
       <AlertModal />
+      <AutoTradeModal />
       <DrawingSettingsModal />
       <WatchlistManagerModal />
       <LayoutManagerModal />
