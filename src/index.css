@@ -2,6 +2,10 @@
 
 :root,
 [data-theme="dark"] {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
   --tv-bg-canvas: #131722;
   --tv-bg-panel: #000000;
   --tv-bg-elevated: #131313;
@@ -92,6 +96,8 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
   background-color: var(--tv-gutter);
   color: var(--tv-text-primary);
   font-family: -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif;
@@ -101,6 +107,14 @@ body,
   font-feature-settings: "tnum" on, "lnum" on;
   -webkit-font-smoothing: antialiased;
   user-select: none;
+}
+
+@media (max-width: 767px) {
+  html,
+  body,
+  #root {
+    background-color: var(--tv-bg-panel);
+  }
 }
 
 input,

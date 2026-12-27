@@ -1000,36 +1000,41 @@ function getDrawingBodyHitDistance(
   candles: Candle[],
   stepSec: number,
   width: number,
-  height: number
+  height: number,
+  hitMargin = 8
 ): number | null {
   if (coords.length === 0) return null;
+  const lineTol = Math.max(7, hitMargin);
+  const wideTol = Math.max(8, hitMargin);
+  const fineTol = Math.max(6, hitMargin);
+  const rectPad = Math.max(4, Math.round(hitMargin * 0.5));
 
   if (d.tool === 'hline') {
     const dist = Math.abs(y - coords[0].y);
-    return dist <= 7 ? dist : null;
+    return dist <= lineTol ? dist : null;
   }
   if (d.tool === 'hray') {
     const p = coords[0];
-    if (x < p.x - 6) return null;
+    if (x < p.x - fineTol) return null;
     const dist = Math.abs(y - p.y);
-    return dist <= 7 ? dist : null;
+    return dist <= lineTol ? dist : null;
   }
   if (d.tool === 'vline') {
     const dist = Math.abs(x - coords[0].x);
-    return dist <= 7 ? dist : null;
+    return dist <= lineTol ? dist : null;
   }
   if (d.tool === 'crossline') {
     const p = coords[0];
     const dist = Math.min(Math.abs(y - p.y), Math.abs(x - p.x));
-    return dist <= 7 ? dist : null;
+    return dist <= lineTol ? dist : null;
   }
   if (d.tool === 'arrow_mark_up') {
     const p = coords[0];
-    return pointInRect(x, y, p.x - 12, p.y - 2, 24, 30) ? 1 : null;
+    return pointInRect(x, y, p.x - 12 - rectPad, p.y - 2 - rectPad, 24 + rectPad * 2, 30 + rectPad * 2) ? 1 : null;
   }
   if (d.tool === 'arrow_mark_down') {
     const p = coords[0];
-    return pointInRect(x, y, p.x - 12, p.y - 28, 24, 30) ? 1 : null;
+    return pointInRect(x, y, p.x - 12 - rectPad, p.y - 28 - rectPad, 24 + rectPad * 2, 30 + rectPad * 2) ? 1 : null;
   }
   if (d.tool === 'text') {
     const p = coords[0];
@@ -1037,14 +1042,14 @@ function getDrawingBodyHitDistance(
     const fontSize = d.fontSize ?? 12;
     const w = Math.max(44, textVal.length * (fontSize * 0.62) + 14);
     const h = fontSize + 10;
-    return pointInRect(x, y, p.x - 4, p.y - fontSize - 4, w, h) ? 0 : null;
+    return pointInRect(x, y, p.x - 4 - rectPad, p.y - fontSize - 4 - rectPad, w + rectPad * 2, h + rectPad * 2) ? 0 : null;
   }
 
   if (coords.length < 2) return null;
   const required = getRequiredPointCount(d.tool);
   if (required === 3 && coords.length < 3) {
     const dist = distToSegment(x, y, coords[0].x, coords[0].y, coords[1].x, coords[1].y);
-    return dist <= 7 ? dist : null;
+    return dist <= lineTol ? dist : null;
   }
 
   const [p1, p2] = coords;
@@ -1060,7 +1065,7 @@ function getDrawingBodyHitDistance(
     const extRight = d.tool === 'ray' || d.tool === 'extended' || Boolean(d.extendRight);
     const ext = extendLine(p1, p2, width, height, extLeft, extRight);
     const dist = distToSegment(x, y, ext.x1, ext.y1, ext.x2, ext.y2);
-    return dist <= 7 ? dist : null;
+    return dist <= lineTol ? dist : null;
   }
 
   if (d.tool === 'long_position' || d.tool === 'short_position') {
@@ -1134,7 +1139,7 @@ function getDrawingBodyHitDistance(
         distToSegment(x, y, coords[i].x, coords[i].y, coords[i + 1].x, coords[i + 1].y)
       );
     }
-    const threshold = Math.max(8, d.lineWidth / 2 + 4);
+    const threshold = Math.max(wideTol, d.lineWidth / 2 + 4);
     return best <= threshold ? best : null;
   }
 
@@ -1143,7 +1148,7 @@ function getDrawingBodyHitDistance(
     const extRight = d.tool === 'arrow' && Boolean(d.extendRight);
     const ext = extendLine(p1, p2, width, height, extLeft, extRight);
     const dist = distToSegment(x, y, ext.x1, ext.y1, ext.x2, ext.y2);
-    return dist <= 8 ? dist : null;
+    return dist <= wideTol ? dist : null;
   }
 
   if (d.tool === 'rotated_rectangle') {
@@ -1156,14 +1161,14 @@ function getDrawingBodyHitDistance(
       const b = corners[(i + 1) % 4];
       best = Math.min(best, distToSegment(x, y, a.x, a.y, b.x, b.y));
     }
-    return best <= 7 ? best : null;
+    return best <= lineTol ? best : null;
   }
 
   if (d.tool === 'circle') {
     const r = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     const dist = Math.hypot(x - p1.x, y - p1.y);
-    if (dist <= r + 6) {
-      return Math.abs(dist - r) <= 7 ? Math.abs(dist - r) : 3;
+    if (dist <= r + lineTol) {
+      return Math.abs(dist - r) <= lineTol ? Math.abs(dist - r) : 3;
     }
     return null;
   }
@@ -1172,7 +1177,7 @@ function getDrawingBodyHitDistance(
     const { cx, cy, rx, ry, angle } = getEllipseParams(p1, p2, coords[2]);
     if (rx < 2 || ry < 2) {
       const dist = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
-      return dist <= 7 ? dist : null;
+      return dist <= lineTol ? dist : null;
     }
     const cos = Math.cos(-angle);
     const sin = Math.sin(-angle);
@@ -1195,7 +1200,7 @@ function getDrawingBodyHitDistance(
       distToSegment(x, y, p2.x, p2.y, p3.x, p3.y),
       distToSegment(x, y, p3.x, p3.y, p1.x, p1.y)
     );
-    return edgeDist <= 7 ? edgeDist : null;
+    return edgeDist <= lineTol ? edgeDist : null;
   }
 
   if (d.tool === 'path' || d.tool === 'polyline') {
@@ -1215,7 +1220,7 @@ function getDrawingBodyHitDistance(
         distToSegment(x, y, coords[coords.length - 1].x, coords[coords.length - 1].y, coords[0].x, coords[0].y)
       );
     }
-    return best <= 7 ? best : null;
+    return best <= lineTol ? best : null;
   }
 
   if (d.tool === 'arc') {
@@ -1230,7 +1235,7 @@ function getDrawingBodyHitDistance(
         distToSegment(x, y, sampled[i].x, sampled[i].y, sampled[i + 1].x, sampled[i + 1].y)
       );
     }
-    return best <= 7 ? best : null;
+    return best <= lineTol ? best : null;
   }
 
   if (d.tool === 'curve') {
@@ -1244,7 +1249,7 @@ function getDrawingBodyHitDistance(
         distToSegment(x, y, sampled[i].x, sampled[i].y, sampled[i + 1].x, sampled[i + 1].y)
       );
     }
-    return best <= 8 ? best : null;
+    return best <= wideTol ? best : null;
   }
 
   if (d.tool === 'double_curve') {
@@ -1264,7 +1269,7 @@ function getDrawingBodyHitDistance(
         distToSegment(x, y, sampled[i].x, sampled[i].y, sampled[i + 1].x, sampled[i + 1].y)
       );
     }
-    return best <= 8 ? best : null;
+    return best <= wideTol ? best : null;
   }
 
   if (d.tool === 'rectangle' || d.tool === 'measure' || d.tool === 'date_range') {
@@ -1272,7 +1277,7 @@ function getDrawingBodyHitDistance(
     const ry = Math.min(p1.y, p2.y);
     const rw = Math.max(2, Math.abs(p2.x - p1.x));
     const rh = Math.max(2, Math.abs(p2.y - p1.y));
-    return pointInRect(x, y, rx - 4, ry - 4, rw + 8, rh + 8) ? 2 : null;
+    return pointInRect(x, y, rx - rectPad, ry - rectPad, rw + rectPad * 2, rh + rectPad * 2) ? 2 : null;
   }
 
   if (d.tool === 'fibonacci') {
@@ -1283,7 +1288,7 @@ function getDrawingBodyHitDistance(
     const rh = Math.max(12, Math.abs(p2.y - p1.y));
     if (pointInRect(x, y, xStart, ry, w, rh)) return 3;
     const dLine = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
-    return dLine <= 7 ? dLine : null;
+    return dLine <= lineTol ? dLine : null;
   }
 
   if (d.tool === 'fib_extension') {
@@ -1296,7 +1301,7 @@ function getDrawingBodyHitDistance(
     const basePrice = d.points[2].price;
     const xStart = d.extendLeft ? 0 : Math.min(p2.x, p3.x);
     const xEnd = d.extendRight ? width : Math.max(p2.x, p3.x, Math.min(p2.x, p3.x) + 180);
-    if (x >= xStart - 4 && x <= xEnd + 4) {
+    if (x >= xStart - rectPad && x <= xEnd + rectPad) {
       const levels = getActiveLevels(d);
       for (const fib of levels) {
         const ly = series.priceToCoordinate(basePrice + priceDiff * fib.level);
@@ -1305,7 +1310,7 @@ function getDrawingBodyHitDistance(
         }
       }
     }
-    return best <= 7 ? best : null;
+    return best <= lineTol ? best : null;
   }
 
   if (d.tool === 'fib_channel') {
@@ -1326,12 +1331,12 @@ function getDrawingBodyHitDistance(
       const seg = extendSegment(a, b, width, height, Boolean(d.extendLeft), Boolean(d.extendRight));
       best = Math.min(best, distToSegment(x, y, seg.x1, seg.y1, seg.x2, seg.y2));
     }
-    return best <= 7 ? best : null;
+    return best <= lineTol ? best : null;
   }
 
   if (d.tool === 'fib_timezone') {
     let best = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
-    if (best <= 8) return best;
+    if (best <= wideTol) return best;
     const dt = d.points[1].time - d.points[0].time;
     const levels = getActiveLevels(d);
     for (const fib of levels) {
@@ -1341,7 +1346,7 @@ function getDrawingBodyHitDistance(
         best = Math.min(best, Math.abs(x - lx));
       }
     }
-    return best <= 6 ? best : null;
+    return best <= fineTol ? best : null;
   }
 
   if (d.tool === 'fib_speed_fan') {
@@ -1351,7 +1356,7 @@ function getDrawingBodyHitDistance(
     const rh = Math.max(4, Math.abs(p2.y - p1.y));
     if (pointInRect(x, y, rx, ry, rw, rh)) return 3;
     const dLine = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
-    return dLine <= 7 ? dLine : null;
+    return dLine <= lineTol ? dLine : null;
   }
 
   if (d.tool === 'fib_trend_time') {
@@ -1360,7 +1365,7 @@ function getDrawingBodyHitDistance(
       distToSegment(x, y, p1.x, p1.y, p2.x, p2.y),
       distToSegment(x, y, p2.x, p2.y, p3.x, p3.y)
     );
-    if (best <= 7) return best;
+    if (best <= lineTol) return best;
     const dt = d.points[1].time - d.points[0].time;
     const levels = getActiveLevels(d);
     for (const fib of levels) {
@@ -1370,20 +1375,20 @@ function getDrawingBodyHitDistance(
         best = Math.min(best, Math.abs(x - lx));
       }
     }
-    return best <= 6 ? best : null;
+    return best <= fineTol ? best : null;
   }
 
   if (d.tool === 'fib_circles') {
     const dLine = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
-    if (dLine <= 8) return dLine;
+    if (dLine <= wideTol) return dLine;
     const baseR = Math.hypot(p2.x - p1.x, p2.y - p1.y);
     const ringDist = Math.abs(Math.hypot(x - p1.x, y - p1.y) - Math.min(baseR, 300));
-    return ringDist <= 7 ? ringDist : null;
+    return ringDist <= lineTol ? ringDist : null;
   }
 
   if (d.tool === 'fib_spiral') {
     let best = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
-    if (best <= 8) return best;
+    if (best <= wideTol) return best;
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
     const r0 = Math.max(4, Math.hypot(dx, dy));
@@ -1398,16 +1403,16 @@ function getDrawingBodyHitDistance(
       const cur = { x: p1.x + r * Math.cos(angle), y: p1.y + r * Math.sin(angle) };
       if (prev) {
         best = Math.min(best, distToSegment(x, y, prev.x, prev.y, cur.x, cur.y));
-        if (best <= 8) return best;
+        if (best <= wideTol) return best;
       }
       prev = cur;
     }
-    return best <= 8 ? best : null;
+    return best <= wideTol ? best : null;
   }
 
   if (d.tool === 'fib_arcs') {
     let best = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
-    if (best <= 8) return best;
+    if (best <= wideTol) return best;
     const center = d.reverse ? p1 : p2;
     const target = d.reverse ? p2 : p1;
     const baseR = Math.hypot(target.x - center.x, target.y - center.y);
@@ -1422,7 +1427,7 @@ function getDrawingBodyHitDistance(
         best = Math.min(best, Math.abs(ptDist - r));
       }
     }
-    return best <= 7 ? best : null;
+    return best <= lineTol ? best : null;
   }
 
   if (d.tool === 'fib_wedge' || d.tool === 'pitchfan') {
@@ -1433,7 +1438,7 @@ function getDrawingBodyHitDistance(
       distToSegment(x, y, p1.x, p1.y, p3.x, p3.y),
       distToSegment(x, y, p2.x, p2.y, p3.x, p3.y)
     );
-    return edgeDist <= 7 ? edgeDist : null;
+    return edgeDist <= lineTol ? edgeDist : null;
   }
 
   if (d.tool === 'gann_box' || d.tool === 'gann_square') {
@@ -1457,7 +1462,7 @@ function getDrawingBodyHitDistance(
 
   if (d.tool === 'gann_fan') {
     let best = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
-    if (best <= 8) return best;
+    if (best <= wideTol) return best;
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
     if (Math.hypot(dx, dy) >= 1) {
@@ -1467,7 +1472,7 @@ function getDrawingBodyHitDistance(
         best = Math.min(best, distToSegment(x, y, p1.x, p1.y, far.x, far.y));
       }
     }
-    return best <= 6 ? best : null;
+    return best <= fineTol ? best : null;
   }
 
   return null;
@@ -1485,9 +1490,22 @@ export function hitTestDrawings(
     stepSec: number;
     width: number;
     height: number;
+    hitRadius?: number;
+    handleRadius?: number;
   }
 ): DrawingHitResult | null {
-  const { drawings, selectedDrawingId, chart, series, candles, stepSec, width, height } = params;
+  const {
+    drawings,
+    selectedDrawingId,
+    chart,
+    series,
+    candles,
+    stepSec,
+    width,
+    height,
+    hitRadius = 8,
+    handleRadius = 8,
+  } = params;
   if (candles.length === 0) return null;
 
   // 1. Check anchor handles of the currently selected drawing first
@@ -1505,7 +1523,7 @@ export function hitTestDrawings(
       let bestHandle: { handle: HandlePos; dist: number } | null = null;
       for (const h of handles) {
         const dist = Math.hypot(x - h.x, y - h.y);
-        if (dist <= 8 && (!bestHandle || dist < bestHandle.dist)) {
+        if (dist <= handleRadius && (!bestHandle || dist < bestHandle.dist)) {
           bestHandle = { handle: h, dist };
         }
       }
@@ -1532,7 +1550,7 @@ export function hitTestDrawings(
     let bestHandle: { handle: HandlePos; dist: number } | null = null;
     for (const h of handles) {
       const dist = Math.hypot(x - h.x, y - h.y);
-      if (dist <= 8 && (!bestHandle || dist < bestHandle.dist)) {
+      if (dist <= handleRadius && (!bestHandle || dist < bestHandle.dist)) {
         bestHandle = { handle: h, dist };
       }
     }
@@ -1562,7 +1580,8 @@ export function hitTestDrawings(
       candles,
       stepSec,
       width,
-      height
+      height,
+      hitRadius
     );
     if (dist !== null) {
       return {
@@ -1855,13 +1874,14 @@ export function computeDrawingAlertBadges(params: {
 export function hitTestAlertBadges(
   x: number,
   y: number,
-  badges: AlertBadgeLayout[]
+  badges: AlertBadgeLayout[],
+  extraRadius = 4
 ): AlertBadgeLayout | null {
   let best: { badge: AlertBadgeLayout; dist: number } | null = null;
   for (let i = badges.length - 1; i >= 0; i--) {
     const badge = badges[i];
     const dist = Math.hypot(x - badge.x, y - badge.y);
-    if (dist <= badge.radius + 4 && (!best || dist < best.dist)) {
+    if (dist <= badge.radius + extraRadius && (!best || dist < best.dist)) {
       best = { badge, dist };
     }
   }

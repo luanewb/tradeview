@@ -27,7 +27,11 @@ const BUILTIN_STRATEGY_TYPES = new Set([
   'STRAT_BB',
 ]);
 
-export const TradingPanel: React.FC = () => {
+interface TradingPanelProps {
+  mobileFullHeight?: boolean;
+}
+
+export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = false }) => {
   const {
     bottomPanelOpen,
     setBottomPanelOpen,
@@ -271,22 +275,27 @@ export const TradingPanel: React.FC = () => {
       : '#F59E0B'
     : '#787B86';
 
+  const effectiveOpen = mobileFullHeight ? true : bottomPanelOpen;
+
   return (
     <section
-      className="relative flex w-full shrink-0 flex-col overflow-hidden"
+      className={`relative flex w-full shrink-0 flex-col overflow-hidden ${mobileFullHeight ? 'h-full' : ''}`}
       style={{
-        height: bottomPanelOpen
+        height: mobileFullHeight
+          ? '100%'
+          : bottomPanelOpen
           ? isMaximized
             ? 'calc(100dvh - 76px)'
             : `${bottomPanelHeight}px`
           : '38px',
-        maxHeight: bottomPanelOpen && !isMaximized ? 'min(65dvh, 100%)' : undefined,
+        maxHeight:
+          !mobileFullHeight && bottomPanelOpen && !isMaximized ? 'min(65dvh, 100%)' : undefined,
         backgroundColor: 'var(--tv-bg-panel)',
-        borderRadius: '4px',
+        borderRadius: mobileFullHeight ? '0px' : '4px',
       }}
     >
       {/* Top resize handle when open */}
-      {bottomPanelOpen && !isMaximized && (
+      {!mobileFullHeight && bottomPanelOpen && !isMaximized && (
         <div
           className="absolute left-0 right-0 top-0 z-10 h-[4px] cursor-ns-resize hover:bg-[#2962FF]/40"
           onMouseDown={startResize}
@@ -297,7 +306,7 @@ export const TradingPanel: React.FC = () => {
       <div
         className="flex h-[38px] shrink-0 items-center justify-between px-3 text-[13.5px] font-normal leading-[18px]"
         style={{
-          borderBottom: bottomPanelOpen ? '1px solid var(--tv-border)' : 'none',
+          borderBottom: effectiveOpen ? '1px solid var(--tv-border)' : 'none',
         }}
       >
         <div className="flex min-w-0 items-center gap-2">
@@ -363,12 +372,12 @@ export const TradingPanel: React.FC = () => {
 
           <div className="no-scrollbar flex items-center gap-2.5 overflow-x-auto">
             {tabs.map((t) => {
-              const active = bottomPanelOpen && bottomPanelTab === t.id;
+              const active = effectiveOpen && bottomPanelTab === t.id;
               return (
                 <button
                   key={t.id}
                   className={`h-[38px] shrink-0 items-center gap-1.5 border-b-2 px-1 text-[13px] font-normal leading-[18px] transition-colors hover:text-[var(--tv-text-white)] ${
-                    t.alwaysShow ? 'inline-flex' : 'hidden md:inline-flex'
+                    mobileFullHeight || t.alwaysShow ? 'inline-flex' : 'hidden md:inline-flex'
                   }`}
                   style={{
                     borderColor: active ? 'var(--tv-text-white)' : 'transparent',
@@ -457,45 +466,49 @@ export const TradingPanel: React.FC = () => {
                 <RotateCcw size={13} strokeWidth={1.35} />
               </button>
             )}
-            <button
-              className="tv-btn h-[30px] w-[30px] rounded-[6px]"
-              onClick={() => {
-                if (!bottomPanelOpen) setBottomPanelOpen(true);
-                setIsMaximized((m) => !m);
-              }}
-              title={isMaximized ? 'Restore panel height' : 'Maximize panel'}
-              data-testid="bottom-panel-maximize-btn"
-            >
-              {isMaximized ? <TvCollapsePanelIcon size={18} /> : <TvMaximizePanelIcon size={18} />}
-            </button>
-            <button
-              className="tv-btn h-[30px] w-[30px] rounded-[6px]"
-              onClick={() => setBottomPanelOpen(!bottomPanelOpen)}
-              title={bottomPanelOpen ? 'Collapse panel' : 'Expand panel'}
-            >
-              {bottomPanelOpen ? <TvChevronDownIcon size={15} /> : <TvChevronUpIcon size={15} />}
-            </button>
+            {!mobileFullHeight && (
+              <>
+                <button
+                  className="tv-btn h-[30px] w-[30px] rounded-[6px]"
+                  onClick={() => {
+                    if (!bottomPanelOpen) setBottomPanelOpen(true);
+                    setIsMaximized((m) => !m);
+                  }}
+                  title={isMaximized ? 'Restore panel height' : 'Maximize panel'}
+                  data-testid="bottom-panel-maximize-btn"
+                >
+                  {isMaximized ? <TvCollapsePanelIcon size={18} /> : <TvMaximizePanelIcon size={18} />}
+                </button>
+                <button
+                  className="tv-btn h-[30px] w-[30px] rounded-[6px]"
+                  onClick={() => setBottomPanelOpen(!bottomPanelOpen)}
+                  title={bottomPanelOpen ? 'Collapse panel' : 'Expand panel'}
+                >
+                  {bottomPanelOpen ? <TvChevronDownIcon size={15} /> : <TvChevronUpIcon size={15} />}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
 
       {/* Body */}
-      {bottomPanelOpen && bottomPanelTab === 'strategy' && (
+      {effectiveOpen && bottomPanelTab === 'strategy' && (
         <div className="min-h-0 flex-1 overflow-hidden">
           <StrategyTesterPanel />
         </div>
       )}
-      {bottomPanelOpen && bottomPanelTab === 'autotrade' && (
+      {effectiveOpen && bottomPanelTab === 'autotrade' && (
         <div className="min-h-0 flex-1 overflow-hidden">
           <AutoTradePanel />
         </div>
       )}
-      {bottomPanelOpen && bottomPanelTab === 'pine' && (
+      {effectiveOpen && bottomPanelTab === 'pine' && (
         <div className="min-h-0 flex-1 overflow-hidden">
           <PineEditorPanel />
         </div>
       )}
-      {bottomPanelOpen &&
+      {effectiveOpen &&
         bottomPanelTab !== 'pine' &&
         bottomPanelTab !== 'strategy' &&
         bottomPanelTab !== 'autotrade' && (

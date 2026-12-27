@@ -57,7 +57,58 @@ interface DrawingOverlayProps {
   width: number;
   height: number;
   onActivatePane: () => void;
+  onTouchDrawingSelect?: () => void;
 }
+
+const TOOL_LABELS: Partial<Record<DrawingTool, string>> = {
+  trendline: 'Trendline',
+  ray: 'Ray',
+  infoline: 'Info line',
+  extended: 'Extended line',
+  trendangle: 'Trend angle',
+  hline: 'Horizontal line',
+  hray: 'Horizontal ray',
+  vline: 'Vertical line',
+  crossline: 'Crossline',
+  brush: 'Brush',
+  highlighter: 'Highlighter',
+  arrow_marker: 'Arrow marker',
+  arrow: 'Arrow',
+  arrow_mark_up: 'Arrow mark up',
+  arrow_mark_down: 'Arrow mark down',
+  rectangle: 'Rectangle',
+  rotated_rectangle: 'Rotated rect',
+  path: 'Path',
+  circle: 'Circle',
+  ellipse: 'Ellipse',
+  polyline: 'Polyline',
+  triangle: 'Triangle',
+  arc: 'Arc',
+  curve: 'Curve',
+  double_curve: 'Double curve',
+  fibonacci: 'Fib retracement',
+  fib_extension: 'Fib extension',
+  fib_channel: 'Fib channel',
+  fib_timezone: 'Fib time zone',
+  fib_speed_fan: 'Fib fan',
+  fib_trend_time: 'Fib trend time',
+  fib_circles: 'Fib circles',
+  fib_spiral: 'Fib spiral',
+  fib_arcs: 'Fib arcs',
+  fib_wedge: 'Fib wedge',
+  pitchfan: 'Pitchfan',
+  gann_box: 'Gann box',
+  gann_square_fixed: 'Gann sq. fixed',
+  gann_square: 'Gann square',
+  gann_fan: 'Gann fan',
+  long_position: 'Long position',
+  short_position: 'Short position',
+  price_range: 'Price range',
+  date_range: 'Date range',
+  volume_profile: 'Volume profile',
+  text: 'Text',
+  measure: 'Measure',
+};
 
 function buildDraftObject(
   activeTool: DrawingTool,
@@ -120,6 +171,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   width,
   height,
   onActivatePane,
+  onTouchDrawingSelect,
 }) => {
   const {
     activeTool,
@@ -172,13 +224,24 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   const lastDrawXYRef = useRef<{ x: number; y: number } | null>(null);
   const refreshDragRef = useRef<((shiftKey: boolean) => void) | null>(null);
   const freehandCleanupRef = useRef<(() => void) | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const touchStartXYRef = useRef<{ x: number; y: number } | null>(null);
+  const touchDraggedRef = useRef(false);
+  const touchPlacedOnDownRef = useRef(false);
+  const lastTouchTapRef = useRef<{ ts: number; x: number; y: number; drawingId: string } | null>(null);
 
+  const [draftCount, setDraftCount] = useState(0);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [posContextMenu, setPosContextMenu] = useState<{
     drawingId: string;
     x: number;
     y: number;
   } | null>(null);
+
+  const setDraftPoints = useCallback((pts: DrawingPoint[]) => {
+    draftPointsRef.current = pts;
+    setDraftCount(pts.length);
+  }, []);
 
   const setSnapIndicator = useCallback((pt: DrawingPoint | null) => {
     magnetSnapPointRef.current = pt;
@@ -197,7 +260,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       const pts = draftPointsRef.current;
       if (pts.length < 2) return false;
       const resolvedStyle = resolveDrawingStyle(cur.activeTool, cur.drawingToolDefaults[cur.activeTool]);
-      draftPointsRef.current = [];
+      setDraftPoints([]);
       hoverPointRef.current = null;
       lastDrawXYRef.current = null;
       setSnapIndicator(null);
@@ -214,20 +277,24 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       });
       return true;
     },
-    [addDrawing, setSnapIndicator]
+    [addDrawing, setSnapIndicator, setDraftPoints]
   );
 
   const cancelDrawingTool = useCallback(() => {
     freehandCleanupRef.current?.();
     freehandCleanupRef.current = null;
-    draftPointsRef.current = [];
+    activePointerIdRef.current = null;
+    touchStartXYRef.current = null;
+    touchDraggedRef.current = false;
+    touchPlacedOnDownRef.current = false;
+    setDraftPoints([]);
     hoverPointRef.current = null;
     lastDrawXYRef.current = null;
     setSnapIndicator(null);
     setDrawingCursor(null);
     primitiveRef.current?.setDraft(null);
     setActiveTool('cursor');
-  }, [setSnapIndicator, setDrawingCursor, setActiveTool]);
+  }, [setSnapIndicator, setDrawingCursor, setActiveTool, setDraftPoints]);
 
   const stepSec = INTERVAL_SECONDS[interval];
   const symbolDrawings = useMemo(
@@ -268,6 +335,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     theme,
     effectiveTimezone,
     onActivatePane,
+    onTouchDrawingSelect,
   });
   latestRef.current = {
     symbolDrawings,
@@ -286,6 +354,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     theme,
     effectiveTimezone,
     onActivatePane,
+    onTouchDrawingSelect,
   };
 
   const getSnapCandles = useCallback(() => {
@@ -437,7 +506,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
   useEffect(() => {
     freehandCleanupRef.current?.();
     freehandCleanupRef.current = null;
-    draftPointsRef.current = [];
+    activePointerIdRef.current = null;
+    touchStartXYRef.current = null;
+    touchDraggedRef.current = false;
+    touchPlacedOnDownRef.current = false;
+    setDraftPoints([]);
     hoverPointRef.current = null;
     lastDrawXYRef.current = null;
     setSnapIndicator(null);
@@ -450,7 +523,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         // chart may already be disposed
       }
     }
-  }, [activeTool, symbol, setSnapIndicator, setDrawingCursor, chart]);
+  }, [activeTool, symbol, setSnapIndicator, setDrawingCursor, setDraftPoints, chart]);
 
   // Close position context menu on outside click or Escape
   useEffect(() => {
@@ -473,7 +546,8 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       if (e.key === 'Escape') {
         freehandCleanupRef.current?.();
         freehandCleanupRef.current = null;
-        draftPointsRef.current = [];
+        activePointerIdRef.current = null;
+        setDraftPoints([]);
         hoverPointRef.current = null;
         lastDrawXYRef.current = null;
         setSnapIndicator(null);
@@ -525,7 +599,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [setSnapIndicator, setDrawingCursor, updateDrawHover, commitMultiPointDraft]);
+  }, [setSnapIndicator, setDrawingCursor, setDraftPoints, updateDrawHover, commitMultiPointDraft]);
 
   // Cleanup any active drag/freehand window listeners on unmount
   useEffect(() => {
@@ -550,12 +624,19 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       }
     };
 
-    const getLocalXY = (e: MouseEvent) => {
+    const getLocalXYFromClient = (clientX: number, clientY: number) => {
       const rect = container.getBoundingClientRect();
-      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      return { x: clientX - rect.left, y: clientY - rect.top };
     };
 
-    const hitAlertBadgeAt = (x: number, y: number, paneSize: { width: number; height: number }) => {
+    const getLocalXY = (e: MouseEvent) => getLocalXYFromClient(e.clientX, e.clientY);
+
+    const hitAlertBadgeAt = (
+      x: number,
+      y: number,
+      paneSize: { width: number; height: number },
+      extraRadius = 4
+    ) => {
       const cur = latestRef.current;
       if (cur.symbolDrawingAlerts.length === 0) return null;
       const badges = computeDrawingAlertBadges({
@@ -568,7 +649,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         width: paneSize.width,
         height: paneSize.height,
       });
-      return hitTestAlertBadges(x, y, badges);
+      return hitTestAlertBadges(x, y, badges, extraRadius);
     };
 
     const updateHoverFromMouse = (e: MouseEvent) => {
@@ -619,41 +700,14 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       primitiveRef.current?.setHoveredDrawingId(null);
     };
 
-    const onMouseDownCapture = (e: MouseEvent) => {
+    const beginDrawingDrag = (
+      hit: NonNullable<ReturnType<typeof hitTestDrawings>>,
+      x: number,
+      y: number,
+      mode: 'mouse' | 'touch',
+      touchId?: number
+    ) => {
       const cur = latestRef.current;
-      if (e.button !== 0 || cur.activeTool !== 'cursor' || cur.hideDrawings) return;
-      const paneSize = getPane0Bounds();
-      if (paneSize.width <= 0 || paneSize.height <= 0) return;
-
-      const { x, y } = getLocalXY(e);
-      if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
-
-      const hitBadge = hitAlertBadgeAt(x, y, paneSize);
-      if (hitBadge) {
-        e.stopPropagation();
-        e.preventDefault();
-        cur.onActivatePane();
-        openEditAlertModal(hitBadge.alert.id);
-        return;
-      }
-
-      const hit = hitTestDrawings(x, y, {
-        drawings: cur.symbolDrawings,
-        selectedDrawingId: cur.selectedDrawingId,
-        chart,
-        series: mainSeries,
-        candles: candlesRef.current,
-        stepSec: cur.stepSec,
-        width: paneSize.width,
-        height: paneSize.height,
-      });
-      if (!hit) return;
-
-      e.stopPropagation();
-      e.preventDefault();
-      cur.onActivatePane();
-      setSelectedDrawingId(hit.drawing.id);
-
       if (cur.lockDrawings || hit.drawing.locked) return;
       if (hit.drawing.linkedPositionId && (hit.handleIdx === 'body' || hit.handleIdx === 0)) {
         return;
@@ -790,10 +844,9 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         }
       };
 
-      const onWindowMove = (ev: MouseEvent) => {
-        shiftPressedRef.current = ev.shiftKey;
+      const applyMoveAt = (mxy: { x: number; y: number }, shiftKey: boolean) => {
+        shiftPressedRef.current = shiftKey;
         const latest = latestRef.current;
-        const mxy = getLocalXY(ev);
         const snapCandles = getSnapCandles();
 
         if (handleIdx === 'body') {
@@ -871,25 +924,10 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         }
 
         lastDragXY = mxy;
-        applyHandleDrag(mxy, ev.shiftKey);
+        applyHandleDrag(mxy, shiftKey);
       };
 
-      if (handleIdx !== 'body') {
-        refreshDragRef.current = (shiftKey) => {
-          if (lastDragXY) applyHandleDrag(lastDragXY, shiftKey);
-        };
-      }
-
-      const onWindowUp = (ev?: MouseEvent) => {
-        refreshDragRef.current = null;
-        setSnapIndicator(null);
-        primitiveRef.current?.setDraggingDrawingId(null);
-        if (ev) updateHoverFromMouse(ev);
-        window.removeEventListener('mousemove', onWindowMove);
-        window.removeEventListener('mouseup', onWindowUp);
-        dragCleanupRef.current = null;
-
-        // Sync TP/SL back to linked real/paper position after dragging handle 1 (TP) or 2 (SL)
+      const commitLinkedTpSl = () => {
         if (
           linkedPositionId &&
           isPositionTool(drawingTool) &&
@@ -946,9 +984,150 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         }
       };
 
-      window.addEventListener('mousemove', onWindowMove);
-      window.addEventListener('mouseup', onWindowUp);
-      dragCleanupRef.current = onWindowUp;
+      if (handleIdx !== 'body') {
+        refreshDragRef.current = (shiftKey) => {
+          if (lastDragXY) applyHandleDrag(lastDragXY, shiftKey);
+        };
+      }
+
+      if (mode === 'mouse') {
+        const onWindowMove = (ev: MouseEvent) => {
+          applyMoveAt(getLocalXY(ev), ev.shiftKey);
+        };
+        const onWindowUp = (ev?: MouseEvent) => {
+          refreshDragRef.current = null;
+          setSnapIndicator(null);
+          primitiveRef.current?.setDraggingDrawingId(null);
+          if (ev) updateHoverFromMouse(ev);
+          window.removeEventListener('mousemove', onWindowMove);
+          window.removeEventListener('mouseup', onWindowUp);
+          dragCleanupRef.current = null;
+          commitLinkedTpSl();
+        };
+        window.addEventListener('mousemove', onWindowMove);
+        window.addEventListener('mouseup', onWindowUp);
+        dragCleanupRef.current = onWindowUp;
+      } else {
+        const onTouchMove = (ev: TouchEvent) => {
+          const touch = Array.from(ev.touches).find((t) => t.identifier === touchId) ?? ev.touches[0];
+          if (!touch) return;
+          ev.preventDefault();
+          applyMoveAt(getLocalXYFromClient(touch.clientX, touch.clientY), false);
+        };
+        const onTouchEnd = () => {
+          refreshDragRef.current = null;
+          setSnapIndicator(null);
+          primitiveRef.current?.setDraggingDrawingId(null);
+          window.removeEventListener('touchmove', onTouchMove);
+          window.removeEventListener('touchend', onTouchEnd);
+          window.removeEventListener('touchcancel', onTouchEnd);
+          dragCleanupRef.current = null;
+          commitLinkedTpSl();
+        };
+        window.addEventListener('touchmove', onTouchMove, { passive: false });
+        window.addEventListener('touchend', onTouchEnd);
+        window.addEventListener('touchcancel', onTouchEnd);
+        dragCleanupRef.current = onTouchEnd;
+      }
+    };
+
+    const onMouseDownCapture = (e: MouseEvent) => {
+      const cur = latestRef.current;
+      if (e.button !== 0 || cur.activeTool !== 'cursor' || cur.hideDrawings) return;
+      const paneSize = getPane0Bounds();
+      if (paneSize.width <= 0 || paneSize.height <= 0) return;
+
+      const { x, y } = getLocalXY(e);
+      if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
+
+      const hitBadge = hitAlertBadgeAt(x, y, paneSize);
+      if (hitBadge) {
+        e.stopPropagation();
+        e.preventDefault();
+        cur.onActivatePane();
+        openEditAlertModal(hitBadge.alert.id);
+        return;
+      }
+
+      const hit = hitTestDrawings(x, y, {
+        drawings: cur.symbolDrawings,
+        selectedDrawingId: cur.selectedDrawingId,
+        chart,
+        series: mainSeries,
+        candles: candlesRef.current,
+        stepSec: cur.stepSec,
+        width: paneSize.width,
+        height: paneSize.height,
+      });
+      if (!hit) return;
+
+      e.stopPropagation();
+      e.preventDefault();
+      cur.onActivatePane();
+      setSelectedDrawingId(hit.drawing.id);
+      beginDrawingDrag(hit, x, y, 'mouse');
+    };
+
+    const onTouchStartCapture = (e: TouchEvent) => {
+      const cur = latestRef.current;
+      if (e.touches.length !== 1 || cur.activeTool !== 'cursor' || cur.hideDrawings) return;
+      const paneSize = getPane0Bounds();
+      if (paneSize.width <= 0 || paneSize.height <= 0) return;
+
+      const touch = e.touches[0];
+      const { x, y } = getLocalXYFromClient(touch.clientX, touch.clientY);
+      if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) return;
+
+      const hitBadge = hitAlertBadgeAt(x, y, paneSize, 12);
+      if (hitBadge) {
+        e.stopPropagation();
+        e.preventDefault();
+        cur.onTouchDrawingSelect?.();
+        cur.onActivatePane();
+        openEditAlertModal(hitBadge.alert.id);
+        return;
+      }
+
+      const hit = hitTestDrawings(x, y, {
+        drawings: cur.symbolDrawings,
+        selectedDrawingId: cur.selectedDrawingId,
+        chart,
+        series: mainSeries,
+        candles: candlesRef.current,
+        stepSec: cur.stepSec,
+        width: paneSize.width,
+        height: paneSize.height,
+        hitRadius: 18,
+        handleRadius: 22,
+      });
+      if (!hit) return;
+
+      e.stopPropagation();
+      e.preventDefault();
+      cur.onTouchDrawingSelect?.();
+      cur.onActivatePane();
+      setSelectedDrawingId(hit.drawing.id);
+
+      // Detect double-tap to open inline text editor or drawing settings modal
+      const now = Date.now();
+      const prevTap = lastTouchTapRef.current;
+      if (
+        prevTap &&
+        prevTap.drawingId === hit.drawing.id &&
+        now - prevTap.ts < 320 &&
+        Math.hypot(x - prevTap.x, y - prevTap.y) < 26
+      ) {
+        lastTouchTapRef.current = null;
+        if (hit.drawing.tool === 'text') {
+          setEditingTextId(hit.drawing.id);
+        } else {
+          setEditingDrawingId(hit.drawing.id);
+        }
+        return;
+      }
+      lastTouchTapRef.current = { ts: now, x, y, drawingId: hit.drawing.id };
+
+      beginDrawingDrag(hit, x, y, 'touch', touch.identifier);
     };
 
     const onDblClickCapture = (e: MouseEvent) => {
@@ -1034,6 +1213,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     };
 
     container.addEventListener('mousedown', onMouseDownCapture, { capture: true });
+    container.addEventListener('touchstart', onTouchStartCapture, { capture: true, passive: false });
     container.addEventListener('dblclick', onDblClickCapture, { capture: true });
     container.addEventListener('contextmenu', onContextMenuCapture, { capture: true });
     container.addEventListener('mousemove', onMouseMove);
@@ -1041,6 +1221,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
 
     return () => {
       container.removeEventListener('mousedown', onMouseDownCapture, { capture: true });
+      container.removeEventListener('touchstart', onTouchStartCapture, { capture: true });
       container.removeEventListener('dblclick', onDblClickCapture, { capture: true });
       container.removeEventListener('contextmenu', onContextMenuCapture, { capture: true });
       container.removeEventListener('mousemove', onMouseMove);
@@ -1066,248 +1247,375 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
     commitMultiPointDraft,
   ]);
 
-  const getDrawLayerXY = useCallback((e: React.MouseEvent) => {
+  const getDrawLayerXY = useCallback((clientX: number, clientY: number) => {
     const rect = drawLayerRef.current?.getBoundingClientRect();
     if (!rect) return null;
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    return { x: clientX - rect.left, y: clientY - rect.top };
   }, []);
 
-  const handleDrawMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    if (!chart || !mainSeries || width <= 0 || height <= 0 || !isFreehandTool(activeTool)) return;
-    const rect = drawLayerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    e.preventDefault();
-    e.stopPropagation();
+  const placePointAt = useCallback(
+    (xy: { x: number; y: number }, shiftKey: boolean) => {
+      if (!chart || !mainSeries || width <= 0 || height <= 0 || activeTool === 'cursor') return;
+      if (isFreehandTool(activeTool)) return;
 
-    const startXY = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-    const startPt = xyToPoint(
-      startXY.x,
-      startXY.y,
-      chart,
-      mainSeries,
-      candlesRef.current,
-      stepSec,
-      false,
-      'weak',
-      { snapToBar: false }
-    );
-    if (!startPt) return;
+      shiftPressedRef.current = shiftKey;
+      const snapRes = resolveDrawPoint(xy.x, xy.y, shiftKey);
+      if (!snapRes) return;
+      const pt = snapRes.point;
 
-    const tool = activeTool;
-    let lastRecXY = startXY;
-    draftPointsRef.current = [startPt];
-    hoverPointRef.current = null;
-    setSnapIndicator(null);
+      if (isMultiPointTool(activeTool)) {
+        const curPts = draftPointsRef.current;
+        if (activeTool === 'polyline' && curPts.length >= 3) {
+          const firstXY = pointToXY(curPts[0], chart, mainSeries, candlesRef.current, stepSec);
+          if (firstXY && Math.hypot(xy.x - firstXY.x, xy.y - firstXY.y) <= 14) {
+            commitMultiPointDraft(true);
+            return;
+          }
+        }
+        if (curPts.length > 0) {
+          const prevXY = pointToXY(curPts[curPts.length - 1], chart, mainSeries, candlesRef.current, stepSec);
+          if (prevXY && Math.hypot(xy.x - prevXY.x, xy.y - prevXY.y) < 2) {
+            return;
+          }
+        }
+        const nextDraftPts = [...curPts, pt];
+        setDraftPoints(nextDraftPts);
+        hoverPointRef.current = pt;
+        primitiveRef.current?.setDraft(
+          buildDraftObject(activeTool, symbol, nextDraftPts, pt, drawingToolDefaults)
+        );
+        return;
+      }
 
-    const cleanup = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      freehandCleanupRef.current = null;
-    };
+      const required = getRequiredPointCount(activeTool);
+      const resolvedStyle = resolveDrawingStyle(activeTool, drawingToolDefaults[activeTool]);
 
-    const onMove = (ev: MouseEvent) => {
-      const curRect = drawLayerRef.current?.getBoundingClientRect() ?? rect;
-      const mx = ev.clientX - curRect.left;
-      const my = ev.clientY - curRect.top;
-      if (Math.hypot(mx - lastRecXY.x, my - lastRecXY.y) < 3) return;
-      const pt = xyToPoint(
-        mx,
-        my,
-        chart,
-        mainSeries,
-        candlesRef.current,
-        latestRef.current.stepSec,
-        false,
-        'weak',
-        { snapToBar: false }
-      );
-      if (!pt) return;
-      lastRecXY = { x: mx, y: my };
-      draftPointsRef.current = [...draftPointsRef.current, pt];
-      const cur = latestRef.current;
-      primitiveRef.current?.setDraft(
-        buildDraftObject(tool, cur.symbol, draftPointsRef.current, null, cur.drawingToolDefaults)
-      );
-    };
-
-    const onUp = () => {
-      const pts = draftPointsRef.current;
-      const cur = latestRef.current;
-      draftPointsRef.current = [];
-      primitiveRef.current?.setDraft(null);
-      cleanup();
-      if (pts.length >= 2) {
-        const resolvedStyle = resolveDrawingStyle(tool, cur.drawingToolDefaults[tool]);
+      if (
+        activeTool === 'hline' ||
+        activeTool === 'hray' ||
+        activeTool === 'vline' ||
+        activeTool === 'crossline' ||
+        activeTool === 'arrow_mark_up' ||
+        activeTool === 'arrow_mark_down'
+      ) {
+        setSnapIndicator(null);
         addDrawing({
           id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          symbol: cur.symbol,
-          tool,
-          points: pts,
+          symbol,
+          tool: activeTool,
+          points: [pt],
+          ...resolvedStyle,
+          visible: true,
+          locked: false,
+        });
+        return;
+      }
+
+      if (activeTool === 'long_position' || activeTool === 'short_position') {
+        const pAbove = mainSeries.coordinateToPrice(Math.max(4, xy.y - 45));
+        const pBelow = mainSeries.coordinateToPrice(Math.min(height - 4, xy.y + 45));
+        const pxRisk =
+          pAbove !== null && pBelow !== null ? Math.abs(Number(pAbove) - Number(pBelow)) / 2 : 0;
+        const risk =
+          pxRisk > 0 && Number.isFinite(pxRisk)
+            ? pxRisk
+            : Math.max(Math.abs(pt.price) * 0.01, 1e-6);
+        const reward = risk * 2;
+        const tpPrice =
+          activeTool === 'long_position' ? pt.price + reward : Math.max(1e-8, pt.price - reward);
+        const slPrice =
+          activeTool === 'long_position' ? Math.max(1e-8, pt.price - risk) : pt.price + risk;
+        const endTime = pt.time + 20 * stepSec;
+
+        setSnapIndicator(null);
+        addDrawing({
+          id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          symbol,
+          tool: activeTool,
+          points: [pt, { time: endTime, price: tpPrice }, { time: pt.time, price: slPrice }],
+          ...resolvedStyle,
+          visible: true,
+          locked: false,
+        });
+        return;
+      }
+
+      if (activeTool === 'text') {
+        const id = `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        setSnapIndicator(null);
+        addDrawing({
+          id,
+          symbol,
+          tool: 'text',
+          points: [pt],
+          ...resolvedStyle,
+          text: 'Note',
+          showText: true,
+          visible: true,
+          locked: false,
+        });
+        setEditingTextId(id);
+        return;
+      }
+
+      if (draftPointsRef.current.length + 1 < required) {
+        const nextDraftPts = [...draftPointsRef.current, pt];
+        setDraftPoints(nextDraftPts);
+        hoverPointRef.current = pt;
+        primitiveRef.current?.setDraft(
+          buildDraftObject(activeTool, symbol, nextDraftPts, pt, drawingToolDefaults)
+        );
+      } else {
+        let finalPts = [...draftPointsRef.current, pt];
+        if (activeTool === 'double_curve' && finalPts.length === 2) {
+          const p1XY = pointToXY(finalPts[0], chart, mainSeries, candlesRef.current, stepSec);
+          const p2XY = pointToXY(finalPts[1], chart, mainSeries, candlesRef.current, stepSec);
+          if (p1XY && p2XY) {
+            const [cp1XY, cp2XY] = getDefaultDoubleCurveControlXY(p1XY, p2XY);
+            const cp1 = xyToPoint(cp1XY.x, cp1XY.y, chart, mainSeries, candlesRef.current, stepSec, false);
+            const cp2 = xyToPoint(cp2XY.x, cp2XY.y, chart, mainSeries, candlesRef.current, stepSec, false);
+            if (cp1 && cp2) {
+              finalPts = [finalPts[0], finalPts[1], cp1, cp2];
+            }
+          }
+        }
+        setDraftPoints([]);
+        hoverPointRef.current = null;
+        setSnapIndicator(null);
+        primitiveRef.current?.setDraft(null);
+        addDrawing({
+          id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          symbol,
+          tool: activeTool,
+          points: finalPts,
           ...resolvedStyle,
           visible: true,
           locked: false,
         });
       }
-    };
+    },
+    [
+      chart,
+      mainSeries,
+      width,
+      height,
+      activeTool,
+      resolveDrawPoint,
+      candlesRef,
+      stepSec,
+      commitMultiPointDraft,
+      symbol,
+      drawingToolDefaults,
+      setDraftPoints,
+      setSnapIndicator,
+      addDrawing,
+    ]
+  );
 
-    freehandCleanupRef.current?.();
-    freehandCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+  const handleDrawPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!chart || !mainSeries || width <= 0 || height <= 0 || activeTool === 'cursor') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    // Ignore secondary touches during multi-touch gestures
+    if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
+      return;
+    }
+
+    const rect = drawLayerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const xy = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+
+    if (isFreehandTool(activeTool)) {
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      const startPt = xyToPoint(
+        xy.x,
+        xy.y,
+        chart,
+        mainSeries,
+        candlesRef.current,
+        stepSec,
+        false,
+        'weak',
+        { snapToBar: false }
+      );
+      if (!startPt) return;
+
+      const tool = activeTool;
+      let lastRecXY = xy;
+      activePointerIdRef.current = e.pointerId;
+      setDraftPoints([startPt]);
+      hoverPointRef.current = null;
+      setSnapIndicator(null);
+
+      const cleanup = () => {
+        activePointerIdRef.current = null;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        freehandCleanupRef.current = null;
+      };
+
+      const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== e.pointerId) return;
+        const curRect = drawLayerRef.current?.getBoundingClientRect() ?? rect;
+        const mx = ev.clientX - curRect.left;
+        const my = ev.clientY - curRect.top;
+        if (Math.hypot(mx - lastRecXY.x, my - lastRecXY.y) < 3) return;
+        const pt = xyToPoint(
+          mx,
+          my,
+          chart,
+          mainSeries,
+          candlesRef.current,
+          latestRef.current.stepSec,
+          false,
+          'weak',
+          { snapToBar: false }
+        );
+        if (!pt) return;
+        lastRecXY = { x: mx, y: my };
+        setDraftPoints([...draftPointsRef.current, pt]);
+        const cur = latestRef.current;
+        primitiveRef.current?.setDraft(
+          buildDraftObject(tool, cur.symbol, draftPointsRef.current, null, cur.drawingToolDefaults)
+        );
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== e.pointerId) return;
+        const pts = draftPointsRef.current;
+        const cur = latestRef.current;
+        setDraftPoints([]);
+        primitiveRef.current?.setDraft(null);
+        cleanup();
+        if (pts.length >= 2) {
+          const resolvedStyle = resolveDrawingStyle(tool, cur.drawingToolDefaults[tool]);
+          addDrawing({
+            id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            symbol: cur.symbol,
+            tool,
+            points: pts,
+            ...resolvedStyle,
+            visible: true,
+            locked: false,
+          });
+        }
+      };
+
+      freehandCleanupRef.current?.();
+      freehandCleanupRef.current = cleanup;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+      return;
+    }
+
+    // Touch / Pen drawing: support BOTH tap-to-place and press-drag-release
+    if (e.pointerType !== 'mouse') {
+      e.preventDefault();
+      e.stopPropagation();
+      activePointerIdRef.current = e.pointerId;
+      touchStartXYRef.current = xy;
+      touchDraggedRef.current = false;
+      touchPlacedOnDownRef.current = false;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+
+      lastDrawXYRef.current = xy;
+      updateDrawHover(xy.x, xy.y, false);
+
+      // Single-point tools & multi-point tools place on tap; for 2/3-point tools, anchor first point on down so drag works immediately
+      const isSinglePoint =
+        activeTool === 'hline' ||
+        activeTool === 'hray' ||
+        activeTool === 'vline' ||
+        activeTool === 'crossline' ||
+        activeTool === 'arrow_mark_up' ||
+        activeTool === 'arrow_mark_down' ||
+        activeTool === 'long_position' ||
+        activeTool === 'short_position' ||
+        activeTool === 'text';
+
+      if (!isSinglePoint && !isMultiPointTool(activeTool) && draftPointsRef.current.length === 0) {
+        placePointAt(xy, false);
+        touchPlacedOnDownRef.current = true;
+      }
+    }
+  };
+
+  const handleDrawPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!chart || !mainSeries || activeTool === 'cursor') return;
+    const xy = getDrawLayerXY(e.clientX, e.clientY);
+    if (!xy) return;
+    if (e.pointerType !== 'mouse') {
+      if (activePointerIdRef.current !== e.pointerId) return;
+      if (touchStartXYRef.current && Math.hypot(xy.x - touchStartXYRef.current.x, xy.y - touchStartXYRef.current.y) > 12) {
+        touchDraggedRef.current = true;
+      }
+    }
+    lastDrawXYRef.current = xy;
+    shiftPressedRef.current = e.shiftKey;
+    updateDrawHover(xy.x, xy.y, e.shiftKey);
+  };
+
+  const handleDrawPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' || isFreehandTool(activeTool)) return;
+    if (activePointerIdRef.current !== e.pointerId) return;
+    activePointerIdRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+
+    const xy = getDrawLayerXY(e.clientX, e.clientY);
+    const wasDrag = touchDraggedRef.current;
+    const placedFirst = touchPlacedOnDownRef.current;
+    touchStartXYRef.current = null;
+    touchDraggedRef.current = false;
+    touchPlacedOnDownRef.current = false;
+    if (!xy) return;
+
+    if (wasDrag) {
+      // Commits 2nd (or next) point when dragging from the first anchor
+      placePointAt(xy, false);
+    } else if (!placedFirst) {
+      // Clean tap: place single-point, multi-point, or subsequent point
+      placePointAt(xy, false);
+    }
+  };
+
+  const handleDrawPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerIdRef.current === e.pointerId) {
+      activePointerIdRef.current = null;
+      touchStartXYRef.current = null;
+      touchDraggedRef.current = false;
+      touchPlacedOnDownRef.current = false;
+    }
   };
 
   const handleDrawClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    if (!chart || !mainSeries || width <= 0 || height <= 0 || activeTool === 'cursor') return;
-    if (isFreehandTool(activeTool)) return;
-    const xy = getDrawLayerXY(e);
+    // Skip synthetic click events from touch interactions (already handled by pointer events)
+    const nativePointerType = (e.nativeEvent as PointerEvent)?.pointerType;
+    if (nativePointerType && nativePointerType !== 'mouse') return;
+    const isTouchOnly =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(pointer: coarse)').matches &&
+      !nativePointerType;
+    if (isTouchOnly) return;
+    const xy = getDrawLayerXY(e.clientX, e.clientY);
     if (!xy) return;
-
-    shiftPressedRef.current = e.shiftKey;
-    const snapRes = resolveDrawPoint(xy.x, xy.y, e.shiftKey);
-    if (!snapRes) return;
-    const pt = snapRes.point;
-
-    if (isMultiPointTool(activeTool)) {
-      const curPts = draftPointsRef.current;
-      if (activeTool === 'polyline' && curPts.length >= 3) {
-        const firstXY = pointToXY(curPts[0], chart, mainSeries, candlesRef.current, stepSec);
-        if (firstXY && Math.hypot(xy.x - firstXY.x, xy.y - firstXY.y) <= 10) {
-          commitMultiPointDraft(true);
-          return;
-        }
-      }
-      if (curPts.length > 0) {
-        const prevXY = pointToXY(curPts[curPts.length - 1], chart, mainSeries, candlesRef.current, stepSec);
-        if (prevXY && Math.hypot(xy.x - prevXY.x, xy.y - prevXY.y) < 2) {
-          return;
-        }
-      }
-      const nextDraftPts = [...curPts, pt];
-      draftPointsRef.current = nextDraftPts;
-      hoverPointRef.current = pt;
-      primitiveRef.current?.setDraft(
-        buildDraftObject(activeTool, symbol, nextDraftPts, pt, drawingToolDefaults)
-      );
-      return;
-    }
-
-    const required = getRequiredPointCount(activeTool);
-    const resolvedStyle = resolveDrawingStyle(activeTool, drawingToolDefaults[activeTool]);
-
-    if (
-      activeTool === 'hline' ||
-      activeTool === 'hray' ||
-      activeTool === 'vline' ||
-      activeTool === 'crossline' ||
-      activeTool === 'arrow_mark_up' ||
-      activeTool === 'arrow_mark_down'
-    ) {
-      setSnapIndicator(null);
-      addDrawing({
-        id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        symbol,
-        tool: activeTool,
-        points: [pt],
-        ...resolvedStyle,
-        visible: true,
-        locked: false,
-      });
-      return;
-    }
-
-    if (activeTool === 'long_position' || activeTool === 'short_position') {
-      const pAbove = mainSeries.coordinateToPrice(Math.max(4, xy.y - 45));
-      const pBelow = mainSeries.coordinateToPrice(Math.min(height - 4, xy.y + 45));
-      const pxRisk =
-        pAbove !== null && pBelow !== null ? Math.abs(Number(pAbove) - Number(pBelow)) / 2 : 0;
-      const risk =
-        pxRisk > 0 && Number.isFinite(pxRisk)
-          ? pxRisk
-          : Math.max(Math.abs(pt.price) * 0.01, 1e-6);
-      const reward = risk * 2;
-      const tpPrice =
-        activeTool === 'long_position' ? pt.price + reward : Math.max(1e-8, pt.price - reward);
-      const slPrice =
-        activeTool === 'long_position' ? Math.max(1e-8, pt.price - risk) : pt.price + risk;
-      const endTime = pt.time + 20 * stepSec;
-
-      setSnapIndicator(null);
-      addDrawing({
-        id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        symbol,
-        tool: activeTool,
-        points: [pt, { time: endTime, price: tpPrice }, { time: pt.time, price: slPrice }],
-        ...resolvedStyle,
-        visible: true,
-        locked: false,
-      });
-      return;
-    }
-
-    if (activeTool === 'text') {
-      const id = `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      setSnapIndicator(null);
-      addDrawing({
-        id,
-        symbol,
-        tool: 'text',
-        points: [pt],
-        ...resolvedStyle,
-        text: 'Note',
-        showText: true,
-        visible: true,
-        locked: false,
-      });
-      setEditingTextId(id);
-      return;
-    }
-
-    if (draftPointsRef.current.length + 1 < required) {
-      const nextDraftPts = [...draftPointsRef.current, pt];
-      draftPointsRef.current = nextDraftPts;
-      hoverPointRef.current = pt;
-      primitiveRef.current?.setDraft(
-        buildDraftObject(activeTool, symbol, nextDraftPts, pt, drawingToolDefaults)
-      );
-    } else {
-      let finalPts = [...draftPointsRef.current, pt];
-      if (activeTool === 'double_curve' && finalPts.length === 2) {
-        const p1XY = pointToXY(finalPts[0], chart, mainSeries, candlesRef.current, stepSec);
-        const p2XY = pointToXY(finalPts[1], chart, mainSeries, candlesRef.current, stepSec);
-        if (p1XY && p2XY) {
-          const [cp1XY, cp2XY] = getDefaultDoubleCurveControlXY(p1XY, p2XY);
-          const cp1 = xyToPoint(cp1XY.x, cp1XY.y, chart, mainSeries, candlesRef.current, stepSec, false);
-          const cp2 = xyToPoint(cp2XY.x, cp2XY.y, chart, mainSeries, candlesRef.current, stepSec, false);
-          if (cp1 && cp2) {
-            finalPts = [finalPts[0], finalPts[1], cp1, cp2];
-          }
-        }
-      }
-      draftPointsRef.current = [];
-      hoverPointRef.current = null;
-      setSnapIndicator(null);
-      primitiveRef.current?.setDraft(null);
-      addDrawing({
-        id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        symbol,
-        tool: activeTool,
-        points: finalPts,
-        ...resolvedStyle,
-        visible: true,
-        locked: false,
-      });
-    }
-  };
-
-  const handleDrawMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!chart || !mainSeries || activeTool === 'cursor') return;
-    const xy = getDrawLayerXY(e);
-    if (!xy) return;
-    lastDrawXYRef.current = xy;
-    shiftPressedRef.current = e.shiftKey;
-    updateDrawHover(xy.x, xy.y, e.shiftKey);
+    placePointAt(xy, e.shiftKey);
   };
 
   if (!chart || !mainSeries || width <= 0 || height <= 0) return null;
@@ -1329,8 +1637,11 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
         <div
           ref={drawLayerRef}
           className="pointer-events-auto absolute left-0 top-0 cursor-crosshair"
-          style={{ width, height }}
-          onMouseDown={handleDrawMouseDown}
+          style={{ width, height, touchAction: 'none' }}
+          onPointerDown={handleDrawPointerDown}
+          onPointerMove={handleDrawPointerMove}
+          onPointerUp={handleDrawPointerUp}
+          onPointerCancel={handleDrawPointerCancel}
           onClick={handleDrawClick}
           onDoubleClick={(e) => {
             if (isMultiPointTool(activeTool) && draftPointsRef.current.length >= 2) {
@@ -1339,8 +1650,7 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
               commitMultiPointDraft(false);
             }
           }}
-          onMouseMove={handleDrawMouseMove}
-          onMouseLeave={() => {
+          onPointerLeave={() => {
             lastDrawXYRef.current = null;
             setSnapIndicator(null);
             setDrawingCursor(null);
@@ -1356,6 +1666,63 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
           }}
         />
       )}
+
+      {/* Mobile Drawing Mode HUD Banner */}
+      {activeTool !== 'cursor' && (() => {
+        const label = TOOL_LABELS[activeTool] ?? activeTool;
+        const isMulti = isMultiPointTool(activeTool);
+        const isFree = isFreehandTool(activeTool);
+        const req = getRequiredPointCount(activeTool);
+        const hint = isFree
+          ? 'Kéo tay để vẽ'
+          : isMulti
+          ? draftCount > 0
+            ? `${draftCount} điểm · Chạm tiếp`
+            : 'Chạm từng điểm'
+          : req <= 1
+          ? 'Chạm để đặt'
+          : draftCount === 0
+          ? `Chạm điểm 1/${req}`
+          : `Chạm điểm ${Math.min(draftCount + 1, req)}/${req}`;
+
+        return (
+          <div
+            className="pointer-events-auto absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full px-3 py-1.5 text-[12px] md:hidden"
+            style={{
+              backgroundColor: 'rgba(20, 24, 33, 0.92)',
+              border: '1px solid var(--tv-accent)',
+              boxShadow: '0 4px 16px rgba(0,0,0,0.45)',
+              color: '#ffffff',
+              maxWidth: 'calc(100% - 20px)',
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            data-testid="mobile-drawing-hud"
+          >
+            <span className="truncate font-semibold">{label}</span>
+            <span className="shrink-0 text-[11px] text-white/75">{hint}</span>
+            {isMulti && draftCount >= 2 && (
+              <button
+                type="button"
+                className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold text-white"
+                style={{ backgroundColor: 'var(--tv-up)' }}
+                onClick={() => commitMultiPointDraft(false)}
+              >
+                Xong
+              </button>
+            )}
+            <button
+              type="button"
+              className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+              style={{ backgroundColor: 'rgba(255,255,255,0.16)', color: '#ffffff' }}
+              onClick={cancelDrawingTool}
+            >
+              Hủy
+            </button>
+          </div>
+        );
+      })()}
 
       {editingTextDrawing && editingTextXY && (
         <input

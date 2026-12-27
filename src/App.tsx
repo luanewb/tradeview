@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { Minimize2 } from 'lucide-react';
 import { type ChartPaneHandle } from './components/ChartPane/ChartPane';
 import {
   isVisibleOnInterval,
@@ -8,6 +9,13 @@ import {
 import { TabTitleSync } from './components/Common/TabTitleSync';
 import { DrawingToolbar } from './components/DrawingToolbar/DrawingToolbar';
 import { FavoritesToolbar } from './components/DrawingToolbar/FavoritesToolbar';
+import { MobileAlertsView } from './components/Mobile/MobileAlertsView';
+import { MobileBottomNav, type MobileTab } from './components/Mobile/MobileBottomNav';
+import { MobileChartBar } from './components/Mobile/MobileChartBar';
+import { MobileDrawingSheet } from './components/Mobile/MobileDrawingSheet';
+import { MobileMenuView } from './components/Mobile/MobileMenuView';
+import { MobileTradeView } from './components/Mobile/MobileTradeView';
+import { MobileWatchlistView } from './components/Mobile/MobileWatchlistView';
 import { AlertModal } from './components/Modals/AlertModal';
 import { AlertPopupModal } from './components/Modals/AlertPopupModal';
 import { ApiSettingsModal } from './components/Modals/ApiSettingsModal';
@@ -38,6 +46,7 @@ import { isIndicatorOrStrategyAlert } from './utils/alerts';
 import { decodeLayoutFromHash, getLayoutIdFromUrl, syncLayoutIdInUrl } from './utils/layoutShare';
 import { initAudioUnlock } from './utils/sound';
 import { onExternalSettingChange } from './utils/syncEvents';
+import { useIsMobile } from './utils/useIsMobile';
 
 export const App: React.FC = () => {
   const {
@@ -106,7 +115,10 @@ export const App: React.FC = () => {
   const paneRefs = useRef<Record<string, ChartPaneHandle | null>>({});
   const lastArrowNudgeRef = useRef<{ drawingId: string; ts: number } | null>(null);
   const initialUrlLayoutIdRef = useRef<string | null>(getLayoutIdFromUrl());
+  const isMobile = useIsMobile();
   const [mobileDrawingsOpen, setMobileDrawingsOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobileTab>('chart');
+  const [mobileImmersive, setMobileImmersive] = useState(false);
   const authInitialized = useAuthStore((s) => s.initialized);
   const watchlistSymbols = useMemo(() => getWatchlistSymbols(activeWatchlist), [activeWatchlist]);
   const paneSymbolsKey = panes.map((p) => p.symbol).join(',');
@@ -124,9 +136,13 @@ export const App: React.FC = () => {
   );
   const subscribedKey = subscribedSymbols.join(',');
 
-  // Sync theme attribute on root HTML element
+  // Sync theme attribute and mobile status/address-bar theme-color
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme === 'dark' ? '#000000' : '#ffffff');
+    }
   }, [theme]);
 
   // Collapse right sidebar by default on small mobile screens so chart is unobstructed
@@ -548,7 +564,93 @@ export const App: React.FC = () => {
     link.click();
   };
 
-  return (
+  return isMobile ? (
+    <div
+      className="flex h-dvh w-screen flex-col overflow-hidden"
+      style={{ backgroundColor: 'var(--tv-bg-panel)' }}
+    >
+      <TabTitleSync />
+
+      {/* Main Content Stack (Chart stays mounted for instant tab switching) */}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div
+          className="flex h-full w-full flex-col overflow-hidden"
+          style={{ paddingTop: 'var(--sat)' }}
+        >
+          <MultiChartGrid paneRefs={paneRefs} />
+        </div>
+
+        {mobileTab === 'watchlist' && (
+          <MobileWatchlistView onSelectSymbol={() => setMobileTab('chart')} />
+        )}
+        {mobileTab === 'trade' && <MobileTradeView />}
+        {mobileTab === 'alerts' && <MobileAlertsView />}
+        {mobileTab === 'menu' && <MobileMenuView />}
+
+        {/* Floating exit-fullscreen button when in immersive chart mode */}
+        {mobileTab === 'chart' && mobileImmersive && (
+          <button
+            type="button"
+            onClick={() => setMobileImmersive(false)}
+            className="absolute bottom-4 right-4 z-40 flex h-10 w-10 items-center justify-center rounded-full"
+            style={{
+              backgroundColor: 'rgba(20, 24, 33, 0.85)',
+              border: '1px solid var(--tv-border-strong)',
+              color: '#ffffff',
+              boxShadow: '0 4px 12px rgba(0,0,0,0.45)',
+            }}
+            aria-label="Exit fullscreen chart"
+          >
+            <Minimize2 size={18} />
+          </button>
+        )}
+      </div>
+
+      {/* Chart Bottom Action Bar (Symbol / TF / Draw / Indicators / More / Undo / Fullscreen) */}
+      {mobileTab === 'chart' && !mobileImmersive && (
+        <MobileChartBar
+          onOpenDrawingSheet={() => setMobileDrawingsOpen(true)}
+          onEnterImmersive={() => setMobileImmersive(true)}
+          onScreenshot={handleScreenshot}
+        />
+      )}
+
+      {/* 5-Tab Bottom Navigation Bar */}
+      {!(mobileTab === 'chart' && mobileImmersive) && (
+        <MobileBottomNav
+          activeTab={mobileTab}
+          onSelectTab={(tab) => {
+            setMobileTab(tab);
+            if (tab !== 'chart') setMobileImmersive(false);
+          }}
+        />
+      )}
+
+      {/* Vertical Floating Favorites Drawing Toolbar on Mobile Chart */}
+      <FavoritesToolbar hiddenOnMobile={mobileTab !== 'chart'} />
+
+      {/* Mobile Drawing Tools Bottom Sheet */}
+      <MobileDrawingSheet
+        open={mobileDrawingsOpen}
+        onClose={() => setMobileDrawingsOpen(false)}
+      />
+
+      {/* Modals & Toasts */}
+      <SymbolSearchModal />
+      <IndicatorsModal />
+      <IndicatorSettingsModal />
+      <AlertModal />
+      <AutoTradeModal />
+      <DrawingSettingsModal />
+      <WatchlistManagerModal />
+      <LayoutManagerModal />
+      <ApiSettingsModal />
+      <OrderSettingsModal />
+      <AuthModal />
+      <AlertPopupModal />
+      <ToastContainer />
+    </div>
+  ) : (
     <div
       className="flex h-dvh w-screen flex-col gap-[4px] overflow-hidden p-[4px]"
       style={{ backgroundColor: 'var(--tv-gutter)' }}

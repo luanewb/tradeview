@@ -26,6 +26,8 @@ import {
 } from 'lightweight-charts';
 import {
   Bot,
+  ChevronDown,
+  ChevronUp,
   ChevronsRight,
   Code2,
   Copy,
@@ -508,6 +510,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const [pineTables, setPineTables] = useState<{ indicatorId: string; table: PineTableOutput }[]>([]);
     const [indicatorMetaVersion, setIndicatorMetaVersion] = useState(0);
     const [openMoreIndId, setOpenMoreIndId] = useState<string | null>(null);
+    const [mobileLegendExpanded, setMobileLegendExpanded] = useState(false);
+    const lastTouchDrawingSelectTsRef = useRef(0);
 
     const paintOhlcDom = useCallback((c: Candle | null) => {
       if (!c) return;
@@ -2962,6 +2966,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         onMouseDown={() => {
           if (!isActive) setActivePaneId(pane.id);
           if (openMoreIndId !== null) setOpenMoreIndId(null);
+          if (Date.now() - lastTouchDrawingSelectTsRef.current < 450) return;
           const st = useTradeStore.getState();
           if (st.activeTool === 'cursor' && st.selectedDrawingId !== null) {
             st.setSelectedDrawingId(null);
@@ -3015,10 +3020,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             onActivatePane={() => {
               if (!isActive) setActivePaneId(pane.id);
             }}
+            onTouchDrawingSelect={() => {
+              lastTouchDrawingSelectTsRef.current = Date.now();
+            }}
           />
 
           {/* Top-Left TradingView Legend */}
-          <div className="pointer-events-none absolute left-2.5 top-2 z-20 flex max-w-[calc(100%-90px)] flex-col gap-1">
+          <div className="pointer-events-none absolute left-2 top-1.5 z-20 flex max-w-[calc(100%-78px)] flex-col gap-1 md:left-2.5 md:top-2 md:max-w-[calc(100%-90px)]">
             <div
               className="flex flex-wrap items-center gap-x-2 gap-y-0.5 rounded px-1 py-0.5"
               style={{
@@ -3026,21 +3034,21 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   theme === 'dark' ? 'rgba(19, 23, 34, 0.62)' : 'rgba(255, 255, 255, 0.78)',
               }}
             >
-              <div className="flex items-center gap-1.5 text-[16px] font-normal leading-[20px]">
+              <div className="flex items-center gap-1.5 text-[14px] font-normal leading-[18px] md:text-[16px] md:leading-[20px]">
                 <SymbolLogo info={symbolInfo} size={18} ringColor="var(--tv-bg-panel)" />
-                <span style={{ color: 'var(--tv-text-bright)' }}>
+                <span className="font-semibold md:font-normal" style={{ color: 'var(--tv-text-bright)' }}>
                   {pane.symbol}
                 </span>
-                <span style={{ color: 'var(--tv-text-secondary)' }}>·</span>
-                <span style={{ color: 'var(--tv-text-bright)' }}>
+                <span className="hidden md:inline" style={{ color: 'var(--tv-text-secondary)' }}>·</span>
+                <span className="hidden md:inline" style={{ color: 'var(--tv-text-bright)' }}>
                   {INTERVAL_LABELS[pane.interval]}
                 </span>
-                <span style={{ color: 'var(--tv-text-secondary)' }}>·</span>
-                <span style={{ color: 'var(--tv-text-bright)' }}>
+                <span className="hidden md:inline" style={{ color: 'var(--tv-text-secondary)' }}>·</span>
+                <span className="hidden md:inline" style={{ color: 'var(--tv-text-bright)' }}>
                   {activeExchange}
                 </span>
                 <span
-                  className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full"
+                  className="inline-flex h-[16px] w-[16px] items-center justify-center rounded-full md:h-[18px] md:w-[18px]"
                   style={{
                     backgroundColor: paneIsDemo
                       ? 'rgba(255, 152, 0, 0.2)'
@@ -3049,14 +3057,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   title={paneIsDemo ? (demoReason ?? 'Simulated fallback data') : `Live ${activeExchange} feed`}
                 >
                   <span
-                    className="h-[7px] w-[7px] rounded-full"
+                    className="h-[6px] w-[6px] rounded-full md:h-[7px] md:w-[7px]"
                     style={{ backgroundColor: paneIsDemo ? '#FF9800' : '#089981' }}
                   />
                 </span>
               </div>
 
               {shown && (
-                <div className="flex flex-wrap items-center gap-x-2 text-[13px] font-normal leading-[16px] tabular-nums">
+                <div className={`${mobileLegendExpanded ? 'flex' : 'hidden md:flex'} flex-wrap items-center gap-x-2 text-[12px] font-normal leading-[16px] tabular-nums md:text-[13px]`}>
                   <span className="inline-flex items-center gap-0.5">
                     <span style={{ color: 'var(--tv-text-secondary)' }}>O</span>
                     <span ref={oRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
@@ -3095,6 +3103,17 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                       {countdown}
                     </span>
                   )}
+                </div>
+              )}
+
+              {/* Compact price + change on mobile when legend is collapsed */}
+              {shown && !mobileLegendExpanded && (
+                <div
+                  className="flex w-full items-center gap-1.5 text-[12px] font-medium leading-[15px] tabular-nums md:hidden"
+                  style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
+                >
+                  <span>{formatPrice(shown.close, pane.symbol)}</span>
+                  <span>{changeText}</span>
                 </div>
               )}
             </div>
@@ -3226,9 +3245,31 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
             {/* Overlay Indicator chips (Pane 0) + any hidden oscillators */}
             {mainLegendIndicators.length > 0 && (
-              <div className="pointer-events-auto flex flex-col gap-0.5 pt-0.5">
+              <div className={`${mobileLegendExpanded ? 'flex' : 'hidden md:flex'} pointer-events-auto flex-col gap-0.5 pt-0.5`}>
                 {mainLegendIndicators.map(renderIndicatorChip)}
               </div>
+            )}
+
+            {/* Mobile legend expand/collapse pill matching TradingView app screenshot 1 */}
+            {(shown || mainLegendIndicators.length > 0) && (
+              <button
+                type="button"
+                className="pointer-events-auto mt-0.5 inline-flex h-[20px] w-[28px] items-center justify-center rounded-[4px] md:hidden"
+                style={{
+                  backgroundColor:
+                    theme === 'dark' ? 'rgba(30, 34, 45, 0.82)' : 'rgba(240, 243, 250, 0.9)',
+                  border: '1px solid var(--tv-border)',
+                  color: 'var(--tv-text-bright)',
+                }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMobileLegendExpanded((v) => !v);
+                }}
+                aria-label="Toggle indicator legend"
+              >
+                {mobileLegendExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              </button>
             )}
           </div>
 
@@ -3434,9 +3475,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           )}
         </div>
 
-        {/* Chart Bottom Bar (Range + Clock + %/log/auto) */}
+        {/* Chart Bottom Bar (Range + Clock + %/log/auto) — hidden on mobile where MobileChartBar replaces it */}
         <div
-          className="flex h-[38px] shrink-0 items-center justify-between px-2 text-[14px] font-normal leading-[18px]"
+          className="hidden h-[38px] shrink-0 items-center justify-between px-2 text-[14px] font-normal leading-[18px] md:flex"
           style={{
             backgroundColor: 'var(--tv-bg-panel)',
             borderTop: '1px solid var(--tv-border-subtle)',

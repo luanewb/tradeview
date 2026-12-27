@@ -124,20 +124,21 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
   };
 
   useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
+    const onDocDown = (e: PointerEvent | MouseEvent) => {
       if (barRef.current && !barRef.current.contains(e.target as Node)) {
         setOpenPop(null);
       }
     };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('pointerdown', onDocDown);
+    return () => document.removeEventListener('pointerdown', onDocDown);
   }, []);
 
   const togglePop = (p: Exclude<PopoverType, null>) => {
     setOpenPop((cur) => (cur === p ? null : p));
   };
 
-  const startDrag = (e: React.MouseEvent) => {
+  const startDrag = (e: React.PointerEvent) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     e.stopPropagation();
     setDragging(true);
@@ -148,26 +149,43 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
     const startY = e.clientY;
     const w = rect?.width ?? 360;
     const h = rect?.height ?? 38;
+    const pid = e.pointerId;
 
-    const onMove = (ev: MouseEvent) => {
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pid) return;
       const nextX = Math.max(8, Math.min(window.innerWidth - w - 8, originX + (ev.clientX - startX)));
       const nextY = Math.max(8, Math.min(window.innerHeight - h - 8, originY + (ev.clientY - startY)));
       setDrawingToolbarPos({ x: nextX, y: nextY });
     };
-    const onUp = () => {
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pid) return;
       setDragging(false);
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const lineOpacity = drawing.opacity ?? 100;
   const textColor = drawing.textColor ?? '#2962FF';
   const textOpacity = drawing.textOpacity ?? 100;
 
-  const posStyle: React.CSSProperties = drawingToolbarPos
+  const isNarrow = typeof window !== 'undefined' && window.innerWidth < 768;
+  const clampedPos = drawingToolbarPos
+    ? {
+        x: Math.max(8, Math.min(Math.max(8, (typeof window !== 'undefined' ? window.innerWidth : 400) - 240), drawingToolbarPos.x)),
+        y: Math.max(8, Math.min(Math.max(8, (typeof window !== 'undefined' ? window.innerHeight : 700) - 140), drawingToolbarPos.y)),
+      }
+    : null;
+
+  const posStyle: React.CSSProperties = isNarrow
+    ? clampedPos
+      ? { left: `${clampedPos.x}px`, top: `${clampedPos.y}px` }
+      : { left: '50%', top: 'calc(var(--sat) + 56px)', transform: 'translateX(-50%)' }
+    : drawingToolbarPos
     ? { left: `${drawingToolbarPos.x}px`, top: `${drawingToolbarPos.y}px` }
     : { left: '50%', top: '78px', transform: 'translateX(-50%)' };
 
@@ -177,25 +195,27 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
   return (
     <div
       ref={barRef}
-      className="pointer-events-auto fixed z-40 flex items-center gap-0.5 rounded-lg px-1.5 py-1"
+      className="pointer-events-auto fixed z-40 flex max-w-[calc(100vw-16px)] flex-wrap items-center justify-center gap-0.5 rounded-lg px-1.5 py-1 md:max-w-none md:flex-nowrap md:justify-start"
       style={{
         ...posStyle,
         backgroundColor: 'var(--tv-bg-elevated)',
         border: '1px solid var(--tv-border-strong)',
         boxShadow: 'var(--tv-shadow)',
       }}
+      onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       data-testid="drawing-style-toolbar"
     >
       {/* Drag grip */}
       <button
         type="button"
-        onMouseDown={startDrag}
+        onPointerDown={startDrag}
         className={`flex h-[30px] w-[18px] items-center justify-center rounded ${
           dragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
-        style={{ color: 'var(--tv-text-muted)' }}
+        style={{ color: 'var(--tv-text-muted)', touchAction: 'none' }}
         title="Drag toolbar"
       >
         <GripVertical size={17} />
