@@ -575,6 +575,7 @@ export interface BinanceOpenOrder {
   price: number;
   stopPrice?: number;
   reduceOnly: boolean;
+  closePosition?: boolean;
   positionSide?: string;
   status: string;
   time: number;

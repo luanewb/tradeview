@@ -224,13 +224,17 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
   }) => {
     setCancelingKey(ord.id);
     try {
-      await cancelBinanceOrder({
+      const res = await cancelBinanceOrder({
         symbol: ord.symbol,
         market: binanceAccount?.market ?? activeMarket,
         orderId: ord.isAlgo ? undefined : ord.orderId,
         algoId: ord.isAlgo ? ord.algoId : undefined,
       });
-      pushNotification(`Canceled Binance order · ${ord.symbol}`, `ID ${ord.id}`, 'info');
+      const linkedNote =
+        res.canceledLinkedCount && res.canceledLinkedCount > 0
+          ? ` (+${res.canceledLinkedCount} TP/SL)`
+          : '';
+      pushNotification(`Canceled Binance order · ${ord.symbol}`, `ID ${ord.id}${linkedNote}`, 'info');
       void refreshBinanceAccount(ord.symbol, { force: true });
     } catch (err) {
       pushNotification(
@@ -947,7 +951,19 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
                       >
                         {o.side}
                       </td>
-                      <td className="px-3 py-1.5 text-right">{o.qty}</td>
+                      <td className="px-3 py-1.5 text-right">
+                        {o.qty > 0
+                          ? o.qty
+                          : o.closePosition || o.reduceOnly
+                          ? bnPositions.find(
+                              (p) =>
+                                p.symbol.toUpperCase() === o.symbol.toUpperCase() &&
+                                (!o.positionSide ||
+                                  o.positionSide === 'BOTH' ||
+                                  p.positionSide === o.positionSide)
+                            )?.qty ?? 'All'
+                          : o.qty}
+                      </td>
                       <td className="px-3 py-1.5 text-right">
                         {formatPrice(o.stopPrice ?? o.price, o.symbol)}
                       </td>

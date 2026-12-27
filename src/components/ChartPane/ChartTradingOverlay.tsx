@@ -216,11 +216,13 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
               o.positionSide === 'BOTH' ||
               p.positionSide === o.positionSide
           ) ?? bnPositions[0];
-          const projPnl = matchingPos
-            ? matchingPos.side === 'buy'
-              ? (linePrice - matchingPos.entryPrice) * o.qty
-              : (matchingPos.entryPrice - linePrice) * o.qty
-            : undefined;
+          const effectiveQty = o.qty > 0 ? o.qty : matchingPos?.qty ?? 0;
+          const projPnl =
+            matchingPos && effectiveQty > 0
+              ? matchingPos.side === 'buy'
+                ? (linePrice - matchingPos.entryPrice) * effectiveQty
+                : (matchingPos.entryPrice - linePrice) * effectiveQty
+              : undefined;
           const kind: 'tp' | 'sl' = isTp ? 'tp' : 'sl';
           items.push({
             id: `bn-ord-${o.id}`,
@@ -229,7 +231,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             symbol,
             side: matchingPos?.side ?? (o.side === 'buy' ? 'sell' : 'buy'),
             price: linePrice,
-            qty: o.qty,
+            qty: effectiveQty,
             entryPrice: matchingPos?.entryPrice,
             positionSide: matchingPos?.positionSide ?? o.positionSide,
             orderId: o.orderId,
@@ -238,7 +240,12 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             linkedPositionId: matchingPos
               ? `binance:${matchingPos.symbol.toUpperCase()}:${matchingPos.positionSide || 'BOTH'}`
               : undefined,
-            label: isTp ? `TP ${o.qty}` : `SL ${o.qty}`,
+            label:
+              effectiveQty > 0
+                ? `${isTp ? 'TP' : 'SL'} ${effectiveQty}`
+                : isTp
+                ? 'TP All'
+                : 'SL All',
             pnlText: projPnl !== undefined ? formatPnlUsd(projPnl) : undefined,
             color: isTp ? '#089981' : '#F23645',
             closeable: true,
@@ -522,8 +529,16 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             orderId: item.isAlgo ? undefined : item.orderId,
             algoId: item.isAlgo ? item.algoId : undefined,
           })
-            .then(() => {
-              pushNotification(`Canceled Binance Limit · ${item.symbol}`, formatPrice(item.price, item.symbol), 'info');
+            .then((res) => {
+              const linkedNote =
+                res.canceledLinkedCount && res.canceledLinkedCount > 0
+                  ? ` (+${res.canceledLinkedCount} TP/SL)`
+                  : '';
+              pushNotification(
+                `Canceled Binance Limit · ${item.symbol}`,
+                `${formatPrice(item.price, item.symbol)}${linkedNote}`,
+                'info'
+              );
               void refreshBinanceAccount(bnResolved.supported ? bnResolved.binanceSymbol : item.symbol, { force: true });
             })
             .catch((err) => {

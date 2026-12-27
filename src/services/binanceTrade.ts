@@ -235,7 +235,7 @@ export function cancelBinanceOrder(payload: {
   market: BinanceMarketType;
   orderId?: string;
   algoId?: string;
-}): Promise<{ ok: boolean }> {
+}): Promise<{ ok: boolean; canceledLinkedCount?: number }> {
   return requestJson('/api/binance-trade/order', {
     method: 'DELETE',
     body: JSON.stringify(payload),
@@ -629,7 +629,9 @@ export async function executePositionDrawingOrder(
       price: computed.entryPrice,
       takeProfit: computed.takeProfit,
       stopLoss: computed.stopLoss,
+      openBottomPanel: false,
     });
+    store.deleteDrawing(drawing.id);
     return { ok: true };
   }
 
@@ -726,9 +728,8 @@ export async function executePositionDrawingOrder(
       );
     }
 
+    store.deleteDrawing(drawing.id);
     store.setTradingBroker('binance');
-    store.setBottomPanelOpen(true);
-    store.setBottomPanelTab(orderType === 'market' ? 'positions' : 'orders');
     void store.refreshBinanceAccount(resolved.binanceSymbol, { force: true });
     return { ok: true };
   } catch (err) {

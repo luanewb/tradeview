@@ -5,6 +5,9 @@ import { getAuthenticatedSession, isAdminUser } from './accountPlugin.mjs';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const CONFIG_FILE = path.join(DATA_DIR, 'binance-api.json');
+const ORDER_LINKS_FILE = path.join(DATA_DIR, 'binance-order-links.json');
+const ORDER_LINK_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_ORDER_LINKS = 500;
 const MAX_BODY_BYTES = 1024 * 1024;
 const RECV_WINDOW = 10000;
 const TIME_OFFSET_TTL_MS = 5 * 60 * 1000;
@@ -46,6 +49,108 @@ const accountCache = new Map();
 const accountInflight = new Map();
 const openOrdersCache = new Map();
 const userTradesCache = new Map();
+const lastKnownFuturesPositions = new Map();
+let orderLinksMemory = null;
+
+function isTruthyFlag(v) {
+  return v === true || v === 'true' || v === 1 || v === '1';
+}
+
+function makeOrderLinkKey(market, mode, symbol, orderId) {
+  return `${market}:${mode}:${normalizeSymbol(symbol)}:${String(orderId)}`;
+}
+
+function readOrderLinks() {
+  if (orderLinksMemory && typeof orderLinksMemory === 'object') {
+    return orderLinksMemory;
+  }
+  try {
+    if (!fs.existsSync(ORDER_LINKS_FILE)) {
+      orderLinksMemory = {};
+      return orderLinksMemory;
+    }
+    const raw = fs.readFileSync(ORDER_LINKS_FILE, 'utf8');
+    if (!raw.trim()) {
+      orderLinksMemory = {};
+      return orderLinksMemory;
+    }
+    const parsed = JSON.parse(raw);
+    orderLinksMemory =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    return orderLinksMemory;
+  } catch {
+    orderLinksMemory = {};
+    return orderLinksMemory;
+  }
+}
+
+function writeOrderLinks(links) {
+  const now = Date.now();
+  const entries = Object.entries(links || {}).filter(
+    ([, val]) =>
+      val &&
+      typeof val === 'object' &&
+      now - Number(val.createdAt || 0) <= ORDER_LINK_TTL_MS
+  );
+  entries.sort((a, b) => Number(b[1].createdAt || 0) - Number(a[1].createdAt || 0));
+  const pruned = Object.fromEntries(entries.slice(0, MAX_ORDER_LINKS));
+  orderLinksMemory = pruned;
+  try {
+    ensureDir();
+    const tmpPath = `${ORDER_LINKS_FILE}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(pruned, null, 2), 'utf8');
+    fs.renameSync(tmpPath, ORDER_LINKS_FILE);
+  } catch {
+    // ignore disk write errors; in-memory map stays up to date
+  }
+}
+
+function setOrderLink(market, mode, symbol, orderId, entry) {
+  const links = { ...readOrderLinks() };
+  links[makeOrderLinkKey(market, mode, symbol, orderId)] = entry;
+  writeOrderLinks(links);
+}
+
+function takeOrderLink(market, mode, symbol, orderId) {
+  const key = makeOrderLinkKey(market, mode, symbol, orderId);
+  const links = readOrderLinks();
+  const existing = links[key] || null;
+  if (!existing) return null;
+  const next = { ...links };
+  delete next[key];
+  writeOrderLinks(next);
+  return existing;
+}
+
+function moveOrderLink(market, mode, symbol, oldOrderId, newOrderId) {
+  const oldKey = makeOrderLinkKey(market, mode, symbol, oldOrderId);
+  const newKey = makeOrderLinkKey(market, mode, symbol, newOrderId);
+  if (oldKey === newKey) return;
+  const links = readOrderLinks();
+  const existing = links[oldKey];
+  if (!existing) return;
+  const next = { ...links };
+  delete next[oldKey];
+  next[newKey] = { ...existing, createdAt: Date.now() };
+  writeOrderLinks(next);
+}
+
+function pruneOrderLinksForSymbol(market, mode, symbol) {
+  const prefix = `${market}:${mode}:${normalizeSymbol(symbol)}:`;
+  const links = readOrderLinks();
+  let changed = false;
+  const next = {};
+  for (const [k, v] of Object.entries(links)) {
+    if (k.startsWith(prefix)) {
+      changed = true;
+    } else {
+      next[k] = v;
+    }
+  }
+  if (changed) {
+    writeOrderLinks(next);
+  }
+}
 
 function invalidateAccountCaches(mode, market) {
   if (!mode && !market) {
@@ -608,21 +713,46 @@ async function placeFuturesConditionalOrder({
   workingType,
   dualSidePosition,
   positionSide,
+  closePosition = false,
 }) {
-  const algoParams = {
-    algoType: 'CONDITIONAL',
-    symbol,
-    side,
-    type,
-    triggerPrice: triggerPriceStr,
-    quantity: quantityStr,
-    workingType,
+  const buildAlgoParams = (useClosePosition) => {
+    const p = {
+      algoType: 'CONDITIONAL',
+      symbol,
+      side,
+      type,
+      triggerPrice: triggerPriceStr,
+      workingType,
+    };
+    if (useClosePosition) {
+      p.closePosition = 'true';
+      if (dualSidePosition) p.positionSide = positionSide;
+    } else {
+      p.quantity = quantityStr;
+      if (dualSidePosition) p.positionSide = positionSide;
+      else p.reduceOnly = 'true';
+    }
+    return p;
   };
-  if (dualSidePosition) {
-    algoParams.positionSide = positionSide;
-  } else {
-    algoParams.reduceOnly = 'true';
-  }
+
+  const buildLegacyParams = (useClosePosition) => {
+    const p = {
+      symbol,
+      side,
+      type,
+      stopPrice: triggerPriceStr,
+      workingType,
+    };
+    if (useClosePosition) {
+      p.closePosition = 'true';
+      if (dualSidePosition) p.positionSide = positionSide;
+    } else {
+      p.quantity = quantityStr;
+      if (dualSidePosition) p.positionSide = positionSide;
+      else p.reduceOnly = 'true';
+    }
+    return p;
+  };
 
   try {
     const res = await binanceSignedRequest({
@@ -632,19 +762,34 @@ async function placeFuturesConditionalOrder({
       apiSecret: cfg.apiSecret,
       method: 'POST',
       endpoint: '/fapi/v1/algoOrder',
-      params: algoParams,
+      params: buildAlgoParams(closePosition),
     });
     return { ok: true, via: 'algo', data: res };
   } catch (algoErr) {
-    // Fallback to legacy /fapi/v1/order only if algo endpoint is missing/unsupported on this host
     const shouldFallback =
       algoErr?.statusCode === 404 ||
       algoErr?.binanceCode === -404 ||
       algoErr?.binanceCode === -1121;
     if (!shouldFallback) {
-      // Also handle explicit -4120 shouldn't fallback
-      if (algoErr?.binanceCode === -4120) {
+      if (algoErr?.binanceCode === -4120 || algoErr?.binanceCode === -2021) {
         return { ok: false, error: algoErr.message };
+      }
+      // If closePosition was rejected on /fapi/v1/algoOrder, retry with quantity + reduceOnly
+      if (closePosition && quantityStr) {
+        try {
+          const retryRes = await binanceSignedRequest({
+            market: 'futures',
+            mode: cfg.mode,
+            apiKey: cfg.apiKey,
+            apiSecret: cfg.apiSecret,
+            method: 'POST',
+            endpoint: '/fapi/v1/algoOrder',
+            params: buildAlgoParams(false),
+          });
+          return { ok: true, via: 'algo', data: retryRes };
+        } catch (retryErr) {
+          return { ok: false, error: retryErr.message || algoErr.message };
+        }
       }
       // If algo endpoint returned a validation error like "Order would immediately trigger", don't retry legacy
       if (algoErr?.statusCode && algoErr.statusCode >= 400 && algoErr.statusCode < 500 && algoErr.statusCode !== 404) {
@@ -652,19 +797,6 @@ async function placeFuturesConditionalOrder({
       }
     }
     try {
-      const legacyParams = {
-        symbol,
-        side,
-        type,
-        stopPrice: triggerPriceStr,
-        quantity: quantityStr,
-        workingType,
-      };
-      if (dualSidePosition) {
-        legacyParams.positionSide = positionSide;
-      } else {
-        legacyParams.reduceOnly = 'true';
-      }
       const res = await binanceSignedRequest({
         market: 'futures',
         mode: cfg.mode,
@@ -672,19 +804,222 @@ async function placeFuturesConditionalOrder({
         apiSecret: cfg.apiSecret,
         method: 'POST',
         endpoint: '/fapi/v1/order',
-        params: legacyParams,
+        params: buildLegacyParams(closePosition),
       });
       return { ok: true, via: 'legacy', data: res };
     } catch (legacyErr) {
+      if (closePosition && quantityStr && legacyErr?.binanceCode !== -2021) {
+        try {
+          const res = await binanceSignedRequest({
+            market: 'futures',
+            mode: cfg.mode,
+            apiKey: cfg.apiKey,
+            apiSecret: cfg.apiSecret,
+            method: 'POST',
+            endpoint: '/fapi/v1/order',
+            params: buildLegacyParams(false),
+          });
+          return { ok: true, via: 'legacy', data: res };
+        } catch (legacyQtyErr) {
+          return { ok: false, error: legacyQtyErr.message || legacyErr.message || algoErr.message };
+        }
+      }
       return { ok: false, error: algoErr.message || legacyErr.message };
     }
   }
+}
+
+async function cancelFuturesSingleOrder({ cfg, symbol, isAlgo, algoId, orderId }) {
+  const sym = normalizeSymbol(symbol);
+  if (!sym) return false;
+  try {
+    if (isAlgo && algoId) {
+      await binanceSignedRequest({
+        market: 'futures',
+        mode: cfg.mode,
+        apiKey: cfg.apiKey,
+        apiSecret: cfg.apiSecret,
+        method: 'DELETE',
+        endpoint: '/fapi/v1/algoOrder',
+        params: { symbol: sym, algoId },
+      });
+      return true;
+    }
+    if (orderId) {
+      await binanceSignedRequest({
+        market: 'futures',
+        mode: cfg.mode,
+        apiKey: cfg.apiKey,
+        apiSecret: cfg.apiSecret,
+        method: 'DELETE',
+        endpoint: '/fapi/v1/order',
+        params: { symbol: sym, orderId },
+      });
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function cleanupOrphanedFuturesTpSl({
+  cfg,
+  symbol,
+  entrySide,
+  positionSide = 'BOTH',
+  knownPositions,
+}) {
+  const sym = normalizeSymbol(symbol);
+  const normEntrySide = String(entrySide || '').toUpperCase();
+  if (!sym || (normEntrySide !== 'BUY' && normEntrySide !== 'SELL')) {
+    return { canceledCount: 0, canceledIds: [] };
+  }
+  const closeSide = normEntrySide === 'BUY' ? 'SELL' : 'BUY';
+  const normPosSide = String(positionSide || 'BOTH').toUpperCase();
+
+  let posList = Array.isArray(knownPositions) ? knownPositions : null;
+  if (!posList) {
+    try {
+      const riskRes = await binanceSignedRequest({
+        market: 'futures',
+        mode: cfg.mode,
+        apiKey: cfg.apiKey,
+        apiSecret: cfg.apiSecret,
+        method: 'GET',
+        endpoint: '/fapi/v2/positionRisk',
+        params: { symbol: sym },
+      });
+      posList = Array.isArray(riskRes) ? riskRes : [];
+    } catch {
+      return { canceledCount: 0, canceledIds: [] };
+    }
+  }
+
+  const hasActivePosOnSide = posList.some((p) => {
+    if (!p || normalizeSymbol(p.symbol) !== sym) return false;
+    let isLong = false;
+    let hasQty = false;
+    if (typeof p.positionAmt !== 'undefined') {
+      const amt = Number(p.positionAmt ?? 0);
+      hasQty = Number.isFinite(amt) && Math.abs(amt) > 0;
+      isLong = amt > 0;
+    } else {
+      const qty = Number(p.qty ?? 0);
+      hasQty = Number.isFinite(qty) && qty > 0;
+      isLong = String(p.side || '').toLowerCase() === 'buy';
+    }
+    if (!hasQty) return false;
+    const sameDir = normEntrySide === 'BUY' ? isLong : !isLong;
+    if (!sameDir) return false;
+    if (normPosSide !== 'BOTH') {
+      return String(p.positionSide || '').toUpperCase() === normPosSide;
+    }
+    return true;
+  });
+
+  if (hasActivePosOnSide) {
+    return { canceledCount: 0, canceledIds: [] };
+  }
+
+  let regularOpen = [];
+  let algoOpen = [];
+  try {
+    [regularOpen, algoOpen] = await Promise.all([
+      binanceSignedRequest({
+        market: 'futures',
+        mode: cfg.mode,
+        apiKey: cfg.apiKey,
+        apiSecret: cfg.apiSecret,
+        method: 'GET',
+        endpoint: '/fapi/v1/openOrders',
+        params: { symbol: sym },
+      }).catch(() => []),
+      binanceSignedRequest({
+        market: 'futures',
+        mode: cfg.mode,
+        apiKey: cfg.apiKey,
+        apiSecret: cfg.apiSecret,
+        method: 'GET',
+        endpoint: '/fapi/v1/openAlgoOrders',
+        params: { symbol: sym },
+      }).catch(() => []),
+    ]);
+  } catch {
+    return { canceledCount: 0, canceledIds: [] };
+  }
+
+  const rawAlgoList = Array.isArray(algoOpen)
+    ? algoOpen
+    : Array.isArray(algoOpen?.orders)
+    ? algoOpen.orders
+    : [];
+  const allOrders = [
+    ...(Array.isArray(regularOpen) ? regularOpen : []).map((o) =>
+      normalizeFuturesOpenOrder(o, false)
+    ),
+    ...rawAlgoList.map((o) => normalizeFuturesOpenOrder(o, true)),
+  ].filter((o) => normalizeSymbol(o.symbol) === sym);
+
+  const posSideMatches = (ordPosSide) =>
+    normPosSide === 'BOTH' ||
+    !ordPosSide ||
+    String(ordPosSide).toUpperCase() === 'BOTH' ||
+    String(ordPosSide).toUpperCase() === normPosSide;
+
+  const hasRemainingEntryLimit = allOrders.some((o) => {
+    const t = o.type.toUpperCase();
+    return (
+      !o.reduceOnly &&
+      !o.closePosition &&
+      !t.includes('TAKE_PROFIT') &&
+      !t.includes('STOP') &&
+      o.side.toUpperCase() === normEntrySide &&
+      posSideMatches(o.positionSide)
+    );
+  });
+
+  if (hasRemainingEntryLimit) {
+    return { canceledCount: 0, canceledIds: [] };
+  }
+
+  const orphaned = allOrders.filter((o) => {
+    const t = o.type.toUpperCase();
+    if (!t.includes('TAKE_PROFIT') && !t.includes('STOP')) return false;
+    if (o.side.toUpperCase() !== closeSide) return false;
+    if (!posSideMatches(o.positionSide)) return false;
+    return (
+      o.reduceOnly ||
+      o.closePosition ||
+      (normPosSide !== 'BOTH' && String(o.positionSide || '').toUpperCase() === normPosSide)
+    );
+  });
+
+  if (orphaned.length === 0) {
+    return { canceledCount: 0, canceledIds: [] };
+  }
+
+  const results = await Promise.all(
+    orphaned.map(async (o) => {
+      const ok = await cancelFuturesSingleOrder({
+        cfg,
+        symbol: sym,
+        isAlgo: o.isAlgo,
+        algoId: o.algoId,
+        orderId: o.orderId,
+      });
+      return ok ? o.id : null;
+    })
+  );
+  const canceledIds = results.filter(Boolean);
+  return { canceledCount: canceledIds.length, canceledIds };
 }
 
 function normalizeFuturesOpenOrder(o, isAlgo = false) {
   const triggerPrice = Number(o.triggerPrice ?? o.stopPrice ?? 0);
   const price = Number(o.price ?? 0);
   const qty = Number(o.origQty ?? o.quantity ?? 0);
+  const closePosition = isTruthyFlag(o.closePosition);
   return {
     id: String(isAlgo ? o.algoId ?? o.clientAlgoId : o.orderId ?? o.clientOrderId),
     orderId: isAlgo ? undefined : o.orderId !== undefined ? String(o.orderId) : undefined,
@@ -696,7 +1031,8 @@ function normalizeFuturesOpenOrder(o, isAlgo = false) {
     qty: Number.isFinite(qty) ? qty : 0,
     price: Number.isFinite(price) && price > 0 ? price : triggerPrice,
     stopPrice: Number.isFinite(triggerPrice) && triggerPrice > 0 ? triggerPrice : undefined,
-    reduceOnly: Boolean(o.reduceOnly || o.closePosition),
+    reduceOnly: isTruthyFlag(o.reduceOnly) || closePosition,
+    closePosition,
     positionSide: o.positionSide ? String(o.positionSide) : undefined,
     status: String(o.algoStatus || o.status || 'NEW'),
     time: Number(o.createTime ?? o.time ?? o.updateTime ?? Date.now()),
@@ -766,6 +1102,7 @@ function createBinanceTradeMiddleware() {
         };
         writeConfig(nextCfg);
         dualSideCache.clear();
+        lastKnownFuturesPositions.clear();
         invalidateAccountCaches();
         sendJson(res, 200, toPublicConfig(nextCfg));
         return;
@@ -777,6 +1114,7 @@ function createBinanceTradeMiddleware() {
         const nextCfg = { ...cur, apiKey: '', apiSecret: '' };
         writeConfig(nextCfg);
         dualSideCache.clear();
+        lastKnownFuturesPositions.clear();
         invalidateAccountCaches();
         sendJson(res, 200, toPublicConfig(nextCfg));
         return;
@@ -950,7 +1288,7 @@ function createBinanceTradeMiddleware() {
             const needOrders =
               force || !cachedOrders || loadNow - cachedOrders.ts >= OPEN_ORDERS_CACHE_TTL_MS;
 
-            const [acc, riskRes, openOrders, dualSidePosition] = await Promise.all([
+            const [acc, riskRes, loadedOpenOrders, dualSidePosition] = await Promise.all([
               binanceSignedRequest({
                 market: 'futures',
                 mode: cfg.mode,
@@ -1037,6 +1375,44 @@ function createBinanceTradeMiddleware() {
                 };
               })
               .filter(Boolean);
+
+            let openOrders = loadedOpenOrders;
+            const prevPositions = lastKnownFuturesPositions.get(accKey);
+            lastKnownFuturesPositions.set(
+              accKey,
+              positions.map((p) => ({
+                symbol: p.symbol,
+                side: p.side,
+                positionSide: p.positionSide,
+                qty: p.qty,
+              }))
+            );
+            if (Array.isArray(prevPositions) && prevPositions.length > 0) {
+              const makePosKey = (p) =>
+                `${p.symbol.toUpperCase()}:${(p.positionSide || 'BOTH').toUpperCase()}:${p.side}`;
+              const nextPosKeys = new Set(positions.map(makePosKey));
+              const closedPositions = prevPositions.filter((p) => !nextPosKeys.has(makePosKey(p)));
+              if (closedPositions.length > 0) {
+                const cleanupResults = await Promise.all(
+                  closedPositions.map((prevPos) =>
+                    cleanupOrphanedFuturesTpSl({
+                      cfg,
+                      symbol: prevPos.symbol,
+                      entrySide: prevPos.side === 'buy' ? 'BUY' : 'SELL',
+                      positionSide: prevPos.positionSide,
+                      knownPositions: positions,
+                    }).catch(() => ({ canceledCount: 0, canceledIds: [] }))
+                  )
+                );
+                const canceledIdSet = new Set(
+                  cleanupResults.flatMap((r) => (Array.isArray(r?.canceledIds) ? r.canceledIds : []))
+                );
+                if (canceledIdSet.size > 0) {
+                  openOrders = openOrders.filter((o) => !canceledIdSet.has(o.id));
+                  openOrdersCache.set(accKey, { orders: openOrders, ts: Date.now() });
+                }
+              }
+            }
 
             const cachedTrades = userTradesCache.get(tradesKey);
             const needTrades =
@@ -1353,6 +1729,8 @@ function createBinanceTradeMiddleware() {
           const closeSide = side === 'BUY' ? 'SELL' : 'BUY';
           let tpOrder = null;
           let slOrder = null;
+          const linkedChildren = [];
+          const useClosePosition = orderType === 'MARKET';
 
           if (Number.isFinite(rawTp) && rawTp > 0) {
             const tpStr = formatByStep(rawTp, filters.tickSize, 'nearest');
@@ -1366,9 +1744,19 @@ function createBinanceTradeMiddleware() {
               workingType,
               dualSidePosition,
               positionSide,
+              closePosition: useClosePosition,
             });
-            if (tpRes.ok) tpOrder = tpRes.data;
-            else warnings.push(`TP failed: ${tpRes.error}`);
+            if (tpRes.ok) {
+              tpOrder = tpRes.data;
+              linkedChildren.push({
+                kind: 'tp',
+                isAlgo: tpRes.via === 'algo',
+                algoId: tpRes.via === 'algo' ? String(tpRes.data?.algoId ?? '') : undefined,
+                orderId: tpRes.via !== 'algo' ? String(tpRes.data?.orderId ?? '') : undefined,
+              });
+            } else {
+              warnings.push(`TP failed: ${tpRes.error}`);
+            }
           }
 
           if (Number.isFinite(rawSl) && rawSl > 0) {
@@ -1383,9 +1771,32 @@ function createBinanceTradeMiddleware() {
               workingType,
               dualSidePosition,
               positionSide,
+              closePosition: useClosePosition,
             });
-            if (slRes.ok) slOrder = slRes.data;
-            else warnings.push(`SL failed: ${slRes.error}`);
+            if (slRes.ok) {
+              slOrder = slRes.data;
+              linkedChildren.push({
+                kind: 'sl',
+                isAlgo: slRes.via === 'algo',
+                algoId: slRes.via === 'algo' ? String(slRes.data?.algoId ?? '') : undefined,
+                orderId: slRes.via !== 'algo' ? String(slRes.data?.orderId ?? '') : undefined,
+              });
+            } else {
+              warnings.push(`SL failed: ${slRes.error}`);
+            }
+          }
+
+          if (orderType === 'LIMIT' && mainOrder?.orderId !== undefined && linkedChildren.length > 0) {
+            setOrderLink('futures', cfg.mode, symbol, String(mainOrder.orderId), {
+              symbol,
+              market: 'futures',
+              mode: cfg.mode,
+              entrySide: side,
+              positionSide: dualSidePosition ? positionSide : 'BOTH',
+              qty: qtyNum,
+              createdAt: Date.now(),
+              children: linkedChildren,
+            });
           }
 
           invalidateAccountCaches(cfg.mode, 'futures');
@@ -1629,6 +2040,7 @@ function createBinanceTradeMiddleware() {
             endpoint: '/fapi/v1/algoOpenOrders',
             params: { symbol },
           }).catch(() => null);
+          pruneOrderLinksForSymbol('futures', cfg.mode, symbol);
         }
 
         invalidateAccountCaches(cfg.mode, 'futures');
@@ -1715,6 +2127,9 @@ function createBinanceTradeMiddleware() {
               endpoint: '/fapi/v1/order',
               params: replaceParams,
             });
+            if (order?.orderId !== undefined && String(order.orderId) !== String(orderId)) {
+              moveOrderLink('futures', cfg.mode, symbol, String(orderId), String(order.orderId));
+            }
           }
         } else {
           await binanceSignedRequest({
@@ -1877,6 +2292,7 @@ function createBinanceTradeMiddleware() {
             workingType,
             dualSidePosition,
             positionSide: hedgePositionSide,
+            closePosition: true,
           });
           if (!placeRes.ok) {
             sendJson(res, 400, { error: placeRes.error || `Failed to place ${kind.toUpperCase()} order.` });
@@ -1938,8 +2354,42 @@ function createBinanceTradeMiddleware() {
           endpoint,
           params: { symbol, orderId },
         });
+        let canceledLinkedCount = 0;
+        if (market === 'futures') {
+          const link = takeOrderLink('futures', cfg.mode, symbol, String(orderId));
+          if (link && Array.isArray(link.children) && link.children.length > 0) {
+            const childResults = await Promise.all(
+              link.children.map((child) =>
+                cancelFuturesSingleOrder({
+                  cfg,
+                  symbol,
+                  isAlgo: Boolean(child.isAlgo),
+                  algoId: child.algoId,
+                  orderId: child.orderId,
+                })
+              )
+            );
+            canceledLinkedCount = childResults.filter(Boolean).length;
+          } else {
+            const canceledType = String(data?.type || '').toUpperCase();
+            const isEntryOrder =
+              !isTruthyFlag(data?.reduceOnly) &&
+              !isTruthyFlag(data?.closePosition) &&
+              !canceledType.includes('STOP') &&
+              !canceledType.includes('TAKE_PROFIT');
+            if (isEntryOrder) {
+              const cleanup = await cleanupOrphanedFuturesTpSl({
+                cfg,
+                symbol,
+                entrySide: data?.side,
+                positionSide: data?.positionSide || 'BOTH',
+              });
+              canceledLinkedCount = cleanup.canceledCount;
+            }
+          }
+        }
         invalidateAccountCaches(cfg.mode, market);
-        sendJson(res, 200, { ok: true, data });
+        sendJson(res, 200, { ok: true, data, canceledLinkedCount });
         return;
       }
 
