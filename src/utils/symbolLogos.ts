@@ -4,7 +4,7 @@ export type SymbolLogoSpec =
   | { kind: 'single'; urls: string[]; pendingLookup?: boolean }
   | { kind: 'forex_pair'; baseUrls: string[]; quoteUrls: string[] };
 
-const STORAGE_KEY = 'tradeview-tv-logoids-v1';
+const STORAGE_KEY = 'tradeview-tv-logoids-v2';
 const MAX_PERSISTED_ENTRIES = 1500;
 const MAX_CONCURRENT = 4;
 
@@ -72,6 +72,9 @@ const CURRENCY_TO_COUNTRY: Record<string, string> = {
 };
 
 const TV_CRYPTO_LOGOID_OVERRIDES: Record<string, string> = {
+  ANT: 'anthropic',
+  OPENAI: 'openai',
+  SPCX: 'spacex',
   BTW: 'crypto/XTVCBTWBI',
   JUP: 'crypto/XTVCJUPI',
   RENDER: 'crypto/XTVCRNDR',
@@ -268,10 +271,10 @@ function isCommodityOrIndexSymbol(info: SymbolInfo): boolean {
     base === 'XAG' || sym === 'XAGUSD' ||
     base === 'XPT' || sym === 'XPTUSD' ||
     base === 'XPD' || sym === 'XPDUSD' ||
-    base === 'HG' || sym === 'COPPER' ||
-    base === 'WTI' || base === 'BRENT' || base === 'HO' ||
-    sym === 'USOIL' || sym === 'UKOIL' || sym === 'HOIL' ||
-    base === 'NG' || sym === 'NGAS' ||
+    base === 'HG' || base === 'COPPER' || sym === 'COPPER' ||
+    base === 'WTI' || base === 'BRENT' || base === 'HO' || sym === 'USOIL' || sym === 'UKOIL' || sym === 'HOIL' ||
+    (info.contractType === 'TRADIFI_PERPETUAL' && (base === 'CL' || base === 'BZ')) ||
+    base === 'NG' || base === 'NATGAS' || sym === 'NGAS' ||
     base === 'RB' || sym === 'RBOB' ||
     sym === 'DXY' || base === 'DXY' ||
     sym === 'SPX' || sym === 'ES1!' || sym === 'MES1!' || base === 'ES' || base === 'MES' || base === 'SPX' ||
@@ -381,6 +384,7 @@ export function requestTvLogoResolution(info: SymbolInfo): void {
   if (info.category === 'spot' || info.category === 'futures') {
     const clean = cleanCryptoBase(info.baseAsset);
     if (TV_CRYPTO_LOGOID_OVERRIDES[clean]) return;
+    if (info.contractType === 'TRADIFI_PERPETUAL' && TV_STOCK_SLUGS[clean]) return;
   } else if (info.category === 'stocks') {
     if (TV_STOCK_SLUGS[info.symbol.toUpperCase()]) return;
   }
@@ -393,6 +397,7 @@ export function requestTvLogoResolution(info: SymbolInfo): void {
         const provUpper = info.providerSymbol.toUpperCase();
         const rawBase = info.baseAsset.toUpperCase();
         const cleanBase = cleanCryptoBase(rawBase);
+        const isTradFi = info.contractType === 'TRADIFI_PERPETUAL';
 
         const accepted = new Set<string>([
           symUpper,
@@ -407,15 +412,32 @@ export function requestTvLogoResolution(info: SymbolInfo): void {
           `${rawBase}USDT.P`,
         ]);
 
-        const matchCrypto = (list: TvSearchSymbol[]): string | null => {
+        const matchCrypto = (
+          list: TvSearchSymbol[],
+          requireSlugOnly = false
+        ): string | null => {
+          let fallbackMatch: string | null = null;
           for (const s of list) {
+            if (s.type === 'derivative-metrics') continue;
             const sym = s.symbol?.toUpperCase() ?? '';
-            const logo = s['base-currency-logoid'] ?? '';
-            if (accepted.has(sym) && (logo.startsWith('crypto/') || logo.startsWith('metal/'))) {
-              return logo;
+            if (!accepted.has(sym)) continue;
+            const slugLogo = s.logoid ?? '';
+            const baseLogo = s['base-currency-logoid'] ?? '';
+            const candidate = slugLogo
+              ? slugLogo
+              : !requireSlugOnly &&
+                  (baseLogo.startsWith('crypto/') || baseLogo.startsWith('metal/'))
+                ? baseLogo
+                : '';
+            if (!candidate) continue;
+            if (sym === symUpper) {
+              return candidate;
+            }
+            if (!fallbackMatch) {
+              fallbackMatch = candidate;
             }
           }
-          return null;
+          return fallbackMatch;
         };
 
         let found = matchCrypto(
@@ -435,7 +457,8 @@ export function requestTvLogoResolution(info: SymbolInfo): void {
               hl: '0',
               lang: 'en',
               domain: 'production',
-            })
+            }),
+            isTradFi
           );
         }
 
@@ -486,11 +509,44 @@ export function requestTvLogoResolution(info: SymbolInfo): void {
 }
 
 function ingestSearchResults(list: TvSearchSymbol[]): void {
+  const binanceResolvedBases = new Set<string>();
   for (const s of list) {
+    if (s.type === 'derivative-metrics') continue;
     const rawSym = s.symbol?.toUpperCase();
     if (!rawSym) continue;
-
+    const exUpper = (s.exchange ?? '').toUpperCase();
     const baseLogo = s['base-currency-logoid'];
+
+    if (
+      exUpper === 'BINANCE' &&
+      (s.type === 'swap' || s.type === 'spot' || s.type === 'futures')
+    ) {
+      const logo =
+        s.logoid ||
+        (baseLogo &&
+        (baseLogo.startsWith('crypto/') || baseLogo.startsWith('metal/'))
+          ? baseLogo
+          : '');
+      if (logo) {
+        const noPerp = rawSym.replace(/\.P$/, '');
+        const rawBase = noPerp.replace(STRIP_QUOTE_RE, '');
+        const clean = cleanCryptoBase(rawBase);
+        if (
+          clean &&
+          clean !== rawSym &&
+          !TV_CRYPTO_LOGOID_OVERRIDES[clean] &&
+          clean !== 'XAU' &&
+          clean !== 'XAG'
+        ) {
+          binanceResolvedBases.add(clean);
+          if (s.logoid || !resolvedLogoIdMap.has(`crypto:${clean}`)) {
+            recordResolvedLogoId(`crypto:${clean}`, logo);
+          }
+        }
+      }
+      continue;
+    }
+
     if (baseLogo && baseLogo.startsWith('crypto/')) {
       const noPerp = rawSym.replace(/\.P$/, '');
       const rawBase = noPerp.replace(STRIP_QUOTE_RE, '');
@@ -501,6 +557,7 @@ function ingestSearchResults(list: TvSearchSymbol[]): void {
         !TV_CRYPTO_LOGOID_OVERRIDES[clean] &&
         clean !== 'XAU' &&
         clean !== 'XAG' &&
+        !binanceResolvedBases.has(clean) &&
         !resolvedLogoIdMap.has(`crypto:${clean}`)
       ) {
         recordResolvedLogoId(`crypto:${clean}`, baseLogo);
@@ -508,7 +565,6 @@ function ingestSearchResults(list: TvSearchSymbol[]): void {
     }
 
     const stockLogo = s.logoid;
-    const exUpper = (s.exchange ?? '').toUpperCase();
     if (
       stockLogo &&
       (s.type === 'stock' || s.type === 'fund' || s.type === 'dr') &&
@@ -573,13 +629,21 @@ export function getSymbolLogoSpec(info: SymbolInfo, size: number): SymbolLogoSpe
   if (base === 'XPD' || sym === 'XPDUSD') {
     return { kind: 'single', urls: dedupe([tv('metal/palladium'), 'https://s3-symbol-logo.tradingview.com/metal/palladium.svg']) };
   }
-  if (base === 'HG' || sym === 'COPPER') {
+  if (base === 'HG' || base === 'COPPER' || sym === 'COPPER') {
     return { kind: 'single', urls: dedupe([tv('metal/copper'), 'https://s3-symbol-logo.tradingview.com/metal/copper.svg']) };
   }
-  if (base === 'WTI' || base === 'BRENT' || base === 'HO' || sym === 'USOIL' || sym === 'UKOIL' || sym === 'HOIL') {
+  if (
+    base === 'WTI' ||
+    base === 'BRENT' ||
+    base === 'HO' ||
+    sym === 'USOIL' ||
+    sym === 'UKOIL' ||
+    sym === 'HOIL' ||
+    (info.contractType === 'TRADIFI_PERPETUAL' && (base === 'CL' || base === 'BZ'))
+  ) {
     return { kind: 'single', urls: dedupe([tv('crude-oil'), 'https://s3-symbol-logo.tradingview.com/crude-oil.svg']) };
   }
-  if (base === 'NG' || sym === 'NGAS') {
+  if (base === 'NG' || base === 'NATGAS' || sym === 'NGAS') {
     return { kind: 'single', urls: dedupe([tv('natural-gas'), 'https://s3-symbol-logo.tradingview.com/natural-gas.svg']) };
   }
   if (base === 'RB' || sym === 'RBOB') {
@@ -633,19 +697,29 @@ export function getSymbolLogoSpec(info: SymbolInfo, size: number): SymbolLogoSpe
     const clean = cleanCryptoBase(base);
     const lower = clean.toLowerCase();
     const cacheKey = `crypto:${clean}`;
-    const exactId = TV_CRYPTO_LOGOID_OVERRIDES[clean] ?? resolvedLogoIdMap.get(cacheKey);
+    const isTradFi = info.contractType === 'TRADIFI_PERPETUAL';
+    const exactId =
+      TV_CRYPTO_LOGOID_OVERRIDES[clean] ??
+      (isTradFi ? TV_STOCK_SLUGS[clean] : undefined) ??
+      resolvedLogoIdMap.get(cacheKey);
     if (exactId) {
+      const urls: string[] = [
+        tv(exactId),
+        `https://s3-symbol-logo.tradingview.com/${exactId}.svg`,
+      ];
+      if (!isTradFi && exactId.startsWith('crypto/')) {
+        urls.push(`https://assets.coincap.io/assets/icons/${lower}@2x.png`);
+        urls.push(`https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/svg/color/${lower}.svg`);
+      }
       return {
         kind: 'single',
-        urls: dedupe([
-          tv(exactId),
-          `https://s3-symbol-logo.tradingview.com/${exactId}.svg`,
-          `https://assets.coincap.io/assets/icons/${lower}@2x.png`,
-          `https://cdn.jsdelivr.net/gh/spothq/cryptocurrency-icons@master/svg/color/${lower}.svg`,
-        ]),
+        urls: dedupe(urls),
       };
     }
     if (VERIFIED_STANDARD_CRYPTO_BASES.has(clean) || negativeCheckedSet.has(cacheKey)) {
+      if (isTradFi) {
+        return { kind: 'single', urls: [] };
+      }
       const urls: string[] = [
         `https://s3-symbol-logo.tradingview.com/crypto/XTVC${clean}${big}.svg`,
       ];

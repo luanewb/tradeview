@@ -182,7 +182,7 @@ export const SymbolLogo: React.FC<SymbolLogoProps> = React.memo(
     const spec = useMemo(
       () => getSymbolLogoSpec(info, size),
       // eslint-disable-next-line react-hooks/exhaustive-deps
-      [info.symbol, info.baseAsset, info.quoteAsset, info.category, size, logoRev]
+      [info.symbol, info.baseAsset, info.quoteAsset, info.category, info.contractType, size, logoRev]
     );
 
     useEffect(() => {
@@ -190,7 +190,7 @@ export const SymbolLogo: React.FC<SymbolLogoProps> = React.memo(
         requestTvLogoResolution(info);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [spec, info.symbol, info.baseAsset, info.quoteAsset, info.category, info.exchange, info.providerSymbol]);
+    }, [spec, info.symbol, info.baseAsset, info.quoteAsset, info.category, info.contractType, info.exchange, info.providerSymbol]);
 
     const fallbackBg = getSymbolBadgeColor(info);
     const fallbackLabel = getSymbolBadgeText(info);
