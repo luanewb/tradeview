@@ -20,10 +20,12 @@ const PROXY_TIMEOUT_MS = 20000;
 const { createAccountMiddleware, closeAllProfileEventStreams } = await import('./accountPlugin.mjs');
 const { createBinanceTradeMiddleware } = await import('./binanceTradePlugin.mjs');
 const { createSnapshotMiddleware } = await import('./snapshotPlugin.mjs');
+const { createPriceCacheMiddleware } = await import('./priceCachePlugin.mjs');
 
 const accountMiddleware = createAccountMiddleware();
 const binanceTradeMiddleware = createBinanceTradeMiddleware();
 const snapshotMiddleware = createSnapshotMiddleware();
+const priceCacheMiddleware = createPriceCacheMiddleware();
 
 const DEFAULT_BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
@@ -364,6 +366,12 @@ const server = http.createServer(async (req, res) => {
   ) {
     const handled = await runMiddleware(snapshotMiddleware, req, res);
     if (!handled || res.writableEnded) return;
+  }
+
+  // 2c. Local disk price cache API
+  if (pathname === '/api/price-cache' || pathname.startsWith('/api/price-cache/')) {
+    await runMiddleware(priceCacheMiddleware, req, res);
+    return;
   }
 
   // 3. MT5 Bridge disabled in standalone portable build

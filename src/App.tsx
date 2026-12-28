@@ -35,7 +35,7 @@ import { TopBar } from './components/TopBar/TopBar';
 import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { MultiChartGrid } from './components/Workspace/MultiChartGrid';
 import { INTERVAL_SECONDS } from './constants/defaults';
-import { fetch24hTickers, fetchExchangeSymbols, fetchKlines, klineWS, tickerWS } from './services/binance';
+import { fetch24hTickers, fetchExchangeSymbols, fetchKlines, klineWS, prefetchKlines, tickerWS } from './services/binance';
 import { evaluateAndExecuteAutoTradeBots } from './services/autoTradeEngine';
 import { isApplyingRemoteSnapshot } from './services/accountSync';
 import {
@@ -50,7 +50,12 @@ import {
   startWatchlistSync,
 } from './services/watchlistSync';
 import { useAuthStore } from './store/useAuthStore';
-import { extractPersistedTradeSnapshot, getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
+import {
+  extractPersistedTradeSnapshot,
+  getNavigableWatchlistSymbols,
+  getWatchlistSymbols,
+  useTradeStore,
+} from './store/useTradeStore';
 import type { Candle, Interval } from './types/trading';
 import { getSymbolCandles, setSymbolCandles } from './utils/activeCandlesRegistry';
 import { isIndicatorOrStrategyAlert } from './utils/alerts';
@@ -81,6 +86,8 @@ export const App: React.FC = () => {
     activeAlertSymbolsKey,
     activeBgIndicatorAlertStreamsKey,
     activeAutoTradeSymbolsKey,
+    watchlistSort,
+    watchlistSortDir,
   } = useTradeStore(
     useShallow((s) => ({
       theme: s.theme,
@@ -99,6 +106,8 @@ export const App: React.FC = () => {
       setLayoutManagerOpen: s.setLayoutManagerOpen,
       setApiSettingsModalOpen: s.setApiSettingsModalOpen,
       openAlertModal: s.openAlertModal,
+      watchlistSort: s.watchlistSort,
+      watchlistSortDir: s.watchlistSortDir,
       activeAlertSymbolsKey: Array.from(
         new Set(s.alerts.filter((a) => a.active).map((a) => a.symbol))
       )
@@ -218,6 +227,78 @@ export const App: React.FC = () => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subscribedKey]);
+
+  // Smart watchlist prefetch: prioritize neighbors (+1, -1, +2, -2, +3), then remaining (max 30)
+  const activePaneForPrefetch = panes.find((p) => p.id === activePaneId) ?? panes[0];
+  const prefetchSymbol = activePaneForPrefetch?.symbol ?? '';
+  const prefetchInterval = activePaneForPrefetch?.interval ?? '1h';
+  useEffect(() => {
+    if (!prefetchSymbol || !activeWatchlist) return;
+
+    let cancelled = false;
+    const startTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      const ordered = getNavigableWatchlistSymbols(
+        activeWatchlist,
+        useTradeStore.getState().tickers,
+        watchlistSort,
+        watchlistSortDir
+      );
+      if (ordered.length <= 1) return;
+
+      const queue: string[] = [];
+      const seen = new Set<string>([prefetchSymbol]);
+      const addSym = (sym: string | undefined) => {
+        if (!sym || seen.has(sym) || queue.length >= 30) return;
+        seen.add(sym);
+        queue.push(sym);
+      };
+
+      const curIdx = ordered.indexOf(prefetchSymbol);
+      if (curIdx !== -1) {
+        const offsets = [1, -1, 2, -2, 3];
+        for (const off of offsets) {
+          const idx = (curIdx + off + ordered.length) % ordered.length;
+          addSym(ordered[idx]);
+        }
+      }
+      for (const sym of ordered) {
+        addSym(sym);
+      }
+
+      if (queue.length === 0) return;
+
+      let cursor = 0;
+      const sleep = (ms: number) =>
+        new Promise<void>((resolve) => {
+          window.setTimeout(resolve, ms);
+        });
+
+      const worker = async () => {
+        while (!cancelled && cursor < queue.length) {
+          if (typeof document !== 'undefined' && document.hidden) {
+            return;
+          }
+          const sym = queue[cursor++];
+          const source = await prefetchKlines(sym, prefetchInterval).catch(() => 'skipped' as const);
+          if (cancelled) return;
+          if (source === 'network') {
+            await sleep(150);
+          }
+        }
+      };
+
+      const concurrency = Math.min(2, queue.length);
+      for (let i = 0; i < concurrency; i += 1) {
+        void worker();
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+    };
+  }, [prefetchSymbol, prefetchInterval, activeWatchlist, watchlistSort, watchlistSortDir]);
 
   // Background kline monitor for active Indicator/Strategy/Plot alerts whose (symbol, interval) is not visible in any pane
   const visiblePaneStreamKey = panes.map((p) => `${p.symbol}:${p.interval}`).sort().join(',');

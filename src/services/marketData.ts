@@ -147,6 +147,7 @@ export function setMt5BridgeEnabled(enabled: boolean): void {
     // ignore storage errors
   }
   mt5State.checkedAt = 0;
+  clearNonBinanceKlineCache();
   if (!enabled) {
     tickerWS.refreshMt5Routing();
   } else {
@@ -357,6 +358,7 @@ export function setTwelveDataApiKey(key: string): void {
   }
   tdCandleCache.clear();
   tdPrevCloseCache.clear();
+  clearNonBinanceKlineCache();
   emitExternalSettingChange();
 }
 
@@ -1108,12 +1110,267 @@ async function fetchYahooKlines(
   }
 }
 
-export async function fetchKlines(
+const PRICE_CACHE_API = '/api/price-cache';
+const MAX_KLINE_RAM_ENTRIES = 120;
+const MAX_KLINE_CACHE_BARS = 1500;
+
+export interface CachedKlinesEntry {
+  symbol: string;
+  interval: Interval;
+  candles: Candle[];
+  fetchedAt: number;
+  activeExchange?: string;
+}
+
+export interface FetchKlinesResult {
+  candles: Candle[];
+  isDemo: boolean;
+  activeExchange?: string;
+  demoReason?: string;
+}
+
+interface DiskCacheGetResponse {
+  hit?: boolean;
+  symbol?: string;
+  interval?: Interval;
+  fetchedAt?: number;
+  activeExchange?: string;
+  candles?: Candle[];
+}
+
+const klineRamCache = new Map<string, CachedKlinesEntry>();
+const diskReadInflight = new Map<string, Promise<CachedKlinesEntry | null>>();
+const diskWriteTimers = new Map<string, number>();
+const inflightKlines = new Map<string, Promise<FetchKlinesResult>>();
+const inflightDeltaSync = new Map<string, Promise<FetchKlinesResult | null>>();
+
+function getKlineCacheKey(symbol: string, interval: Interval): string {
+  return `${symbol.toUpperCase()}:${interval}`;
+}
+
+function mergeCandlesByTime(existing: Candle[] | undefined, incoming: Candle[]): Candle[] {
+  const byTime = new Map<number, Candle>();
+  if (existing && existing.length > 0) {
+    for (let i = 0; i < existing.length; i += 1) {
+      const c = existing[i];
+      if (Number.isFinite(c.time)) byTime.set(c.time, c);
+    }
+  }
+  for (let i = 0; i < incoming.length; i += 1) {
+    const c = incoming[i];
+    if (
+      Number.isFinite(c.time) &&
+      Number.isFinite(c.open) &&
+      Number.isFinite(c.high) &&
+      Number.isFinite(c.low) &&
+      Number.isFinite(c.close)
+    ) {
+      byTime.set(c.time, c);
+    }
+  }
+  const merged = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  if (merged.length > MAX_KLINE_CACHE_BARS) {
+    return merged.slice(merged.length - MAX_KLINE_CACHE_BARS);
+  }
+  return merged;
+}
+
+function setRamCachedKlines(entry: CachedKlinesEntry): CachedKlinesEntry {
+  const upper = entry.symbol.toUpperCase();
+  const key = getKlineCacheKey(upper, entry.interval);
+  const existing = klineRamCache.get(key);
+  const mergedCandles = mergeCandlesByTime(existing?.candles, entry.candles);
+  const stored: CachedKlinesEntry = {
+    symbol: upper,
+    interval: entry.interval,
+    candles: mergedCandles,
+    fetchedAt: Math.max(existing?.fetchedAt ?? 0, entry.fetchedAt),
+    activeExchange: entry.activeExchange ?? existing?.activeExchange,
+  };
+  if (klineRamCache.has(key)) {
+    klineRamCache.delete(key);
+  }
+  klineRamCache.set(key, stored);
+  while (klineRamCache.size > MAX_KLINE_RAM_ENTRIES) {
+    const oldestKey = klineRamCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    klineRamCache.delete(oldestKey);
+  }
+  return stored;
+}
+
+function clearNonBinanceKlineCache(): void {
+  const keysToDelete: string[] = [];
+  klineRamCache.forEach((entry, key) => {
+    const info = getSymbolInfo(entry.symbol);
+    const isBinance =
+      info.source === 'binance_spot' ||
+      info.source === 'binance_fapi' ||
+      info.source === 'binance_dapi';
+    if (!isBinance) keysToDelete.push(key);
+  });
+  for (const key of keysToDelete) {
+    klineRamCache.delete(key);
+    const t = diskWriteTimers.get(key);
+    if (t !== undefined) {
+      window.clearTimeout(t);
+      diskWriteTimers.delete(key);
+    }
+  }
+}
+
+export function getCachedKlines(symbol: string, interval: Interval): CachedKlinesEntry | null {
+  const key = getKlineCacheKey(symbol, interval);
+  const entry = klineRamCache.get(key);
+  if (!entry || entry.candles.length === 0) return null;
+  // Refresh LRU order
+  klineRamCache.delete(key);
+  klineRamCache.set(key, entry);
+  return {
+    ...entry,
+    candles: entry.candles.slice(),
+  };
+}
+
+function scheduleDiskCacheWrite(entry: CachedKlinesEntry, immediate = false): void {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+  if (!entry.candles || entry.candles.length === 0) return;
+  const upper = entry.symbol.toUpperCase();
+  const key = getKlineCacheKey(upper, entry.interval);
+
+  const prevTimer = diskWriteTimers.get(key);
+  if (prevTimer !== undefined) {
+    window.clearTimeout(prevTimer);
+  }
+
+  const delayMs = immediate ? 250 : 4000;
+  const timer = window.setTimeout(() => {
+    diskWriteTimers.delete(key);
+    const latest = klineRamCache.get(key) ?? entry;
+    if (!latest.candles || latest.candles.length === 0) return;
+    void fetch(PRICE_CACHE_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: upper,
+        interval: latest.interval,
+        fetchedAt: latest.fetchedAt,
+        activeExchange: latest.activeExchange,
+        candles: latest.candles,
+      }),
+    }).catch(() => {
+      // Ignore disk cache write errors
+    });
+  }, delayMs);
+
+  diskWriteTimers.set(key, timer);
+}
+
+export async function readDiskCachedKlines(
+  symbol: string,
+  interval: Interval
+): Promise<CachedKlinesEntry | null> {
+  const fromRam = getCachedKlines(symbol, interval);
+  if (fromRam) return fromRam;
+
+  const upper = symbol.toUpperCase();
+  const key = getKlineCacheKey(upper, interval);
+  const existingReq = diskReadInflight.get(key);
+  if (existingReq) return existingReq;
+
+  const req = (async (): Promise<CachedKlinesEntry | null> => {
+    try {
+      const qs = new URLSearchParams({ symbol: upper, interval });
+      const data = await fetchJsonWithTimeout<DiskCacheGetResponse>(
+        `${PRICE_CACHE_API}?${qs.toString()}`,
+        1500
+      );
+      if (!data?.hit || !Array.isArray(data.candles) || data.candles.length === 0) {
+        return null;
+      }
+      const stored = setRamCachedKlines({
+        symbol: upper,
+        interval,
+        candles: data.candles,
+        fetchedAt: Number.isFinite(Number(data.fetchedAt)) ? Number(data.fetchedAt) : 0,
+        activeExchange: data.activeExchange,
+      });
+      return {
+        ...stored,
+        candles: stored.candles.slice(),
+      };
+    } catch {
+      return null;
+    } finally {
+      diskReadInflight.delete(key);
+    }
+  })();
+
+  diskReadInflight.set(key, req);
+  return req;
+}
+
+export function updateCachedKlineBar(
+  symbol: string,
+  interval: Interval,
+  candle: Candle,
+  isClosed = false
+): void {
+  const key = getKlineCacheKey(symbol, interval);
+  const entry = klineRamCache.get(key);
+  if (!entry || entry.candles.length === 0) return;
+  const arr = entry.candles;
+  const lastIdx = arr.length - 1;
+  const last = arr[lastIdx];
+  if (candle.time < last.time) return;
+
+  if (candle.time === last.time) {
+    arr[lastIdx] = candle;
+  } else {
+    arr.push(candle);
+    if (arr.length > MAX_KLINE_CACHE_BARS) {
+      arr.splice(0, arr.length - MAX_KLINE_CACHE_BARS);
+    }
+  }
+  entry.fetchedAt = Date.now();
+  // Refresh LRU position
+  klineRamCache.delete(key);
+  klineRamCache.set(key, entry);
+  scheduleDiskCacheWrite(entry, isClosed);
+}
+
+export function mergeHistoricalKlinesToCache(
+  symbol: string,
+  interval: Interval,
+  candles: Candle[],
+  activeExchange?: string
+): void {
+  if (!Array.isArray(candles) || candles.length === 0) return;
+  const upper = symbol.toUpperCase();
+  const stored = setRamCachedKlines({
+    symbol: upper,
+    interval,
+    candles,
+    fetchedAt: Date.now(),
+    activeExchange,
+  });
+  scheduleDiskCacheWrite(stored, true);
+}
+
+function getRateLimitSourceForSymbol(symbol: string): BinanceRateLimitSource | null {
+  const info = getSymbolInfo(symbol);
+  if (info.source === 'binance_fapi') return 'fapi';
+  if (info.source === 'binance_dapi') return 'dapi';
+  if (info.source === 'binance_spot') return 'spot';
+  return null;
+}
+
+async function fetchKlinesNetwork(
   symbol: string,
   interval: Interval,
   limit = 500,
   endTimeMs?: number
-): Promise<{ candles: Candle[]; isDemo: boolean; activeExchange?: string; demoReason?: string }> {
+): Promise<FetchKlinesResult> {
   const info = getSymbolInfo(symbol);
 
   const isBinance =
@@ -1247,6 +1504,159 @@ export async function fetchKlines(
       demoReason: rateInfo?.reason,
     };
   }
+}
+
+export async function fetchKlines(
+  symbol: string,
+  interval: Interval,
+  limit = 500,
+  endTimeMs?: number,
+  options?: { bypassInflight?: boolean; skipCacheWrite?: boolean }
+): Promise<FetchKlinesResult> {
+  const upper = symbol.toUpperCase();
+  if (endTimeMs !== undefined) {
+    return fetchKlinesNetwork(upper, interval, limit, endTimeMs);
+  }
+
+  const dedupeKey = `${upper}:${interval}:${limit}`;
+  if (!options?.bypassInflight) {
+    const existingReq = inflightKlines.get(dedupeKey);
+    if (existingReq) return existingReq;
+  }
+
+  const req = fetchKlinesNetwork(upper, interval, limit, undefined)
+    .then((result) => {
+      if (!result.isDemo && result.candles.length > 0 && !options?.skipCacheWrite) {
+        const stored = setRamCachedKlines({
+          symbol: upper,
+          interval,
+          candles: result.candles,
+          fetchedAt: Date.now(),
+          activeExchange: result.activeExchange,
+        });
+        scheduleDiskCacheWrite(stored, true);
+      }
+      return result;
+    })
+    .finally(() => {
+      if (!options?.bypassInflight) {
+        inflightKlines.delete(dedupeKey);
+      }
+    });
+
+  if (!options?.bypassInflight) {
+    inflightKlines.set(dedupeKey, req);
+  }
+  return req;
+}
+
+export async function syncKlinesDelta(
+  symbol: string,
+  interval: Interval,
+  existing?: CachedKlinesEntry
+): Promise<FetchKlinesResult | null> {
+  const upper = symbol.toUpperCase();
+  const base = existing ?? getCachedKlines(upper, interval);
+  if (!base || base.candles.length === 0) return null;
+
+  const info = getSymbolInfo(upper);
+  const step = INTERVAL_SECONDS[interval];
+  const lastTime = base.candles[base.candles.length - 1]?.time ?? 0;
+  const elapsedBars = Math.max(0, Math.floor((Date.now() / 1000 - lastTime) / step));
+  const ageMs = Date.now() - base.fetchedAt;
+
+  if (elapsedBars === 0) {
+    if (info.source === 'yahoo' || info.source === 'twelvedata_fxcm') {
+      if (ageMs < 30_000) return null;
+    } else if (ageMs < 5_000) {
+      return null;
+    }
+  }
+
+  const rateSource = getRateLimitSourceForSymbol(upper);
+  if (rateSource && getBinanceRateLimitInfo(rateSource)) {
+    return null;
+  }
+
+  const syncKey = getKlineCacheKey(upper, interval);
+  const inflight = inflightDeltaSync.get(syncKey);
+  if (inflight) return inflight;
+
+  const tailLimit = Math.min(500, Math.max(10, elapsedBars + 5));
+  const req = fetchKlines(upper, interval, tailLimit, undefined, {
+    bypassInflight: true,
+    skipCacheWrite: true,
+  })
+    .then((res): FetchKlinesResult | null => {
+      if (res.isDemo || res.candles.length === 0) return null;
+      const latestBase = getCachedKlines(upper, interval) ?? base;
+      const merged = mergeCandlesByTime(latestBase.candles, res.candles);
+      const activeExchange = res.activeExchange ?? latestBase.activeExchange;
+      const stored = setRamCachedKlines({
+        symbol: upper,
+        interval,
+        candles: merged,
+        fetchedAt: Date.now(),
+        activeExchange,
+      });
+      scheduleDiskCacheWrite(stored, true);
+      return {
+        candles: stored.candles.slice(),
+        isDemo: false,
+        activeExchange: stored.activeExchange,
+      };
+    })
+    .catch(() => null)
+    .finally(() => {
+      inflightDeltaSync.delete(syncKey);
+    });
+
+  inflightDeltaSync.set(syncKey, req);
+  return req;
+}
+
+export async function prefetchKlines(
+  symbol: string,
+  interval: Interval
+): Promise<'ram' | 'disk' | 'network' | 'skipped'> {
+  const upper = symbol.toUpperCase();
+  const step = INTERVAL_SECONDS[interval];
+
+  const ramHit = getCachedKlines(upper, interval);
+  if (ramHit && ramHit.candles.length > 0) {
+    const lastTime = ramHit.candles[ramHit.candles.length - 1]?.time ?? 0;
+    const elapsedBars = Math.max(0, Math.floor((Date.now() / 1000 - lastTime) / step));
+    if (Date.now() - ramHit.fetchedAt < 60_000 && elapsedBars < 2) {
+      return 'ram';
+    }
+    const rateSource = getRateLimitSourceForSymbol(upper);
+    if (rateSource && getBinanceRateLimitInfo(rateSource)) {
+      return 'skipped';
+    }
+    void syncKlinesDelta(upper, interval, ramHit);
+    return 'ram';
+  }
+
+  const diskHit = await readDiskCachedKlines(upper, interval);
+  if (diskHit && diskHit.candles.length > 0) {
+    const lastTime = diskHit.candles[diskHit.candles.length - 1]?.time ?? 0;
+    const elapsedBars = Math.max(0, Math.floor((Date.now() / 1000 - lastTime) / step));
+    if (elapsedBars >= 1 || Date.now() - diskHit.fetchedAt >= 20_000) {
+      const rateSource = getRateLimitSourceForSymbol(upper);
+      if (!rateSource || !getBinanceRateLimitInfo(rateSource)) {
+        void syncKlinesDelta(upper, interval, diskHit);
+      }
+    }
+    return 'disk';
+  }
+
+  const rateSource = getRateLimitSourceForSymbol(upper);
+  if (rateSource && getBinanceRateLimitInfo(rateSource)) {
+    return 'skipped';
+  }
+
+  await fetchKlines(upper, interval, 500);
+  return 'network';
 }
 
 function getTradFiKeywords(baseAsset: string): string[] | undefined {
@@ -2327,6 +2737,7 @@ class KlineWebSocketManager {
             volume: Number(msg.candle.volume ?? 0),
           };
           lastDemoPriceMap.set(info.symbol, candle.close);
+          updateCachedKlineBar(info.symbol, interval, candle, Boolean(msg.isClosed));
           entry.callbacks.forEach((cb) => cb(candle, Boolean(msg.isClosed)));
         } catch {
           // Ignore malformed WS message
@@ -2405,6 +2816,7 @@ class KlineWebSocketManager {
       }
 
       lastDemoPriceMap.set(info.symbol, price);
+      updateCachedKlineBar(info.symbol, interval, nextBar, false);
       entry.callbacks.forEach((cb) => cb(nextBar, false));
     };
 
@@ -2433,6 +2845,7 @@ class KlineWebSocketManager {
         const latest = bars[bars.length - 1];
         if (!latest || entry.closedByUs) return;
         lastDemoPriceMap.set(info.symbol, latest.close);
+        updateCachedKlineBar(info.symbol, interval, latest, false);
         entry.callbacks.forEach((cb) => cb(latest, false));
       } catch {
         // Silent retry on next interval tick
@@ -2506,6 +2919,7 @@ class KlineWebSocketManager {
               candle.low
             );
           }
+          updateCachedKlineBar(info.symbol, interval, candle, k.x);
           entry.callbacks.forEach((cb) => cb(candle, k.x));
         } catch {
           // Ignore malformed WS message

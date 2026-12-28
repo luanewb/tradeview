@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { getSymbolInfo } from '../../constants/markets';
+import { prefetchKlines } from '../../services/binance';
 import { SymbolLogo } from '../Common/SymbolLogo';
 import { getDisplayWatchlistRows, useTradeStore } from '../../store/useTradeStore';
 import type { WatchlistDragKey, WatchlistItem, WatchlistSortKey } from '../../types/trading';
@@ -174,6 +175,7 @@ export const WatchlistPanel: React.FC = () => {
   const rafRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const hoverPrefetchTimerRef = useRef<number | null>(null);
   const reorderRef = useRef(reorderWatchlistItem);
   reorderRef.current = reorderWatchlistItem;
 
@@ -279,6 +281,10 @@ export const WatchlistPanel: React.FC = () => {
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
+      if (hoverPrefetchTimerRef.current !== null) {
+        window.clearTimeout(hoverPrefetchTimerRef.current);
+        hoverPrefetchTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -986,6 +992,24 @@ export const WatchlistPanel: React.FC = () => {
                 style={{
                   backgroundColor: isSelected ? 'var(--tv-bg-selected-row)' : undefined,
                   borderBottom: '1px solid var(--tv-border-subtle)',
+                }}
+                onMouseEnter={() => {
+                  if (hoverPrefetchTimerRef.current !== null) {
+                    window.clearTimeout(hoverPrefetchTimerRef.current);
+                  }
+                  hoverPrefetchTimerRef.current = window.setTimeout(() => {
+                    hoverPrefetchTimerRef.current = null;
+                    const st = useTradeStore.getState();
+                    const activePane = st.panes.find((p) => p.id === st.activePaneId) ?? st.panes[0];
+                    if (!activePane || activePane.symbol === sym) return;
+                    void prefetchKlines(sym, activePane.interval);
+                  }, 60);
+                }}
+                onMouseLeave={() => {
+                  if (hoverPrefetchTimerRef.current !== null) {
+                    window.clearTimeout(hoverPrefetchTimerRef.current);
+                    hoverPrefetchTimerRef.current = null;
+                  }
                 }}
                 onClick={() => {
                   if (suppressClickRef.current) return;
