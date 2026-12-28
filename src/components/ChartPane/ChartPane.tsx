@@ -51,7 +51,7 @@ import { placeBinanceOrder, resolveBinanceTradingSymbol } from '../../services/b
 import { playChime } from '../../utils/sound';
 import { SymbolLogo } from '../Common/SymbolLogo';
 import { BUILTIN_24H_VOLUME_PINE_CODE } from '../../constants/pineTemplates';
-import { fetchKlines, klineWS } from '../../services/binance';
+import { fetchKlines, getMt5BridgeStatus, klineWS } from '../../services/binance';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import { isAdminUser } from '../../utils/adminAuth';
@@ -954,17 +954,30 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     // Live countdown
     useEffect(() => {
       const step = INTERVAL_SECONDS[pane.interval];
+      const intraday = isIntradayInterval(pane.interval);
       const tick = () => {
         const barTime = lastBarTimeRef.current;
         if (barTime > 0) {
-          const rem = barTime + step - Math.floor(Date.now() / 1000);
+          let nextBarCloseSec: number;
+          if (pane.interval === '1M') {
+            const dt = new Date(barTime * 1000);
+            nextBarCloseSec = Math.floor(
+              Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 1) / 1000
+            );
+          } else {
+            nextBarCloseSec = barTime + step;
+          }
+          if (!intraday && activeExchange === 'MT5') {
+            nextBarCloseSec -= getMt5BridgeStatus().utcOffsetSec;
+          }
+          const rem = nextBarCloseSec - Math.floor(Date.now() / 1000);
           setCountdown(formatCountdown(rem));
         }
       };
       tick();
       const id = window.setInterval(tick, 1000);
       return () => window.clearInterval(id);
-    }, [pane.interval]);
+    }, [pane.interval, activeExchange]);
 
     // Theme options helper
     const getChartThemeOptions = useCallback((mode: 'dark' | 'light') => {

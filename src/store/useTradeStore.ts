@@ -11,7 +11,7 @@ import {
 } from '../constants/defaults';
 import { PINE_TEMPLATES } from '../constants/pineTemplates';
 import { extractDrawingStyleDefaults, resolveDrawingStyle } from '../constants/drawingTools';
-import { mergePersistedCustomSymbols, resolveUserSymbolInput } from '../constants/markets';
+import { getSymbolInfo, mergePersistedCustomSymbols, resolveUserSymbolInput } from '../constants/markets';
 import {
   runWithRemoteSnapshotGuard,
   type WatchlistSyncData,
@@ -418,6 +418,48 @@ function createInitialPineScripts(): PineScriptItem[] {
 }
 
 const DEFAULT_FAVORITE_INDICATORS = ['EMA', 'BB', 'SUPERTREND', 'RSI', 'MACD', 'VOL_24H'];
+
+const NON_INTRADAY_INTERVALS = new Set<Interval>(['1d', '3d', '1w', '1M']);
+
+function isNonBinanceSymbol(symbol: string): boolean {
+  const src = getSymbolInfo(symbol).source;
+  return src !== 'binance_spot' && src !== 'binance_fapi' && src !== 'binance_dapi';
+}
+
+function normalizeMt5CalendarDrawingTime(time: number): number {
+  if (!Number.isFinite(time)) return time;
+  const rem = ((time % 86400) + 86400) % 86400;
+  // Old MT5 bridge subtracted broker UTC+offset (e.g. +2h/+3h -> 22:00/21:00 UTC) from 00:00:00 dates.
+  // Round exact 15-min offsets in [20:00..23:45 UTC] up to the true 00:00:00 UTC calendar boundary.
+  if (rem >= 72000 && rem < 86400 && rem % 900 === 0) {
+    return time + (86400 - rem);
+  }
+  return time;
+}
+
+function normalizeMt5CalendarDrawings(
+  drawings: DrawingObject[],
+  panes: ChartPaneConfig[]
+): DrawingObject[] {
+  if (!Array.isArray(drawings) || drawings.length === 0) return drawings;
+  const nonIntradaySymbols = new Set<string>();
+  for (const p of panes ?? []) {
+    if (p && NON_INTRADAY_INTERVALS.has(p.interval) && isNonBinanceSymbol(p.symbol)) {
+      nonIntradaySymbols.add(p.symbol.toUpperCase());
+    }
+  }
+  if (nonIntradaySymbols.size === 0) return drawings;
+  return drawings.map((d) => {
+    if (!nonIntradaySymbols.has(d.symbol.toUpperCase())) return d;
+    let changed = false;
+    const nextPoints = d.points.map((pt) => {
+      const nextTime = normalizeMt5CalendarDrawingTime(pt.time);
+      if (nextTime !== pt.time) changed = true;
+      return nextTime !== pt.time ? { ...pt, time: nextTime } : pt;
+    });
+    return changed ? { ...d, points: nextPoints } : d;
+  });
+}
 
 function cloneDrawings(drawings: DrawingObject[]): DrawingObject[] {
   return drawings.map((d) => ({
@@ -1036,6 +1078,11 @@ function normalizePersistedSnapshot(
     merged.activeLayoutId = merged.savedLayouts[0].id;
   }
 
+  merged.savedLayouts = merged.savedLayouts.map((l) => ({
+    ...l,
+    drawings: normalizeMt5CalendarDrawings(l.drawings ?? [], l.panes ?? []),
+  }));
+
   const urlLayoutId = options.respectUrlLayoutId
     ? (options.preferredLayoutId ?? getLayoutIdFromUrl())
     : null;
@@ -1091,6 +1138,7 @@ function normalizePersistedSnapshot(
     merged.panes = clonePanes(merged.panes.length > 0 ? merged.panes : DEFAULT_PANES);
   }
   merged.panes = clonePanes(merged.panes);
+  merged.drawings = normalizeMt5CalendarDrawings(merged.drawings ?? [], merged.panes ?? []);
   if (!merged.panes.some((p) => p.id === merged.activePaneId)) {
     merged.activePaneId = merged.panes[0].id;
   }

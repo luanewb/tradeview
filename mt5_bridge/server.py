@@ -15,7 +15,7 @@ import uvicorn
 BRIDGE_HOST = os.getenv("MT5_BRIDGE_HOST", "127.0.0.1")
 BRIDGE_PORT = int(os.getenv("MT5_BRIDGE_PORT", "8765"))
 
-app = FastAPI(title="TradeView MT5 Local Bridge", version="1.0.27")
+app = FastAPI(title="TradeView MT5 Local Bridge", version="1.0.28")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -289,6 +289,18 @@ def _select_symbol_locked(mt5_sym: str) -> bool:
     return True
 
 
+CALENDAR_TIMEFRAMES = {mt5.TIMEFRAME_D1, mt5.TIMEFRAME_W1, mt5.TIMEFRAME_MN1}
+
+
+def _effective_candle_utc_offset(tf: int, utc_offset: int) -> int:
+    # Calendar-anchored bars (D1/W1/MN1) already represent broker calendar dates at 00:00:00.
+    # Subtracting a positive broker UTC offset (e.g. UTC+2/+3) shifts them into the previous
+    # UTC day/month (e.g. Dec 1 00:00 -> Nov 30 22:00 UTC). Keep them anchored at 00:00:00 UTC.
+    if tf in CALENDAR_TIMEFRAMES:
+        return 0
+    return utc_offset
+
+
 def _rates_to_candles(rates: Any, utc_offset: int, agg_seconds: int = 0) -> list[dict[str, Any]]:
     if rates is None or len(rates) == 0:
         return []
@@ -456,15 +468,16 @@ def get_klines(
         if not _select_symbol_locked(mt5_sym):
             raise HTTPException(status_code=404, detail=f"Unable to select MT5 symbol: {mt5_sym}")
         utc_offset = get_broker_utc_offset_locked()
+        candle_offset = _effective_candle_utc_offset(tf, utc_offset)
 
         if endTime is None:
             rates = mt5.copy_rates_from_pos(mt5_sym, tf, 0, fetch_count)
         else:
-            broker_sec = int(endTime / 1000) + utc_offset
+            broker_sec = int(endTime / 1000) + candle_offset
             dt_end = datetime.fromtimestamp(broker_sec, tz=timezone.utc)
             rates = mt5.copy_rates_from(mt5_sym, tf, dt_end, fetch_count + 4)
 
-    candles = _rates_to_candles(rates, utc_offset, agg_sec)
+    candles = _rates_to_candles(rates, candle_offset, agg_sec)
     if endTime is not None:
         candles = [c for c in candles if c["time"] * 1000 < endTime]
     if len(candles) > limit:
@@ -508,9 +521,10 @@ def _read_live_kline_sync(mt5_sym: str, tf: int, agg_sec: int) -> tuple[dict[str
             if not mt5.initialize():
                 return (None, None)
         utc_offset = get_broker_utc_offset_locked()
+        candle_offset = _effective_candle_utc_offset(tf, utc_offset)
         count = 6 if agg_sec > 0 else 2
         rates = mt5.copy_rates_from_pos(mt5_sym, tf, 0, count)
-        candles = _rates_to_candles(rates, utc_offset, agg_sec)
+        candles = _rates_to_candles(rates, candle_offset, agg_sec)
         if not candles:
             return (None, None)
         cur = dict(candles[-1])
