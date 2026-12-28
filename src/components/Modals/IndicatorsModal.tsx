@@ -131,6 +131,11 @@ export const IndicatorsModal: React.FC = () => {
     }));
   }, [activePane.indicators]);
 
+  const validFavoriteCount = useMemo(() => {
+    const allFavKeys = new Set([...allBuiltins, ...allMyScripts, ...allCommunity].map((r) => r.favKey));
+    return favoriteIndicators.filter((key) => allFavKeys.has(key)).length;
+  }, [allBuiltins, allMyScripts, allCommunity, favoriteIndicators]);
+
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     let list: UnifiedRow[] = [];
@@ -344,7 +349,7 @@ export const IndicatorsModal: React.FC = () => {
             >
               PERSONAL
             </div>
-            {navBtn('favorites', 'Favorites', <Star size={17} />, favoriteIndicators.length || undefined)}
+            {navBtn('favorites', 'Favorites', <Star size={17} />, validFavoriteCount || undefined)}
             {navBtn('my_scripts', 'My scripts', <User size={17} />, pineScripts.length || undefined)}
 
             <div

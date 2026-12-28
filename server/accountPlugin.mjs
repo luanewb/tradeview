@@ -444,6 +444,86 @@ function extractAlertSyncFromProfile(profileData) {
   };
 }
 
+function normalizeFavoriteIndicators(raw) {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function normalizePineScripts(raw) {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    if (
+      typeof item.id !== 'string' ||
+      !item.id.trim() ||
+      typeof item.name !== 'string' ||
+      typeof item.code !== 'string'
+    ) {
+      continue;
+    }
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    const createdAt =
+      typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : 0;
+    const updatedAt =
+      typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt)
+        ? item.updatedAt
+        : createdAt;
+    out.push({
+      id: item.id,
+      name: item.name,
+      code: item.code,
+      createdAt,
+      updatedAt,
+    });
+  }
+  return out;
+}
+
+function extractIndicatorSyncFromProfile(profileData) {
+  if (!isPlainObject(profileData) || !isPlainObject(profileData.storeState)) return null;
+  const st = profileData.storeState;
+  if (!Array.isArray(st.favoriteIndicators) && !Array.isArray(st.pineScripts)) return null;
+  const indicatorsUpdatedAt =
+    typeof st.indicatorsUpdatedAt === 'number' && Number.isFinite(st.indicatorsUpdatedAt)
+      ? st.indicatorsUpdatedAt
+      : 0;
+  return {
+    favoriteIndicators: normalizeFavoriteIndicators(st.favoriteIndicators) ?? [],
+    pineScripts: normalizePineScripts(st.pineScripts) ?? [],
+    indicatorsUpdatedAt,
+  };
+}
+
+function broadcastIndicatorEvent(userId, payload, excludeClientId) {
+  const clients = sseClientsByUser.get(userId);
+  if (!clients || clients.size === 0) return;
+  const frame = `event: indicators\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of Array.from(clients)) {
+    if (excludeClientId && client.clientId === excludeClientId) continue;
+    try {
+      if (client.res.destroyed || client.res.writableEnded) {
+        removeSseClient(userId, client);
+        continue;
+      }
+      client.res.write(frame);
+    } catch {
+      removeSseClient(userId, client);
+    }
+  }
+}
+
 function removeSseClient(userId, client) {
   clearInterval(client.heartbeat);
   const set = sseClientsByUser.get(userId);
@@ -706,6 +786,7 @@ export function createAccountMiddleware() {
         const meta = loadProfileMeta(userId);
         const watchlistSync = extractWatchlistSyncFromProfile(meta.data);
         const alertSync = extractAlertSyncFromProfile(meta.data);
+        const indicatorSync = extractIndicatorSyncFromProfile(meta.data);
 
         const client = {
           res,
@@ -740,7 +821,7 @@ export function createAccountMiddleware() {
         res.on('close', cleanup);
 
         res.write(
-          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync, alertSync })}\n\n`
+          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync, alertSync, indicatorSync })}\n\n`
         );
         return;
       }
@@ -957,6 +1038,81 @@ export function createAccountMiddleware() {
         return;
       }
 
+      if (
+        pathname === '/api/profile/indicators' &&
+        (method === 'PATCH' || method === 'POST' || method === 'PUT')
+      ) {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!Array.isArray(body.favoriteIndicators)) {
+          sendJson(res, 400, { error: 'favoriteIndicators must be an array.' });
+          return;
+        }
+
+        const incomingTs =
+          typeof body.indicatorsUpdatedAt === 'number' &&
+          Number.isFinite(body.indicatorsUpdatedAt)
+            ? body.indicatorsUpdatedAt
+            : Date.now();
+        const clientId = typeof body.clientId === 'string' ? body.clientId : '';
+
+        const userId = auth.user.id;
+        const meta = loadProfileMeta(userId);
+        const existingIndicator = extractIndicatorSyncFromProfile(meta.data);
+        if (existingIndicator && existingIndicator.indicatorsUpdatedAt > incomingTs) {
+          sendJson(res, 200, {
+            ok: true,
+            stale: true,
+            indicatorsUpdatedAt: existingIndicator.indicatorsUpdatedAt,
+            indicatorSync: existingIndicator,
+          });
+          return;
+        }
+
+        const existingProfile = isPlainObject(meta.data) ? meta.data : {};
+        const existingStoreState = isPlainObject(existingProfile.storeState)
+          ? existingProfile.storeState
+          : {};
+        const nextIndicatorFields = {
+          favoriteIndicators: normalizeFavoriteIndicators(body.favoriteIndicators) ?? [],
+          pineScripts: Array.isArray(body.pineScripts)
+            ? normalizePineScripts(body.pineScripts) ?? []
+            : existingIndicator?.pineScripts ?? [],
+          indicatorsUpdatedAt: incomingTs,
+        };
+
+        const nextProfile = {
+          ...existingProfile,
+          storeState: {
+            ...existingStoreState,
+            ...nextIndicatorFields,
+          },
+        };
+
+        const updatedAt = saveProfileData(userId, nextProfile);
+        broadcastIndicatorEvent(
+          userId,
+          {
+            ...nextIndicatorFields,
+            senderId: clientId,
+            userId,
+          },
+          clientId
+        );
+
+        sendJson(res, 200, {
+          ok: true,
+          stale: false,
+          indicatorsUpdatedAt: incomingTs,
+          updatedAt,
+        });
+        return;
+      }
+
       if (pathname === '/api/profile' && method === 'GET') {
         const auth = getAuthenticatedSession(req);
         if (!auth) {
@@ -988,6 +1144,7 @@ export function createAccountMiddleware() {
         const existingMeta = loadProfileMeta(userId);
         const existingWl = extractWatchlistSyncFromProfile(existingMeta.data);
         const existingAlert = extractAlertSyncFromProfile(existingMeta.data);
+        const existingInd = extractIndicatorSyncFromProfile(existingMeta.data);
         const incomingStoreState = isPlainObject(profileData.storeState)
           ? profileData.storeState
           : null;
@@ -1001,9 +1158,15 @@ export function createAccountMiddleware() {
           Number.isFinite(incomingStoreState.alertsUpdatedAt)
             ? incomingStoreState.alertsUpdatedAt
             : 0;
+        const incomingIndTs =
+          typeof incomingStoreState?.indicatorsUpdatedAt === 'number' &&
+          Number.isFinite(incomingStoreState.indicatorsUpdatedAt)
+            ? incomingStoreState.indicatorsUpdatedAt
+            : 0;
 
         let shouldBroadcastWatchlist = false;
         let shouldBroadcastAlerts = false;
+        let shouldBroadcastIndicators = false;
         let nextProfile = profileData;
         let nextStoreState = incomingStoreState ? { ...incomingStoreState } : null;
 
@@ -1057,6 +1220,23 @@ export function createAccountMiddleware() {
           shouldBroadcastAlerts = true;
         }
 
+        if (existingInd && nextStoreState && existingInd.indicatorsUpdatedAt > incomingIndTs) {
+          nextStoreState.favoriteIndicators = existingInd.favoriteIndicators;
+          nextStoreState.pineScripts = existingInd.pineScripts;
+          nextStoreState.indicatorsUpdatedAt = existingInd.indicatorsUpdatedAt;
+          nextProfile = {
+            ...nextProfile,
+            storeState: nextStoreState,
+          };
+        } else if (
+          nextStoreState &&
+          (Array.isArray(nextStoreState.favoriteIndicators) ||
+            Array.isArray(nextStoreState.pineScripts)) &&
+          (!existingInd || incomingIndTs > existingInd.indicatorsUpdatedAt)
+        ) {
+          shouldBroadcastIndicators = true;
+        }
+
         const updatedAt = saveProfileData(userId, nextProfile);
 
         if (shouldBroadcastWatchlist) {
@@ -1081,6 +1261,21 @@ export function createAccountMiddleware() {
               userId,
               {
                 ...broadcastAlerts,
+                senderId: '',
+                userId,
+              },
+              ''
+            );
+          }
+        }
+
+        if (shouldBroadcastIndicators) {
+          const broadcastInd = extractIndicatorSyncFromProfile(nextProfile);
+          if (broadcastInd) {
+            broadcastIndicatorEvent(
+              userId,
+              {
+                ...broadcastInd,
                 senderId: '',
                 userId,
               },

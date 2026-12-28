@@ -43,6 +43,11 @@ import {
   publishLocalAlertChange,
   startAlertSync,
 } from './services/alertSync';
+import {
+  flushPendingIndicatorPatch,
+  publishLocalIndicatorChange,
+  startIndicatorSync,
+} from './services/indicatorSync';
 import { startProfileEventStream } from './services/profileEvents';
 import {
   flushPendingWatchlistPatch,
@@ -411,6 +416,9 @@ export const App: React.FC = () => {
   // Keep alerts & alert logs synchronized in real time across tabs & signed-in devices
   useEffect(() => startAlertSync(), []);
 
+  // Keep favorite indicators/strategies & My scripts synchronized in real time across tabs & devices
+  useEffect(() => startIndicatorSync(), []);
+
   // Automatically sync persisted chart settings to the signed-in account
   useEffect(() => {
     const WATCHLIST_SYNC_KEYS = new Set([
@@ -432,6 +440,11 @@ export const App: React.FC = () => {
       'alertCurrentSymbolOnly',
       'alertNotificationDefaults',
     ]);
+    const INDICATOR_SYNC_KEYS = new Set([
+      'favoriteIndicators',
+      'pineScripts',
+      'indicatorsUpdatedAt',
+    ]);
     let prevSnapshot = extractPersistedTradeSnapshot(useTradeStore.getState());
     const keys = Object.keys(prevSnapshot);
 
@@ -439,6 +452,7 @@ export const App: React.FC = () => {
       const nextSnapshot = extractPersistedTradeSnapshot(nextState);
       let watchlistChanged = false;
       let alertChanged = false;
+      let indicatorChanged = false;
       let otherChanged = false;
       for (let i = 0; i < keys.length; i += 1) {
         const k = keys[i];
@@ -447,12 +461,14 @@ export const App: React.FC = () => {
             watchlistChanged = true;
           } else if (ALERT_SYNC_KEYS.has(k)) {
             alertChanged = true;
+          } else if (INDICATOR_SYNC_KEYS.has(k)) {
+            indicatorChanged = true;
           } else {
             otherChanged = true;
           }
         }
       }
-      if (!watchlistChanged && !alertChanged && !otherChanged) return;
+      if (!watchlistChanged && !alertChanged && !indicatorChanged && !otherChanged) return;
       prevSnapshot = nextSnapshot;
       if (isApplyingRemoteSnapshot()) return;
       if (watchlistChanged) {
@@ -460,6 +476,9 @@ export const App: React.FC = () => {
       }
       if (alertChanged) {
         publishLocalAlertChange();
+      }
+      if (indicatorChanged) {
+        publishLocalIndicatorChange();
       }
       if (otherChanged) {
         useAuthStore.getState().scheduleAutoSync();
@@ -476,6 +495,7 @@ export const App: React.FC = () => {
         useTradeStore.getState().flushPaneViewports();
         flushPendingWatchlistPatch();
         flushPendingAlertPatch();
+        flushPendingIndicatorPatch();
         useAuthStore.getState().flushBeaconSync();
       }
     };
@@ -483,6 +503,7 @@ export const App: React.FC = () => {
       useTradeStore.getState().flushPaneViewports();
       flushPendingWatchlistPatch();
       flushPendingAlertPatch();
+      flushPendingIndicatorPatch();
       useAuthStore.getState().flushBeaconSync();
     };
 

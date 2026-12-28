@@ -2,7 +2,7 @@ import { useAuthStore } from '../store/useAuthStore';
 
 const PROFILE_SSE_LOCK_PREFIX = 'tradeview-profile-sse-leader-';
 
-export type ProfileEventName = 'connected' | 'watchlist' | 'alerts';
+export type ProfileEventName = 'connected' | 'watchlist' | 'alerts' | 'indicators';
 export type ProfileEventHandler = (rawData: string, userId: string) => void;
 
 function createClientId(): string {
@@ -18,6 +18,7 @@ const listeners: Record<ProfileEventName, Set<ProfileEventHandler>> = {
   connected: new Set(),
   watchlist: new Set(),
   alerts: new Set(),
+  indicators: new Set(),
 };
 
 let refCount = 0;
@@ -93,6 +94,13 @@ function openStreamForUser(userId: string, signal: AbortSignal): Promise<void> {
       const msg = ev as MessageEvent<string>;
       if (msg.data) {
         dispatch('alerts', msg.data, userId);
+      }
+    });
+
+    es.addEventListener('indicators', (ev) => {
+      const msg = ev as MessageEvent<string>;
+      if (msg.data) {
+        dispatch('indicators', msg.data, userId);
       }
     });
 

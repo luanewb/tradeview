@@ -19,6 +19,7 @@ import type {
   AlertNotificationsConfig,
   AlertSortKey,
   AlertStatusFilter,
+  PineScriptItem,
   PriceAlert,
   SymbolInfo,
   TelegramConfig,
@@ -87,6 +88,24 @@ export interface AlertPatchResponse {
   alertsUpdatedAt?: number;
   updatedAt?: number;
   alertSync?: AlertSyncData;
+}
+
+export interface IndicatorSyncData {
+  favoriteIndicators: string[];
+  pineScripts: PineScriptItem[];
+  indicatorsUpdatedAt: number;
+}
+
+export interface IndicatorPatchRequest extends IndicatorSyncData {
+  clientId: string;
+}
+
+export interface IndicatorPatchResponse {
+  ok: boolean;
+  stale?: boolean;
+  indicatorsUpdatedAt?: number;
+  updatedAt?: number;
+  indicatorSync?: IndicatorSyncData;
 }
 
 interface SessionResponse {
@@ -288,6 +307,31 @@ export function beaconPatchAccountAlerts(
       type: 'application/json',
     });
     return navigator.sendBeacon('/api/profile/alerts', blob);
+  } catch {
+    return false;
+  }
+}
+
+export function patchAccountIndicators(
+  payload: IndicatorPatchRequest
+): Promise<IndicatorPatchResponse> {
+  return requestJson<IndicatorPatchResponse>('/api/profile/indicators', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function beaconPatchAccountIndicators(
+  payload: IndicatorPatchRequest
+): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
+    return false;
+  }
+  try {
+    const blob = new Blob([JSON.stringify(payload)], {
+      type: 'application/json',
+    });
+    return navigator.sendBeacon('/api/profile/indicators', blob);
   } catch {
     return false;
   }

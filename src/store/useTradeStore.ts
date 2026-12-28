@@ -15,6 +15,7 @@ import { getSymbolInfo, mergePersistedCustomSymbols, resolveUserSymbolInput } fr
 import {
   runWithRemoteSnapshotGuard,
   type AlertSyncData,
+  type IndicatorSyncData,
   type WatchlistSyncData,
 } from '../services/accountSync';
 import { getLayoutIdFromUrl, syncLayoutIdInUrl } from '../utils/layoutShare';
@@ -142,6 +143,7 @@ let suppressPersistWrite = false;
 
 const WATCHLIST_SYNC_STORAGE_KEY = 'tradeview-watchlist-sync-v1';
 const ALERT_SYNC_STORAGE_KEY = 'tradeview-alert-sync-v1';
+const INDICATOR_SYNC_STORAGE_KEY = 'tradeview-indicator-sync-v1';
 
 function nextWatchlistUpdatedAt(current: number): number {
   const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
@@ -151,6 +153,59 @@ function nextWatchlistUpdatedAt(current: number): number {
 function nextAlertsUpdatedAt(current: number): number {
   const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
   return Math.max(Date.now(), safe + 1);
+}
+
+function nextIndicatorsUpdatedAt(current: number): number {
+  const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
+  return Math.max(Date.now(), safe + 1);
+}
+
+function normalizeFavoriteIndicators(raw: unknown, fallback: string[]): string[] {
+  if (!Array.isArray(raw)) return [...fallback];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function normalizePineScripts(raw: unknown, fallback: PineScriptItem[]): PineScriptItem[] {
+  if (!Array.isArray(raw)) return [...fallback];
+  const seen = new Set<string>();
+  const out: PineScriptItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Partial<PineScriptItem>;
+    if (
+      typeof obj.id !== 'string' ||
+      !obj.id.trim() ||
+      typeof obj.name !== 'string' ||
+      typeof obj.code !== 'string'
+    ) {
+      continue;
+    }
+    if (seen.has(obj.id)) continue;
+    seen.add(obj.id);
+    const createdAt =
+      typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) ? obj.createdAt : 0;
+    const updatedAt =
+      typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)
+        ? obj.updatedAt
+        : createdAt;
+    out.push({
+      id: obj.id,
+      name: obj.name,
+      code: obj.code,
+      createdAt,
+      updatedAt,
+    });
+  }
+  return out;
 }
 
 function normalizeTelegramConfig(raw: unknown, fallback: TelegramConfig): TelegramConfig {
@@ -757,6 +812,7 @@ interface TradeStore {
   // Indicators & Pine Script
   favoriteIndicators: string[];
   pineScripts: PineScriptItem[];
+  indicatorsUpdatedAt: number;
   activePineScriptId: string | null;
   pineDraftName: string;
   pineDraftCode: string;
@@ -967,6 +1023,10 @@ interface TradeStore {
     incoming: Partial<AlertSyncData>,
     options?: { force?: boolean }
   ) => boolean;
+  syncIndicatorsFromRemote: (
+    incoming: Partial<IndicatorSyncData>,
+    options?: { force?: boolean }
+  ) => boolean;
   setTelegramConfig: (patch: Partial<TelegramConfig>) => void;
   evaluateIndicatorAlertsForCandles: (
     symbol: string,
@@ -1077,6 +1137,7 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     autoTradeLogs: state.autoTradeLogs,
     favoriteIndicators: state.favoriteIndicators,
     pineScripts: state.pineScripts,
+    indicatorsUpdatedAt: state.indicatorsUpdatedAt,
     activePineScriptId: state.activePineScriptId,
     tradingBroker: state.tradingBroker,
     positionOrderSettings: state.positionOrderSettings,
@@ -1374,12 +1435,44 @@ function normalizePersistedSnapshot(
           ...(persisted.positionOrderSettings as Partial<PositionOrderSettings>),
         }
       : { ...DEFAULT_POSITION_ORDER_SETTINGS };
-  merged.favoriteIndicators = Array.isArray(persisted.favoriteIndicators)
-    ? (persisted.favoriteIndicators as string[])
-    : DEFAULT_FAVORITE_INDICATORS;
-  merged.pineScripts = Array.isArray(persisted.pineScripts)
-    ? (persisted.pineScripts as PineScriptItem[])
-    : createInitialPineScripts();
+  merged.favoriteIndicators = normalizeFavoriteIndicators(
+    persisted.favoriteIndicators,
+    DEFAULT_FAVORITE_INDICATORS
+  );
+  merged.pineScripts = normalizePineScripts(persisted.pineScripts, createInitialPineScripts());
+  merged.indicatorsUpdatedAt =
+    typeof persisted.indicatorsUpdatedAt === 'number' &&
+    Number.isFinite(persisted.indicatorsUpdatedAt) &&
+    persisted.indicatorsUpdatedAt >= 0
+      ? persisted.indicatorsUpdatedAt
+      : 0;
+
+  if (!options.fromAccountSnapshot && typeof localStorage !== 'undefined') {
+    try {
+      const rawIndicatorSync = localStorage.getItem(INDICATOR_SYNC_STORAGE_KEY);
+      if (rawIndicatorSync) {
+        const packet = JSON.parse(rawIndicatorSync) as Partial<IndicatorSyncData>;
+        if (
+          packet &&
+          Array.isArray(packet.favoriteIndicators) &&
+          typeof packet.indicatorsUpdatedAt === 'number' &&
+          Number.isFinite(packet.indicatorsUpdatedAt) &&
+          packet.indicatorsUpdatedAt > merged.indicatorsUpdatedAt
+        ) {
+          merged.favoriteIndicators = normalizeFavoriteIndicators(
+            packet.favoriteIndicators,
+            merged.favoriteIndicators
+          );
+          if (Array.isArray(packet.pineScripts)) {
+            merged.pineScripts = normalizePineScripts(packet.pineScripts, merged.pineScripts);
+          }
+          merged.indicatorsUpdatedAt = packet.indicatorsUpdatedAt;
+        }
+      }
+    } catch {
+      // Ignore malformed indicator sync cache
+    }
+  }
 
   const activePine =
     merged.pineScripts.find((p) => p.id === merged.activePineScriptId) ?? merged.pineScripts[0];
@@ -1488,6 +1581,7 @@ export const useTradeStore = create<TradeStore>()(
 
       favoriteIndicators: DEFAULT_FAVORITE_INDICATORS,
       pineScripts: createInitialPineScripts(),
+      indicatorsUpdatedAt: 0,
       activePineScriptId: 'pine-sample-ema-cross',
       pineDraftName: 'My EMA Cross Signals',
       pineDraftCode:
@@ -2332,6 +2426,7 @@ export const useTradeStore = create<TradeStore>()(
             favoriteIndicators: exists
               ? s.favoriteIndicators.filter((k) => k !== key)
               : [...s.favoriteIndicators, key],
+            indicatorsUpdatedAt: nextIndicatorsUpdatedAt(s.indicatorsUpdatedAt),
           };
         }),
       openPineEditor: (options) =>
@@ -2386,6 +2481,7 @@ export const useTradeStore = create<TradeStore>()(
           set((s) =>
             withLayoutSync(s, {
               pineScripts: s.pineScripts.map((p) => (p.id === existing.id ? updated : p)),
+              indicatorsUpdatedAt: nextIndicatorsUpdatedAt(s.indicatorsUpdatedAt),
               activePineScriptId: existing.id,
               pineDraftName: cleanName,
               pineDraftCode: code,
@@ -2411,6 +2507,7 @@ export const useTradeStore = create<TradeStore>()(
         };
         set((s) => ({
           pineScripts: [created, ...s.pineScripts],
+          indicatorsUpdatedAt: nextIndicatorsUpdatedAt(s.indicatorsUpdatedAt),
           activePineScriptId: created.id,
           pineDraftName: cleanName,
           pineDraftCode: code,
@@ -2427,11 +2524,61 @@ export const useTradeStore = create<TradeStore>()(
               : {};
           return {
             pineScripts: next,
+            indicatorsUpdatedAt: nextIndicatorsUpdatedAt(s.indicatorsUpdatedAt),
             activePineScriptId: nextActive,
             favoriteIndicators: s.favoriteIndicators.filter((k) => k !== `pine:${id}`),
             ...nextDraft,
           };
         }),
+      syncIndicatorsFromRemote: (incoming, options) => {
+        if (!incoming || !Array.isArray(incoming.favoriteIndicators)) {
+          return false;
+        }
+        const state = get();
+        const incomingTs =
+          typeof incoming.indicatorsUpdatedAt === 'number' &&
+          Number.isFinite(incoming.indicatorsUpdatedAt)
+            ? incoming.indicatorsUpdatedAt
+            : 0;
+        if (!options?.force && incomingTs <= state.indicatorsUpdatedAt) {
+          return false;
+        }
+
+        const nextFavorites = normalizeFavoriteIndicators(
+          incoming.favoriteIndicators,
+          state.favoriteIndicators
+        );
+        const nextPineScripts = Array.isArray(incoming.pineScripts)
+          ? normalizePineScripts(incoming.pineScripts, state.pineScripts)
+          : state.pineScripts;
+
+        const sameState =
+          incomingTs === state.indicatorsUpdatedAt &&
+          JSON.stringify(nextFavorites) === JSON.stringify(state.favoriteIndicators) &&
+          JSON.stringify(nextPineScripts) === JSON.stringify(state.pineScripts);
+        if (sameState) {
+          return false;
+        }
+
+        const activeStillExists =
+          !state.activePineScriptId ||
+          nextPineScripts.some((p) => p.id === state.activePineScriptId);
+
+        suppressPersistWrite = true;
+        try {
+          runWithRemoteSnapshotGuard(() => {
+            set({
+              favoriteIndicators: nextFavorites,
+              pineScripts: nextPineScripts,
+              indicatorsUpdatedAt: incomingTs,
+              ...(activeStillExists ? {} : { activePineScriptId: null }),
+            });
+          });
+        } finally {
+          suppressPersistWrite = false;
+        }
+        return true;
+      },
       addPineIndicatorToChart: (payload, paneId) => {
         const targetId = paneId ?? get().activePaneId;
         const state = get();
@@ -4982,6 +5129,7 @@ export const useTradeStore = create<TradeStore>()(
           telegramConfig: { botToken: '', chatId: '', enabled: false, notifyOrders: true },
           favoriteIndicators: DEFAULT_FAVORITE_INDICATORS,
           pineScripts: defaultPineScripts,
+          indicatorsUpdatedAt: nextIndicatorsUpdatedAt(get().indicatorsUpdatedAt),
           activePineScriptId: defaultPine.id,
           pineDraftName: defaultPine.name,
           pineDraftCode: defaultPine.code,
