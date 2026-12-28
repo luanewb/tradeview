@@ -397,6 +397,19 @@ export type AlertTriggerFrequency =
   | 'every_time';
 export type AlertsPanelTab = 'alerts' | 'log';
 
+export type AlertSortKey =
+  | 'created_desc'
+  | 'created_asc'
+  | 'ticker_asc'
+  | 'ticker_desc'
+  | 'name_asc'
+  | 'triggered_desc'
+  | 'status';
+
+export type AlertLogSortKey = 'date_desc' | 'date_asc' | 'ticker_asc';
+
+export type AlertStatusFilter = 'all' | 'active' | 'inactive';
+
 export type AlertSourceKind = 'price' | 'indicator' | 'strategy';
 
 export type IndicatorAlertMode =

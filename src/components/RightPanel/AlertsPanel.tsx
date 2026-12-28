@@ -20,7 +20,14 @@ import { useShallow } from 'zustand/react/shallow';
 import { getSymbolInfo } from '../../constants/markets';
 import { SymbolLogo } from '../Common/SymbolLogo';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { AlertLogEntry, DrawingTool, PriceAlert } from '../../types/trading';
+import type {
+  AlertLogEntry,
+  AlertLogSortKey,
+  AlertSortKey,
+  AlertStatusFilter,
+  DrawingTool,
+  PriceAlert,
+} from '../../types/trading';
 import {
   formatAlertInterval,
   getAlertConditionMeta,
@@ -29,18 +36,6 @@ import {
   isIndicatorOrStrategyAlert,
 } from '../../utils/alerts';
 import { formatPrice } from '../../utils/indicators';
-
-type AlertSortKey =
-  | 'created_desc'
-  | 'created_asc'
-  | 'ticker_asc'
-  | 'ticker_desc'
-  | 'name_asc'
-  | 'triggered_desc'
-  | 'status';
-
-type LogSortKey = 'date_desc' | 'date_asc' | 'ticker_asc';
-type StatusFilter = 'all' | 'active' | 'inactive';
 
 const ALERT_SORT_OPTIONS: { value: AlertSortKey; label: string }[] = [
   { value: 'ticker_asc', label: 'Ticker (A-Z)' },
@@ -52,7 +47,7 @@ const ALERT_SORT_OPTIONS: { value: AlertSortKey; label: string }[] = [
   { value: 'status', label: 'Status (Active first)' },
 ];
 
-const LOG_SORT_OPTIONS: { value: LogSortKey; label: string }[] = [
+const LOG_SORT_OPTIONS: { value: AlertLogSortKey; label: string }[] = [
   { value: 'date_desc', label: 'Date (Newest first)' },
   { value: 'date_asc', label: 'Date (Oldest first)' },
   { value: 'ticker_asc', label: 'Ticker (A-Z)' },
@@ -123,6 +118,14 @@ export const AlertsPanel: React.FC = () => {
     markAllAlertLogsRead,
     deleteAlertLog,
     clearAlertLogs,
+    alertSort,
+    alertLogSort,
+    alertStatusFilter,
+    alertCurrentSymbolOnly,
+    setAlertSort,
+    setAlertLogSort,
+    setAlertStatusFilter,
+    setAlertCurrentSymbolOnly,
   } = useTradeStore(
     useShallow((s) => {
       const pane = s.panes.find((p) => p.id === s.activePaneId) ?? s.panes[0];
@@ -146,6 +149,14 @@ export const AlertsPanel: React.FC = () => {
         markAllAlertLogsRead: s.markAllAlertLogsRead,
         deleteAlertLog: s.deleteAlertLog,
         clearAlertLogs: s.clearAlertLogs,
+        alertSort: s.alertSort,
+        alertLogSort: s.alertLogSort,
+        alertStatusFilter: s.alertStatusFilter,
+        alertCurrentSymbolOnly: s.alertCurrentSymbolOnly,
+        setAlertSort: s.setAlertSort,
+        setAlertLogSort: s.setAlertLogSort,
+        setAlertStatusFilter: s.setAlertStatusFilter,
+        setAlertCurrentSymbolOnly: s.setAlertCurrentSymbolOnly,
       };
     })
   );
@@ -154,10 +165,6 @@ export const AlertsPanel: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [alertSort, setAlertSort] = useState<AlertSortKey>('created_desc');
-  const [logSort, setLogSort] = useState<LogSortKey>('date_desc');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [currentSymbolOnly, setCurrentSymbolOnly] = useState(false);
 
   const toolbarRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -191,17 +198,17 @@ export const AlertsPanel: React.FC = () => {
 
   const activeFilterCount =
     alertsPanelTab === 'alerts'
-      ? (currentSymbolOnly ? 1 : 0) + (statusFilter !== 'all' ? 1 : 0)
-      : currentSymbolOnly
+      ? (alertCurrentSymbolOnly ? 1 : 0) + (alertStatusFilter !== 'all' ? 1 : 0)
+      : alertCurrentSymbolOnly
       ? 1
       : 0;
 
   const filteredAlerts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = alerts.filter((a) => {
-      if (currentSymbolOnly && a.symbol !== activeSymbol) return false;
-      if (statusFilter === 'active' && !a.active) return false;
-      if (statusFilter === 'inactive' && a.active) return false;
+      if (alertCurrentSymbolOnly && a.symbol !== activeSymbol) return false;
+      if (alertStatusFilter === 'active' && !a.active) return false;
+      if (alertStatusFilter === 'inactive' && a.active) return false;
       if (q) {
         const title = getAlertDisplayTitle(a).toLowerCase();
         const summary = getAlertConditionSummary(a).toLowerCase();
@@ -232,12 +239,12 @@ export const AlertsPanel: React.FC = () => {
       }
     });
     return sorted;
-  }, [alerts, activeSymbol, currentSymbolOnly, statusFilter, searchQuery, alertSort]);
+  }, [alerts, activeSymbol, alertCurrentSymbolOnly, alertStatusFilter, searchQuery, alertSort]);
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = alertLogs.filter((l) => {
-      if (currentSymbolOnly && l.symbol !== activeSymbol) return false;
+      if (alertCurrentSymbolOnly && l.symbol !== activeSymbol) return false;
       if (q) {
         const hay = `${l.symbol.toLowerCase()} ${(l.name || '').toLowerCase()} ${(l.message || '').toLowerCase()}`;
         if (!hay.includes(q)) return false;
@@ -247,7 +254,7 @@ export const AlertsPanel: React.FC = () => {
 
     const sorted = [...list];
     sorted.sort((a: AlertLogEntry, b: AlertLogEntry) => {
-      switch (logSort) {
+      switch (alertLogSort) {
         case 'date_asc':
           return a.triggeredAt - b.triggeredAt;
         case 'ticker_asc':
@@ -258,7 +265,7 @@ export const AlertsPanel: React.FC = () => {
       }
     });
     return sorted;
-  }, [alertLogs, activeSymbol, currentSymbolOnly, searchQuery, logSort]);
+  }, [alertLogs, activeSymbol, alertCurrentSymbolOnly, searchQuery, alertLogSort]);
 
   const hasActiveAlerts = alerts.some((a) => a.active);
   const hasInactiveAlerts = alerts.some((a) => !a.active);
@@ -270,8 +277,8 @@ export const AlertsPanel: React.FC = () => {
 
   const resetFilters = () => {
     setSearchQuery('');
-    setStatusFilter('all');
-    setCurrentSymbolOnly(false);
+    setAlertStatusFilter('all');
+    setAlertCurrentSymbolOnly(false);
   };
 
   return (
@@ -394,7 +401,7 @@ export const AlertsPanel: React.FC = () => {
                     const selected =
                       alertsPanelTab === 'alerts'
                         ? alertSort === opt.value
-                        : logSort === opt.value;
+                        : alertLogSort === opt.value;
                     return (
                       <button
                         key={opt.value}
@@ -407,7 +414,7 @@ export const AlertsPanel: React.FC = () => {
                           if (alertsPanelTab === 'alerts') {
                             setAlertSort(opt.value as AlertSortKey);
                           } else {
-                            setLogSort(opt.value as LogSortKey);
+                            setAlertLogSort(opt.value as AlertLogSortKey);
                           }
                           setSortMenuOpen(false);
                         }}
@@ -471,7 +478,7 @@ export const AlertsPanel: React.FC = () => {
                         { id: 'all', label: 'All alerts' },
                         { id: 'active', label: 'Active only' },
                         { id: 'inactive', label: 'Inactive only' },
-                      ] as { id: StatusFilter; label: string }[]
+                      ] as { id: AlertStatusFilter; label: string }[]
                     ).map((item) => (
                       <button
                         key={item.id}
@@ -479,14 +486,14 @@ export const AlertsPanel: React.FC = () => {
                         className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
                         style={{
                           color:
-                            statusFilter === item.id
+                            alertStatusFilter === item.id
                               ? 'var(--tv-accent)'
                               : 'var(--tv-text-primary)',
                         }}
-                        onClick={() => setStatusFilter(item.id)}
+                        onClick={() => setAlertStatusFilter(item.id)}
                       >
                         <span>{item.label}</span>
-                        {statusFilter === item.id && <Check size={14} />}
+                        {alertStatusFilter === item.id && <Check size={14} />}
                       </button>
                     ))}
                   </>
@@ -496,12 +503,12 @@ export const AlertsPanel: React.FC = () => {
                   type="button"
                   className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
                   style={{
-                    color: currentSymbolOnly ? 'var(--tv-accent)' : 'var(--tv-text-primary)',
+                    color: alertCurrentSymbolOnly ? 'var(--tv-accent)' : 'var(--tv-text-primary)',
                   }}
-                  onClick={() => setCurrentSymbolOnly(!currentSymbolOnly)}
+                  onClick={() => setAlertCurrentSymbolOnly(!alertCurrentSymbolOnly)}
                 >
                   <span className="truncate">Current symbol ({activeSymbol})</span>
-                  {currentSymbolOnly && <Check size={14} className="shrink-0" />}
+                  {alertCurrentSymbolOnly && <Check size={14} className="shrink-0" />}
                 </button>
 
                 <div className="my-1 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />

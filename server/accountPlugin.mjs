@@ -357,6 +357,35 @@ function normalizeTelegramConfig(raw) {
   };
 }
 
+function normalizeAlertSort(raw, fallback = 'created_desc') {
+  if (
+    raw === 'created_desc' ||
+    raw === 'created_asc' ||
+    raw === 'ticker_asc' ||
+    raw === 'ticker_desc' ||
+    raw === 'name_asc' ||
+    raw === 'triggered_desc' ||
+    raw === 'status'
+  ) {
+    return raw;
+  }
+  return fallback;
+}
+
+function normalizeAlertLogSort(raw, fallback = 'date_desc') {
+  if (raw === 'date_desc' || raw === 'date_asc' || raw === 'ticker_asc') {
+    return raw;
+  }
+  return fallback;
+}
+
+function normalizeAlertStatusFilter(raw, fallback = 'all') {
+  if (raw === 'all' || raw === 'active' || raw === 'inactive') {
+    return raw;
+  }
+  return fallback;
+}
+
 function extractAlertSyncFromProfile(profileData) {
   if (!isPlainObject(profileData) || !isPlainObject(profileData.storeState)) return null;
   const st = profileData.storeState;
@@ -370,6 +399,10 @@ function extractAlertSyncFromProfile(profileData) {
     alerts: Array.isArray(st.alerts) ? st.alerts : [],
     alertLogs: Array.isArray(st.alertLogs) ? st.alertLogs.slice(0, 200) : [],
     ...(tg ? { telegramConfig: tg } : {}),
+    alertSort: normalizeAlertSort(st.alertSort, 'created_desc'),
+    alertLogSort: normalizeAlertLogSort(st.alertLogSort, 'date_desc'),
+    alertStatusFilter: normalizeAlertStatusFilter(st.alertStatusFilter, 'all'),
+    alertCurrentSymbolOnly: Boolean(st.alertCurrentSymbolOnly),
     alertsUpdatedAt,
   };
 }
@@ -820,11 +853,34 @@ export function createAccountMiddleware() {
           ? existingProfile.storeState
           : {};
         const normalizedTg = normalizeTelegramConfig(body.telegramConfig);
+        const nextAlertSort =
+          body.alertSort !== undefined
+            ? normalizeAlertSort(body.alertSort, existingAlert?.alertSort ?? 'created_desc')
+            : existingAlert?.alertSort ?? 'created_desc';
+        const nextAlertLogSort =
+          body.alertLogSort !== undefined
+            ? normalizeAlertLogSort(body.alertLogSort, existingAlert?.alertLogSort ?? 'date_desc')
+            : existingAlert?.alertLogSort ?? 'date_desc';
+        const nextAlertStatusFilter =
+          body.alertStatusFilter !== undefined
+            ? normalizeAlertStatusFilter(
+                body.alertStatusFilter,
+                existingAlert?.alertStatusFilter ?? 'all'
+              )
+            : existingAlert?.alertStatusFilter ?? 'all';
+        const nextAlertCurrentSymbolOnly =
+          typeof body.alertCurrentSymbolOnly === 'boolean'
+            ? body.alertCurrentSymbolOnly
+            : existingAlert?.alertCurrentSymbolOnly ?? false;
 
         const nextAlertFields = {
           alerts: body.alerts,
           alertLogs: body.alertLogs.slice(0, 200),
           ...(normalizedTg ? { telegramConfig: normalizedTg } : {}),
+          alertSort: nextAlertSort,
+          alertLogSort: nextAlertLogSort,
+          alertStatusFilter: nextAlertStatusFilter,
+          alertCurrentSymbolOnly: nextAlertCurrentSymbolOnly,
           alertsUpdatedAt: incomingTs,
         };
 
@@ -933,6 +989,10 @@ export function createAccountMiddleware() {
         if (existingAlert && nextStoreState && existingAlert.alertsUpdatedAt > incomingAlertTs) {
           nextStoreState.alerts = existingAlert.alerts;
           nextStoreState.alertLogs = existingAlert.alertLogs;
+          nextStoreState.alertSort = existingAlert.alertSort;
+          nextStoreState.alertLogSort = existingAlert.alertLogSort;
+          nextStoreState.alertStatusFilter = existingAlert.alertStatusFilter;
+          nextStoreState.alertCurrentSymbolOnly = existingAlert.alertCurrentSymbolOnly;
           nextStoreState.alertsUpdatedAt = existingAlert.alertsUpdatedAt;
           if (existingAlert.telegramConfig) {
             nextStoreState.telegramConfig = existingAlert.telegramConfig;

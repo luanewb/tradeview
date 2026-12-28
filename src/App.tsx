@@ -345,6 +345,10 @@ export const App: React.FC = () => {
       'alertLogs',
       'alertsUpdatedAt',
       'telegramConfig',
+      'alertSort',
+      'alertLogSort',
+      'alertStatusFilter',
+      'alertCurrentSymbolOnly',
     ]);
     let prevSnapshot = extractPersistedTradeSnapshot(useTradeStore.getState());
     const keys = Object.keys(prevSnapshot);

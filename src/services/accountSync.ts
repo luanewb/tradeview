@@ -15,6 +15,9 @@ import {
 } from '../store/useTradeStore';
 import type {
   AlertLogEntry,
+  AlertLogSortKey,
+  AlertSortKey,
+  AlertStatusFilter,
   PriceAlert,
   SymbolInfo,
   TelegramConfig,
@@ -65,6 +68,10 @@ export interface AlertSyncData {
   alerts: PriceAlert[];
   alertLogs: AlertLogEntry[];
   telegramConfig?: TelegramConfig;
+  alertSort?: AlertSortKey;
+  alertLogSort?: AlertLogSortKey;
+  alertStatusFilter?: AlertStatusFilter;
+  alertCurrentSymbolOnly?: boolean;
   alertsUpdatedAt: number;
 }
 
