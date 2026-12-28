@@ -1080,8 +1080,14 @@ function normalizePersistedSnapshot(
     const wl = createDefaultWatchlist(legacy.length > 0 ? legacy : DEFAULT_WATCHLIST);
     merged.watchlists = [wl];
     merged.activeWatchlistId = wl.id;
-  } else if (!merged.watchlists.some((w) => w.id === merged.activeWatchlistId)) {
-    merged.activeWatchlistId = merged.watchlists[0].id;
+  } else {
+    merged.watchlists = merged.watchlists.map((w) => ({
+      ...w,
+      starred: Boolean(w.starred),
+    }));
+    if (!merged.watchlists.some((w) => w.id === merged.activeWatchlistId)) {
+      merged.activeWatchlistId = merged.watchlists[0].id;
+    }
   }
 
   merged.watchlistsUpdatedAt =
@@ -1104,7 +1110,10 @@ function normalizePersistedSnapshot(
           Number.isFinite(packet.watchlistsUpdatedAt) &&
           packet.watchlistsUpdatedAt > merged.watchlistsUpdatedAt
         ) {
-          merged.watchlists = packet.watchlists;
+          merged.watchlists = packet.watchlists.map((w) => ({
+            ...w,
+            starred: Boolean(w.starred),
+          }));
           merged.activeWatchlistId =
             typeof packet.activeWatchlistId === 'string' &&
             packet.watchlists.some((w) => w.id === packet.activeWatchlistId)
@@ -3051,7 +3060,10 @@ export const useTradeStore = create<TradeStore>()(
           return false;
         }
 
-        const nextWatchlists = incoming.watchlists;
+        const nextWatchlists = incoming.watchlists.map((w) => ({
+          ...w,
+          starred: Boolean(w.starred),
+        }));
         const nextActiveWatchlistId =
           typeof incoming.activeWatchlistId === 'string' &&
           nextWatchlists.some((w) => w.id === incoming.activeWatchlistId)

@@ -155,6 +155,10 @@ export const WatchlistPanel: React.FC = () => {
     () => [...watchlists].sort((a, b) => b.lastUsedAt - a.lastUsedAt).slice(0, 8),
     [watchlists]
   );
+  const starredLists = useMemo(
+    () => watchlists.filter((w) => Boolean(w.starred)),
+    [watchlists]
+  );
 
   const [listMenuOpen, setListMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -723,12 +727,13 @@ export const WatchlistPanel: React.FC = () => {
       </div>
 
       {/* Quick-switch watchlist circular pills */}
-      {watchlists.length > 1 && (
+      {starredLists.length > 0 && (
         <div
           className="flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 py-1.5"
           style={{ borderBottom: '1px solid var(--tv-border-subtle)' }}
+          data-testid="watchlist-starred-bar"
         >
-          {watchlists.map((wl) => {
+          {starredLists.map((wl) => {
             const isActive = wl.id === activeList.id;
             const char = (wl.name.trim().charAt(0) || '?').toUpperCase();
             return (
@@ -737,6 +742,7 @@ export const WatchlistPanel: React.FC = () => {
                 type="button"
                 onClick={() => selectWatchlist(wl.id)}
                 title={wl.name}
+                data-testid={`watchlist-badge-${wl.id}`}
                 className="flex h-[24px] w-[24px] shrink-0 cursor-pointer items-center justify-center rounded-full text-[11px] font-semibold transition-colors"
                 style={{
                   backgroundColor: isActive
