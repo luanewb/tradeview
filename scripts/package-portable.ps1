@@ -71,7 +71,7 @@ Write-Host "[3/5] Copying runtime, dist, and server files (excluding data/logs/e
 Copy-Item -LiteralPath $NodeExe -Destination (Join-Path $StageDir 'runtime\node.exe') -Force
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'dist') -Destination (Join-Path $StageDir 'dist') -Recurse -Force
 
-$ServerFiles = @('standalone.mjs', 'accountPlugin.mjs', 'binanceTradePlugin.mjs')
+$ServerFiles = @('standalone.mjs', 'accountPlugin.mjs', 'binanceTradePlugin.mjs', 'snapshotPlugin.mjs')
 foreach ($sf in $ServerFiles) {
     $src = Join-Path $ProjectRoot "server\$sf"
     if (-not (Test-Path -LiteralPath $src)) {

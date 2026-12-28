@@ -19,9 +19,11 @@ const PROXY_TIMEOUT_MS = 20000;
 
 const { createAccountMiddleware, closeAllProfileEventStreams } = await import('./accountPlugin.mjs');
 const { createBinanceTradeMiddleware } = await import('./binanceTradePlugin.mjs');
+const { createSnapshotMiddleware } = await import('./snapshotPlugin.mjs');
 
 const accountMiddleware = createAccountMiddleware();
 const binanceTradeMiddleware = createBinanceTradeMiddleware();
+const snapshotMiddleware = createSnapshotMiddleware();
 
 const DEFAULT_BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
@@ -354,6 +356,16 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  // 2b. Chart snapshots API & /x/<id>/ viewer
+  if (
+    pathname === '/api/snapshots' ||
+    pathname.startsWith('/api/snapshots/') ||
+    pathname.startsWith('/x/')
+  ) {
+    const handled = await runMiddleware(snapshotMiddleware, req, res);
+    if (!handled || res.writableEnded) return;
+  }
+
   // 3. MT5 Bridge disabled in standalone portable build
   if (pathname === '/api/mt5' || pathname.startsWith('/api/mt5/')) {
     sendJson(res, 503, { error: 'MT5 Bridge is not enabled in TradeView Portable.' });
@@ -387,6 +399,7 @@ server.listen(PORT, HOST, () => {
   console.log(`[TradeView Standalone] Listening on http://${displayHost}:${PORT}`);
   console.log(`[TradeView Standalone] Serving static files from ${DIST_DIR}`);
   console.log(`[TradeView Standalone] Data directory: ${path.join(APP_ROOT, 'data')}`);
+  console.log(`[TradeView Standalone] Screenshot directory: ${path.join(APP_ROOT, 'screenshot')}`);
 });
 
 function shutdown(signal) {

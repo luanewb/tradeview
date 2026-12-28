@@ -66,6 +66,12 @@ import type {
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
 import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
 import {
+  composeTradingViewSnapshot,
+  type SnapshotIndicatorItem,
+  type SnapshotMeta,
+  type SnapshotSubPaneLegend,
+} from '../../utils/chartSnapshot';
+import {
   isViewportMatchingPane,
   registerPaneViewportCapturer,
   type LivePaneViewportSnapshot,
@@ -157,7 +163,10 @@ import {
 import { TimezoneMenu } from './TimezoneMenu';
 
 export interface ChartPaneHandle {
-  takeScreenshot: () => HTMLCanvasElement | null;
+  takeScreenshot: (options?: { author?: string }) => {
+    canvas: HTMLCanvasElement;
+    meta: SnapshotMeta;
+  } | null;
   scrollToRecent: () => void;
   shiftPointsVertically: (points: DrawingPoint[], deltaY: number) => DrawingPoint[] | null;
 }
@@ -935,12 +944,163 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       []
     );
 
+    const symbolInfoRef = useRef(symbolInfo);
+    symbolInfoRef.current = symbolInfo;
+    const themeRef = useRef(theme);
+    themeRef.current = theme;
+    const activeExchangeRef = useRef(activeExchange);
+    activeExchangeRef.current = activeExchange;
+    const countdownRef = useRef(countdown);
+    countdownRef.current = countdown;
+    const paneIndicatorsRef = useRef(pane.indicators);
+    paneIndicatorsRef.current = pane.indicators;
+    const subPaneIndsRef = useRef(subPaneInds);
+    subPaneIndsRef.current = subPaneInds;
+    const paneTopsRef = useRef(paneTops);
+    paneTopsRef.current = paneTops;
+    const pineTablesRef = useRef(pineTables);
+    pineTablesRef.current = pineTables;
+    const chartInsetsRef = useRef(chartInsets);
+    chartInsetsRef.current = chartInsets;
+    const pane0SizeRef = useRef(pane0Size);
+    pane0SizeRef.current = pane0Size;
+
     useImperativeHandle(
       ref,
       () => ({
-        takeScreenshot: () => {
+        takeScreenshot: (options?: { author?: string }) => {
           try {
-            return chartRef.current?.takeScreenshot(true, false) ?? null;
+            const chart = chartRef.current;
+            const rawCanvas = chart?.takeScreenshot(true, false) ?? null;
+            if (!rawCanvas) return null;
+
+            const sym = symbolRef.current;
+            const interval = paneIntervalRef.current;
+            const intervalLabel = INTERVAL_LABELS[interval] ?? interval;
+            const info = symbolInfoRef.current;
+            const exchange = activeExchangeRef.current || info.exchange || '';
+            const currentTheme = themeRef.current;
+            const author = options?.author?.trim() ?? '';
+            const candle = lastCandleRef.current;
+
+            const formattedOhlc = candle
+              ? (() => {
+                  const delta = candle.close - candle.open;
+                  const pct = candle.open > 0 ? (delta / candle.open) * 100 : 0;
+                  const isUp = delta >= 0;
+                  return {
+                    open: formatPrice(candle.open, sym),
+                    high: formatPrice(candle.high, sym),
+                    low: formatPrice(candle.low, sym),
+                    close: formatPrice(candle.close, sym),
+                    changeText: `${isUp ? '+' : ''}${formatPrice(delta, sym)} (${isUp ? '+' : ''}${pct.toFixed(2)}%)`,
+                    isUp,
+                  };
+                })()
+              : null;
+
+            const buildIndicatorItem = (ind: IndicatorConfig): SnapshotIndicatorItem | null => {
+              if (!ind.visible || !isIndicatorVisibleOnInterval(ind, interval)) return null;
+              const parts = getIndicatorLegendParts(ind);
+              const values: { text: string; color: string }[] = [];
+
+              if (ind.showStatusLineValues !== false) {
+                if (ind.type === 'VOLUME' && candle) {
+                  values.push({
+                    text: formatVolume(candle.volume),
+                    color: candle.close >= candle.open ? '#089981' : '#F23645',
+                  });
+                } else {
+                  const tracks = indicatorValuesRef.current.get(ind.id) ?? [];
+                  for (const tr of tracks) {
+                    const text =
+                      tr.sparse && !tr.hasValueAtLastBar
+                        ? '∅'
+                        : Number.isFinite(tr.lastValue)
+                        ? tr.isVolumeFormat
+                          ? formatVolume(tr.lastValue)
+                          : tr.lastValue.toFixed(tr.precision)
+                        : '';
+                    if (text) {
+                      values.push({ text, color: tr.color });
+                    }
+                  }
+                }
+              }
+
+              return {
+                title: parts.title,
+                inputs: parts.inputs,
+                values,
+              };
+            };
+
+            const allInds = paneIndicatorsRef.current;
+            const currentSubPanes = subPaneIndsRef.current;
+            const currentPaneTops = paneTopsRef.current;
+            const subPaneIdSet = new Set(currentSubPanes.map((sp) => sp.indicatorId));
+
+            const mainIndicators: SnapshotIndicatorItem[] = [];
+            for (const ind of allInds) {
+              if (subPaneIdSet.has(ind.id)) continue;
+              const item = buildIndicatorItem(ind);
+              if (item) mainIndicators.push(item);
+            }
+
+            const subPaneLegends: SnapshotSubPaneLegend[] = [];
+            if (!isMainPaneMaximizedRef.current) {
+              for (const sp of currentSubPanes) {
+                const ind = allInds.find((i) => i.id === sp.indicatorId);
+                if (!ind) continue;
+                const top = currentPaneTops[sp.paneIndex];
+                if (top === undefined || top <= 0) continue;
+                const item = buildIndicatorItem(ind);
+                if (item) {
+                  subPaneLegends.push({ topCssPx: top, indicator: item });
+                }
+              }
+            }
+
+            const containerRect = containerRef.current?.getBoundingClientRect();
+            const cssWidth = containerRect?.width || pane0SizeRef.current.width || rawCanvas.width;
+            const cssHeight = containerRect?.height || pane0SizeRef.current.height || rawCanvas.height;
+            const insets = chartInsetsRef.current;
+
+            const composed = composeTradingViewSnapshot({
+              chartCanvas: rawCanvas,
+              cssWidth,
+              cssHeight,
+              theme: currentTheme,
+              symbol: sym,
+              description: info.description,
+              quoteAsset: info.quoteAsset,
+              interval,
+              intervalLabel,
+              exchange,
+              author,
+              effectiveTimezone: effectiveTimezoneRef.current,
+              candle,
+              formattedOhlc,
+              countdown: countdownRef.current || undefined,
+              mainIndicators,
+              subPaneLegends,
+              pineTables: pineTablesRef.current.map((t) => t.table),
+              rightScaleWidthCss: insets.right || 60,
+              bottomScaleHeightCss: insets.bottom || 26,
+            });
+
+            return {
+              canvas: composed,
+              meta: {
+                symbol: sym,
+                description: info.description ?? '',
+                interval,
+                intervalLabel,
+                exchange,
+                theme: currentTheme,
+                author,
+              },
+            };
           } catch {
             return null;
           }

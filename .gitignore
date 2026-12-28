@@ -9,6 +9,7 @@ Thumbs.db
 .vite
 logs/
 data/
+screenshot/
 mt5_bridge/__pycache__/
 *.pyc
 scripts/cloud-turnel.txt

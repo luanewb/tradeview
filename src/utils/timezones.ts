@@ -280,6 +280,13 @@ export function formatClockWithOffset(ianaTz: string, now: Date = new Date()): s
   return `${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)} ${formatUtcOffsetLabel(offset)}`;
 }
 
+export function formatSnapshotTimestamp(ianaTz: string, now: Date = new Date()): string {
+  const p = getZonedParts(now.getTime(), ianaTz);
+  const offset = getTimezoneOffsetMinutes(ianaTz, now);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${MONTH_SHORT[p.month - 1]} ${p.day}, ${p.year} ${pad(p.hour)}:${pad(p.minute)} ${formatUtcOffsetLabel(offset)}`;
+}
+
 function timeToMs(time: Time): number | null {
   if (typeof time === 'number') return time * 1000;
   if (typeof time === 'string') {

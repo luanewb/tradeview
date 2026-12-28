@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { tradeviewAccountPlugin } from './server/accountPlugin.mjs'
 import { tradeviewBinanceTradePlugin } from './server/binanceTradePlugin.mjs'
+import { tradeviewSnapshotPlugin } from './server/snapshotPlugin.mjs'
 
 const yahooProxy = {
   '/api/yahoo': {
@@ -92,14 +93,14 @@ const yahooProxy = {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), tradeviewAccountPlugin(), tradeviewBinanceTradePlugin()],
+  plugins: [react(), tailwindcss(), tradeviewAccountPlugin(), tradeviewBinanceTradePlugin(), tradeviewSnapshotPlugin()],
   server: {
     port: 5173,
     host: true,
     allowedHosts: true,
     proxy: yahooProxy,
     watch: {
-      ignored: ['**/mt5_bridge/**', '**/logs/**', '**/data/**'],
+      ignored: ['**/mt5_bridge/**', '**/logs/**', '**/data/**', '**/screenshot/**'],
     },
   },
   preview: {

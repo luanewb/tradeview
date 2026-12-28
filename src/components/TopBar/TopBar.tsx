@@ -63,12 +63,14 @@ function getStyleIcon(style: ChartStyle) {
 
 interface TopBarProps {
   onScreenshot: () => void;
+  snapshotBusy?: boolean;
   mobileDrawingsOpen?: boolean;
   onToggleMobileDrawings?: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
   onScreenshot,
+  snapshotBusy = false,
   mobileDrawingsOpen = false,
   onToggleMobileDrawings,
 }) => {
@@ -512,9 +514,13 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Screenshot */}
         <button
-          className="tv-btn hidden h-[34px] w-[34px] md:inline-flex"
+          className={`tv-btn hidden h-[34px] w-[34px] md:inline-flex ${
+            snapshotBusy ? 'animate-pulse opacity-60' : ''
+          }`}
           onClick={onScreenshot}
-          title="Take a snapshot"
+          disabled={snapshotBusy}
+          title="Take a snapshot & copy link ( Alt+S )"
+          data-testid="topbar-screenshot-btn"
         >
           <TvCameraIcon size={26} />
         </button>

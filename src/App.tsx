@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Minimize2 } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Minimize2, X } from 'lucide-react';
 import { type ChartPaneHandle } from './components/ChartPane/ChartPane';
 import {
   isVisibleOnInterval,
@@ -48,6 +48,7 @@ import { extractPersistedTradeSnapshot, getWatchlistSymbols, useTradeStore } fro
 import type { Candle, Interval } from './types/trading';
 import { getSymbolCandles, setSymbolCandles } from './utils/activeCandlesRegistry';
 import { isIndicatorOrStrategyAlert } from './utils/alerts';
+import { copyTextToClipboard, createAndSaveSnapshot } from './utils/chartSnapshot';
 import { decodeLayoutFromHash, getLayoutIdFromUrl, syncLayoutIdInUrl } from './utils/layoutShare';
 import { initAudioUnlock } from './utils/sound';
 import { onExternalSettingChange } from './utils/syncEvents';
@@ -120,10 +121,36 @@ export const App: React.FC = () => {
   const paneRefs = useRef<Record<string, ChartPaneHandle | null>>({});
   const lastArrowNudgeRef = useRef<{ drawingId: string; ts: number } | null>(null);
   const initialUrlLayoutIdRef = useRef<string | null>(getLayoutIdFromUrl());
+  const initialLaunchParamsRef = useRef<{ symbol: string | null; interval: Interval | null }>(
+    (() => {
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        const rawSymbol = sp.get('symbol')?.trim() || null;
+        const rawInterval = sp.get('interval')?.trim() || null;
+        const validInterval =
+          rawInterval && rawInterval in INTERVAL_SECONDS ? (rawInterval as Interval) : null;
+        return { symbol: rawSymbol, interval: validInterval };
+      } catch {
+        return { symbol: null, interval: null };
+      }
+    })()
+  );
+  const handleScreenshotRef = useRef<() => void>(() => {});
+  const snapshotToastTimerRef = useRef<number | null>(null);
   const isMobile = useIsMobile();
   const [mobileDrawingsOpen, setMobileDrawingsOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>('chart');
   const [mobileImmersive, setMobileImmersive] = useState(false);
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
+  const [lastSnapshot, setLastSnapshot] = useState<{
+    id: string;
+    fullUrl: string;
+    imageUrl: string;
+    filename: string;
+    symbol: string;
+    intervalLabel: string;
+    copied: boolean;
+  } | null>(null);
   const authInitialized = useAuthStore((s) => s.initialized);
   const watchlistSymbols = useMemo(() => getWatchlistSymbols(activeWatchlist), [activeWatchlist]);
   const paneSymbolsKey = panes.map((p) => p.symbol).join(',');
@@ -261,10 +288,31 @@ export const App: React.FC = () => {
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
       syncLayoutIdInUrl(useTradeStore.getState().activeLayoutId);
     }
-    void useAuthStore.getState().bootstrapSession({
-      preserveCurrentLocalLayout: importedFromHash,
-      preferredLayoutId: initialUrlLayoutIdRef.current,
-    });
+    if (initialLaunchParamsRef.current.symbol || initialLaunchParamsRef.current.interval) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('symbol');
+      url.searchParams.delete('interval');
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
+    void useAuthStore
+      .getState()
+      .bootstrapSession({
+        preserveCurrentLocalLayout: importedFromHash,
+        preferredLayoutId: initialUrlLayoutIdRef.current,
+      })
+      .finally(() => {
+        const launch = initialLaunchParamsRef.current;
+        if (launch.symbol || launch.interval) {
+          const store = useTradeStore.getState();
+          if (launch.symbol) {
+            store.setActiveSymbol(launch.symbol);
+          }
+          if (launch.interval) {
+            store.setActiveInterval(launch.interval);
+          }
+          initialLaunchParamsRef.current = { symbol: null, interval: null };
+        }
+      });
   }, []);
 
   // Keep watchlist synchronized in real time across tabs & signed-in devices
@@ -480,6 +528,15 @@ export const App: React.FC = () => {
         !e.ctrlKey &&
         !e.metaKey &&
         !e.shiftKey &&
+        (e.key.toLowerCase() === 's' || e.code === 'KeyS')
+      ) {
+        e.preventDefault();
+        handleScreenshotRef.current();
+      } else if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
         (e.key.toLowerCase() === 'i' || e.code === 'KeyI')
       ) {
         e.preventDefault();
@@ -580,16 +637,168 @@ export const App: React.FC = () => {
     undoDrawing,
   ]);
 
-  const handleScreenshot = () => {
-    const activeHandle = paneRefs.current[activePaneId];
-    const canvas = activeHandle?.takeScreenshot();
-    if (!canvas) return;
-    const active = panes.find((p) => p.id === activePaneId) ?? panes[0];
-    const link = document.createElement('a');
-    link.download = `${active.symbol}_${active.interval}_${Date.now()}.png`;
-    link.href = canvas.toDataURL('image/png');
-    link.click();
+  const dismissSnapshotToast = () => {
+    if (snapshotToastTimerRef.current !== null) {
+      window.clearTimeout(snapshotToastTimerRef.current);
+      snapshotToastTimerRef.current = null;
+    }
+    setLastSnapshot(null);
   };
+
+  const scheduleSnapshotToastDismiss = () => {
+    if (snapshotToastTimerRef.current !== null) {
+      window.clearTimeout(snapshotToastTimerRef.current);
+    }
+    snapshotToastTimerRef.current = window.setTimeout(() => {
+      setLastSnapshot(null);
+      snapshotToastTimerRef.current = null;
+    }, 10000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (snapshotToastTimerRef.current !== null) {
+        window.clearTimeout(snapshotToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleScreenshot = async () => {
+    if (snapshotBusy) return;
+    const activeHandle = paneRefs.current[activePaneId];
+    const authUser = useAuthStore.getState().user;
+    const author = authUser?.displayName || authUser?.username || '';
+    const captured = activeHandle?.takeScreenshot({ author });
+    if (!captured) return;
+
+    setSnapshotBusy(true);
+    try {
+      const saved = await createAndSaveSnapshot(captured.canvas, captured.meta);
+      const copied = await copyTextToClipboard(saved.fullUrl);
+      setLastSnapshot({
+        id: saved.id,
+        fullUrl: saved.fullUrl,
+        imageUrl: saved.imageUrl,
+        filename: saved.filename,
+        symbol: captured.meta.symbol,
+        intervalLabel: captured.meta.intervalLabel,
+        copied,
+      });
+      scheduleSnapshotToastDismiss();
+    } catch (err) {
+      // Fallback to direct download if snapshot server endpoint is unavailable
+      try {
+        const link = document.createElement('a');
+        link.download = `${captured.meta.symbol}_${captured.meta.interval}_${Date.now()}.png`;
+        link.href = captured.canvas.toDataURL('image/png');
+        link.click();
+      } catch {
+        // ignore fallback failure
+      }
+      useTradeStore.getState().pushNotification(
+        'Không tạo được link ảnh',
+        err instanceof Error
+          ? `${err.message} (đã tải ảnh xuống thay thế)`
+          : 'Đã tải ảnh xuống thay thế',
+        'info'
+      );
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
+  handleScreenshotRef.current = () => {
+    void handleScreenshot();
+  };
+
+  const snapshotCard = lastSnapshot ? (
+    <div
+      className="tv-toast-enter fixed bottom-[108px] left-3 right-3 z-[105] rounded-[8px] p-3 text-[12px] md:bottom-12 md:left-[62px] md:right-auto md:w-[356px]"
+      style={{
+        backgroundColor: 'var(--tv-bg-elevated)',
+        border: '1px solid #089981',
+        boxShadow: 'var(--tv-shadow)',
+      }}
+      onMouseEnter={() => {
+        if (snapshotToastTimerRef.current !== null) {
+          window.clearTimeout(snapshotToastTimerRef.current);
+          snapshotToastTimerRef.current = null;
+        }
+      }}
+      onMouseLeave={scheduleSnapshotToastDismiss}
+      data-testid="snapshot-link-toast"
+    >
+      <div className="flex items-start gap-2.5">
+        <Check size={16} className="mt-0.5 shrink-0" style={{ color: '#089981' }} />
+        <div className="min-w-0 flex-1">
+          <div className="font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
+            {lastSnapshot.copied
+              ? 'Đã copy link ảnh biểu đồ'
+              : 'Đã tạo link ảnh biểu đồ'}
+          </div>
+          <div
+            className="mt-1 truncate rounded px-2 py-1 font-mono text-[11px]"
+            style={{
+              backgroundColor: 'var(--tv-bg-panel)',
+              color: 'var(--tv-text-primary)',
+              border: '1px solid var(--tv-border)',
+            }}
+            title={lastSnapshot.fullUrl}
+          >
+            {lastSnapshot.fullUrl}
+          </div>
+          <div className="mt-2 flex items-center gap-1.5">
+            <a
+              href={lastSnapshot.imageUrl.replace(/\.png$/, '/')}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-[26px] items-center gap-1 rounded px-2.5 text-[11.5px] font-medium text-white transition-opacity hover:opacity-90"
+              style={{ backgroundColor: 'var(--tv-accent)' }}
+            >
+              <ExternalLink size={12} />
+              Mở link
+            </a>
+            <button
+              type="button"
+              className="inline-flex h-[26px] cursor-pointer items-center gap-1 rounded px-2.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--tv-bg-hover)]"
+              style={{
+                border: '1px solid var(--tv-border-strong)',
+                color: 'var(--tv-text-bright)',
+              }}
+              onClick={async () => {
+                const ok = await copyTextToClipboard(lastSnapshot.fullUrl);
+                if (ok) {
+                  setLastSnapshot((prev) => (prev ? { ...prev, copied: true } : prev));
+                }
+              }}
+            >
+              <Copy size={12} />
+              Copy
+            </button>
+            <a
+              href={`${lastSnapshot.imageUrl}?download=1`}
+              download={lastSnapshot.filename}
+              className="inline-flex h-[26px] items-center gap-1 rounded px-2.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--tv-bg-hover)]"
+              style={{
+                border: '1px solid var(--tv-border-strong)',
+                color: 'var(--tv-text-bright)',
+              }}
+            >
+              <Download size={12} />
+              Tải ảnh
+            </a>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="tv-btn h-5 w-5 shrink-0"
+          onClick={dismissSnapshotToast}
+          aria-label="Close snapshot notification"
+        >
+          <X size={13} />
+        </button>
+      </div>
+    </div>
+  ) : null;
 
   return isMobile ? (
     <div
@@ -679,6 +888,7 @@ export const App: React.FC = () => {
       <AuthModal />
       <AlertPopupModal />
       <ToastContainer />
+      {snapshotCard}
     </div>
   ) : (
     <div
@@ -689,6 +899,7 @@ export const App: React.FC = () => {
       <TabTitleSync />
       <TopBar
         onScreenshot={handleScreenshot}
+        snapshotBusy={snapshotBusy}
         mobileDrawingsOpen={mobileDrawingsOpen}
         onToggleMobileDrawings={() => setMobileDrawingsOpen((v) => !v)}
       />
@@ -731,6 +942,7 @@ export const App: React.FC = () => {
       <AuthModal />
       <AlertPopupModal />
       <ToastContainer />
+      {snapshotCard}
     </div>
   );
 };
