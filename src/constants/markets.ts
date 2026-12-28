@@ -18,13 +18,25 @@ export const COMMODITY_SYMBOLS: SymbolInfo[] = [
     symbol: 'XAUUSD',
     baseAsset: 'XAU',
     quoteAsset: 'USD',
-    description: 'XAU/USD Spot - Gold',
+    description: 'XAU/USD Spot - Gold (MT5)',
     category: 'commodities',
-    exchange: 'FX',
+    exchange: 'MT5',
+    source: 'mt5',
+    providerSymbol: 'XAUUSD',
+    mt5Symbol: 'XAUUSD',
+    keywords: ['gold', 'vang', 'vàng', 'xau', 'xauusd', 'mt5', 'spot', 'metals', 'kim loai', 'kim loại'],
+  },
+  {
+    symbol: 'XAUUSD.FXCM',
+    baseAsset: 'XAU',
+    quoteAsset: 'USD',
+    description: 'XAU/USD Spot - Gold (FXCM)',
+    category: 'commodities',
+    exchange: 'FXCM',
     source: 'twelvedata_fxcm',
     providerSymbol: 'XAU/USD',
     fxcmSymbol: 'XAUUSD',
-    keywords: ['gold', 'vang', 'vàng', 'xau', 'xauusd', 'fxcm', 'spot', 'metals', 'kim loai', 'kim loại'],
+    keywords: ['gold', 'vang', 'vàng', 'xau', 'xauusd', 'xauusd.fxcm', 'fxcm', 'twelvedata', 'spot', 'metals', 'kim loai', 'kim loại'],
   },
   {
     symbol: 'GC1!',
@@ -538,6 +550,7 @@ export const SYMBOL_ALIASES: Record<string, string> = {
   MNQ: 'MNQ1!',
   MES: 'MES1!',
   GOLD: 'XAUUSD',
+  'FXCM:XAUUSD': 'XAUUSD.FXCM',
   SILVER: 'XAGUSD',
   WTI: 'USOIL',
   BRENT: 'UKOIL',
@@ -863,6 +876,11 @@ export function resolveUserSymbolInput(raw: string): string {
   // Preserve valid ticker punctuation: .P, !, -, =, ^, _
   body = body.replace(/[^A-Z0-9.!=\-^_]/g, '');
   if (!body) return '';
+
+  // Explicit FXCM prefix: route to .FXCM variant when registered (e.g. FXCM:XAUUSD -> XAUUSD.FXCM)
+  if (prefix === 'FXCM' && registry.has(`${body}.FXCM`)) {
+    return `${body}.FXCM`;
+  }
 
   // Alias match first (e.g. NQ -> NQ1!, GOLD -> XAUUSD, GC=F -> XAUUSD)
   if (SYMBOL_ALIASES[body]) {

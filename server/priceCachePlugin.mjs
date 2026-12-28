@@ -318,18 +318,33 @@ export function createPriceCacheMiddleware() {
       }
 
       const existing = readDiskEntry(keyInfo);
-      const merged = mergeCandles(existing?.candles, incoming);
-      const incomingFetchedAt = Number(body?.fetchedAt);
-      const fetchedAt = Math.max(
-        existing?.fetchedAt ?? 0,
-        Number.isFinite(incomingFetchedAt) && incomingFetchedAt > 0
-          ? incomingFetchedAt
-          : Date.now()
-      );
-      const activeExchange =
+      const incomingExchange =
         typeof body?.activeExchange === 'string' && body.activeExchange.trim()
           ? body.activeExchange.trim()
-          : existing?.activeExchange;
+          : undefined;
+      const replace = body?.replace === true;
+      const exchangeChanged = Boolean(
+        existing?.activeExchange &&
+          incomingExchange &&
+          existing.activeExchange.toUpperCase() !== incomingExchange.toUpperCase()
+      );
+      const merged =
+        replace || exchangeChanged
+          ? mergeCandles(undefined, incoming)
+          : mergeCandles(existing?.candles, incoming);
+      const incomingFetchedAt = Number(body?.fetchedAt);
+      const fetchedAt =
+        replace || exchangeChanged
+          ? Number.isFinite(incomingFetchedAt) && incomingFetchedAt > 0
+            ? incomingFetchedAt
+            : Date.now()
+          : Math.max(
+              existing?.fetchedAt ?? 0,
+              Number.isFinite(incomingFetchedAt) && incomingFetchedAt > 0
+                ? incomingFetchedAt
+                : Date.now()
+            );
+      const activeExchange = incomingExchange ?? existing?.activeExchange;
 
       const nextEntry = {
         symbol: keyInfo.symbol,

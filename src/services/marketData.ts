@@ -217,7 +217,7 @@ export async function ensureMt5CatalogLoaded(force = false): Promise<Mt5BridgeSt
     try {
       const data = await fetchJsonWithTimeout<Mt5SymbolsResponse>(
         `${MT5_BASE}/symbols${force ? '?refresh=true' : ''}`,
-        1800
+        4000
       );
       mt5State.checkedAt = Date.now();
       if (!data || !data.connected) {
@@ -304,11 +304,15 @@ function resolveMt5SymbolForInfo(info: SymbolInfo): string | null {
   if (
     info.source === 'binance_spot' ||
     info.source === 'binance_fapi' ||
-    info.source === 'binance_dapi'
+    info.source === 'binance_dapi' ||
+    info.source === 'twelvedata_fxcm'
   ) {
     return null;
   }
   if (info.symbol.endsWith('1!')) return null;
+  if (info.source === 'mt5') {
+    return mt5State.canonicalToMt5.get(info.symbol.toUpperCase()) ?? info.mt5Symbol ?? info.symbol;
+  }
   return info.mt5Symbol ?? mt5State.canonicalToMt5.get(info.symbol.toUpperCase()) ?? null;
 }
 
@@ -561,22 +565,27 @@ async function fetchTwelveDataKlines(
   info: SymbolInfo,
   interval: Interval,
   endTimeMs?: number
-): Promise<{ candles: Candle[]; isDemo: boolean }> {
+): Promise<{ candles: Candle[]; isDemo: boolean; activeExchange?: string }> {
   const apiKey = getTwelveDataApiKey();
   const cacheKey = `${info.symbol}:${interval}`;
 
   if (!apiKey) {
-    if (info.symbol === 'XAUUSD') {
-      return fetchYahooKlines(info.symbol, 'GC=F', interval, endTimeMs);
+    if (info.baseAsset === 'XAU' && info.source === 'twelvedata_fxcm') {
+      const yh = await fetchYahooKlines(info.symbol, 'GC=F', interval, endTimeMs);
+      return { ...yh, activeExchange: 'COMEX' };
     }
-    return { candles: generateDemoCandles(info.symbol, interval, 300), isDemo: true };
+    return {
+      candles: generateDemoCandles(info.symbol, interval, 300),
+      isDemo: true,
+      activeExchange: info.exchange,
+    };
   }
 
   if (endTimeMs === undefined) {
     const cached = tdCandleCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < 60_000 && cached.candles.length > 0) {
       latestTdCandleMap.set(cacheKey, { ...cached.candles[cached.candles.length - 1] });
-      return { candles: cached.candles, isDemo: false };
+      return { candles: cached.candles, isDemo: false, activeExchange: info.exchange };
     }
   }
 
@@ -610,16 +619,21 @@ async function fetchTwelveDataKlines(
       tdCandleCache.set(cacheKey, { ts: Date.now(), candles });
       latestTdCandleMap.set(cacheKey, { ...candles[candles.length - 1] });
     }
-    return { candles, isDemo: false };
+    return { candles, isDemo: false, activeExchange: info.exchange };
   } catch {
     if (endTimeMs !== undefined) {
-      return { candles: [], isDemo: false };
+      return { candles: [], isDemo: false, activeExchange: info.exchange };
     }
-    if (info.symbol === 'XAUUSD') {
-      return fetchYahooKlines(info.symbol, 'GC=F', interval, endTimeMs);
+    if (info.baseAsset === 'XAU' && info.source === 'twelvedata_fxcm') {
+      const yh = await fetchYahooKlines(info.symbol, 'GC=F', interval, endTimeMs);
+      return { ...yh, activeExchange: 'COMEX' };
     }
     usingFallbackData = true;
-    return { candles: generateDemoCandles(info.symbol, interval, 300), isDemo: true };
+    return {
+      candles: generateDemoCandles(info.symbol, interval, 300),
+      isDemo: true,
+      activeExchange: info.exchange,
+    };
   }
 }
 
@@ -681,7 +695,7 @@ async function fetchTwelveDataFxcmTickersBatch(infos: SymbolInfo[]): Promise<Tic
         lastDirection: 'flat',
         updatedAt: Date.now(),
       });
-    } else if (info.symbol === 'XAUUSD') {
+    } else if (info.baseAsset === 'XAU' && info.source === 'twelvedata_fxcm') {
       const fallback = await fetchSingleYahooTicker({ ...info, providerSymbol: 'GC=F' });
       if (fallback) out.push(fallback);
     }
@@ -705,6 +719,7 @@ const DEMO_BASE_PRICES: Record<string, number> = {
   'BTCUSDT.P': 94250,
   'ETHUSDT.P': 3320,
   XAUUSD: 3648,
+  'XAUUSD.FXCM': 3648,
   XAGUSD: 42.3,
   USOIL: 80.9,
   UKOIL: 87.9,
@@ -1141,8 +1156,14 @@ interface DiskCacheGetResponse {
 const klineRamCache = new Map<string, CachedKlinesEntry>();
 const diskReadInflight = new Map<string, Promise<CachedKlinesEntry | null>>();
 const diskWriteTimers = new Map<string, number>();
+const diskWriteReplaceFlags = new Map<string, boolean>();
 const inflightKlines = new Map<string, Promise<FetchKlinesResult>>();
 const inflightDeltaSync = new Map<string, Promise<FetchKlinesResult | null>>();
+
+function normalizeExchange(ex?: string): string | undefined {
+  const cleaned = ex?.trim().toUpperCase();
+  return cleaned || undefined;
+}
 
 function getKlineCacheKey(symbol: string, interval: Interval): string {
   return `${symbol.toUpperCase()}:${interval}`;
@@ -1175,16 +1196,25 @@ function mergeCandlesByTime(existing: Candle[] | undefined, incoming: Candle[]):
   return merged;
 }
 
-function setRamCachedKlines(entry: CachedKlinesEntry): CachedKlinesEntry {
+function setRamCachedKlines(
+  entry: CachedKlinesEntry,
+  options?: { replace?: boolean }
+): { stored: CachedKlinesEntry; replaced: boolean } {
   const upper = entry.symbol.toUpperCase();
   const key = getKlineCacheKey(upper, entry.interval);
   const existing = klineRamCache.get(key);
-  const mergedCandles = mergeCandlesByTime(existing?.candles, entry.candles);
+  const existingEx = normalizeExchange(existing?.activeExchange);
+  const incomingEx = normalizeExchange(entry.activeExchange);
+  const exchangeChanged = Boolean(existingEx && incomingEx && existingEx !== incomingEx);
+  const replaced = Boolean(options?.replace || exchangeChanged);
+  const mergedCandles = replaced
+    ? mergeCandlesByTime(undefined, entry.candles)
+    : mergeCandlesByTime(existing?.candles, entry.candles);
   const stored: CachedKlinesEntry = {
     symbol: upper,
     interval: entry.interval,
     candles: mergedCandles,
-    fetchedAt: Math.max(existing?.fetchedAt ?? 0, entry.fetchedAt),
+    fetchedAt: replaced ? entry.fetchedAt : Math.max(existing?.fetchedAt ?? 0, entry.fetchedAt),
     activeExchange: entry.activeExchange ?? existing?.activeExchange,
   };
   if (klineRamCache.has(key)) {
@@ -1196,7 +1226,7 @@ function setRamCachedKlines(entry: CachedKlinesEntry): CachedKlinesEntry {
     if (oldestKey === undefined) break;
     klineRamCache.delete(oldestKey);
   }
-  return stored;
+  return { stored, replaced };
 }
 
 function clearNonBinanceKlineCache(): void {
@@ -1211,6 +1241,7 @@ function clearNonBinanceKlineCache(): void {
   });
   for (const key of keysToDelete) {
     klineRamCache.delete(key);
+    diskWriteReplaceFlags.delete(key);
     const t = diskWriteTimers.get(key);
     if (t !== undefined) {
       window.clearTimeout(t);
@@ -1232,11 +1263,19 @@ export function getCachedKlines(symbol: string, interval: Interval): CachedKline
   };
 }
 
-function scheduleDiskCacheWrite(entry: CachedKlinesEntry, immediate = false): void {
+function scheduleDiskCacheWrite(
+  entry: CachedKlinesEntry,
+  immediate = false,
+  replace = false
+): void {
   if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
   if (!entry.candles || entry.candles.length === 0) return;
   const upper = entry.symbol.toUpperCase();
   const key = getKlineCacheKey(upper, entry.interval);
+
+  if (replace) {
+    diskWriteReplaceFlags.set(key, true);
+  }
 
   const prevTimer = diskWriteTimers.get(key);
   if (prevTimer !== undefined) {
@@ -1246,6 +1285,8 @@ function scheduleDiskCacheWrite(entry: CachedKlinesEntry, immediate = false): vo
   const delayMs = immediate ? 250 : 4000;
   const timer = window.setTimeout(() => {
     diskWriteTimers.delete(key);
+    const shouldReplace = Boolean(diskWriteReplaceFlags.get(key));
+    diskWriteReplaceFlags.delete(key);
     const latest = klineRamCache.get(key) ?? entry;
     if (!latest.candles || latest.candles.length === 0) return;
     void fetch(PRICE_CACHE_API, {
@@ -1256,6 +1297,7 @@ function scheduleDiskCacheWrite(entry: CachedKlinesEntry, immediate = false): vo
         interval: latest.interval,
         fetchedAt: latest.fetchedAt,
         activeExchange: latest.activeExchange,
+        replace: shouldReplace || undefined,
         candles: latest.candles,
       }),
     }).catch(() => {
@@ -1288,7 +1330,7 @@ export async function readDiskCachedKlines(
       if (!data?.hit || !Array.isArray(data.candles) || data.candles.length === 0) {
         return null;
       }
-      const stored = setRamCachedKlines({
+      const { stored } = setRamCachedKlines({
         symbol: upper,
         interval,
         candles: data.candles,
@@ -1314,11 +1356,15 @@ export function updateCachedKlineBar(
   symbol: string,
   interval: Interval,
   candle: Candle,
-  isClosed = false
+  isClosed = false,
+  expectedExchange?: string
 ): void {
   const key = getKlineCacheKey(symbol, interval);
   const entry = klineRamCache.get(key);
   if (!entry || entry.candles.length === 0) return;
+  const entryEx = normalizeExchange(entry.activeExchange);
+  const incomingEx = normalizeExchange(expectedExchange);
+  if (entryEx && incomingEx && entryEx !== incomingEx) return;
   const arr = entry.candles;
   const lastIdx = arr.length - 1;
   const last = arr[lastIdx];
@@ -1347,14 +1393,14 @@ export function mergeHistoricalKlinesToCache(
 ): void {
   if (!Array.isArray(candles) || candles.length === 0) return;
   const upper = symbol.toUpperCase();
-  const stored = setRamCachedKlines({
+  const { stored, replaced } = setRamCachedKlines({
     symbol: upper,
     interval,
     candles,
     fetchedAt: Date.now(),
     activeExchange,
   });
-  scheduleDiskCacheWrite(stored, true);
+  scheduleDiskCacheWrite(stored, true, replaced);
 }
 
 function getRateLimitSourceForSymbol(symbol: string): BinanceRateLimitSource | null {
@@ -1377,6 +1423,57 @@ async function fetchKlinesNetwork(
     info.source === 'binance_spot' ||
     info.source === 'binance_fapi' ||
     info.source === 'binance_dapi';
+
+  // Strict separation: twelvedata_fxcm symbols NEVER route to MT5.
+  if (info.source === 'twelvedata_fxcm') {
+    const td = await fetchTwelveDataKlines(info, interval, endTimeMs);
+    return { ...td, activeExchange: td.activeExchange ?? info.exchange };
+  }
+
+  // Strict separation: mt5 symbols ONLY query MT5 Bridge — NEVER fall back to FXCM/TwelveData/Yahoo.
+  if (info.source === 'mt5') {
+    if (isMt5BridgeEnabled()) {
+      await ensureMt5CatalogLoaded();
+      const mt5Sym = resolveMt5SymbolForInfo(info);
+      if (mt5Sym) {
+        try {
+          const q = new URLSearchParams({
+            symbol: info.symbol,
+            interval,
+            limit: String(limit),
+          });
+          if (endTimeMs !== undefined) {
+            q.set('endTime', String(Math.floor(endTimeMs)));
+          }
+          const data = await fetchJsonWithTimeout<Mt5KlinesResponse>(
+            `${MT5_BASE}/klines?${q.toString()}`,
+            8000
+          );
+          const candles = Array.isArray(data?.candles) ? data.candles : [];
+          if (candles.length > 0) {
+            usingFallbackData = false;
+            lastDemoPriceMap.set(info.symbol, candles[candles.length - 1].close);
+            return { candles, isDemo: false, activeExchange: 'MT5' };
+          }
+          if (endTimeMs !== undefined) {
+            return { candles: [], isDemo: false, activeExchange: 'MT5' };
+          }
+        } catch {
+          // Return MT5 offline demo below instead of mixing with FXCM/Yahoo
+        }
+      }
+    }
+    if (endTimeMs !== undefined) {
+      return { candles: [], isDemo: false, activeExchange: 'MT5' };
+    }
+    usingFallbackData = true;
+    return {
+      candles: generateDemoCandles(info.symbol, interval, Math.min(limit, 300)),
+      isDemo: true,
+      activeExchange: 'MT5',
+      demoReason: isMt5BridgeEnabled() ? 'MT5 Bridge offline' : 'MT5 Bridge disabled',
+    };
+  }
 
   if (!isBinance && isMt5BridgeEnabled()) {
     await ensureMt5CatalogLoaded();
@@ -1405,28 +1502,14 @@ async function fetchKlinesNetwork(
           return { candles: [], isDemo: false, activeExchange: 'MT5' };
         }
       } catch {
-        // Fall through to Twelve Data / FXCM / Yahoo if MT5 request fails
+        // Fall through to Yahoo for Yahoo-native symbols if MT5 request fails
       }
     }
   }
 
-  if (info.source === 'twelvedata_fxcm') {
-    return fetchTwelveDataKlines(info, interval, endTimeMs);
-  }
-
   if (info.source === 'yahoo') {
-    return fetchYahooKlines(info.symbol, info.providerSymbol, interval, endTimeMs);
-  }
-
-  if (info.source === 'mt5') {
-    if (endTimeMs !== undefined) {
-      return { candles: [], isDemo: false };
-    }
-    usingFallbackData = true;
-    return {
-      candles: generateDemoCandles(info.symbol, interval, Math.min(limit, 300)),
-      isDemo: true,
-    };
+    const yh = await fetchYahooKlines(info.symbol, info.providerSymbol, interval, endTimeMs);
+    return { ...yh, activeExchange: info.exchange };
   }
 
   const params = new URLSearchParams({
@@ -1490,7 +1573,7 @@ async function fetchKlinesNetwork(
         }
       }
     }
-    return { candles, isDemo: false };
+    return { candles, isDemo: false, activeExchange: info.exchange };
   } catch (err) {
     usingFallbackData = true;
     const rateInfo =
@@ -1501,6 +1584,7 @@ async function fetchKlinesNetwork(
     return {
       candles: generateDemoCandles(info.symbol, interval, Math.min(limit, 300), endSec),
       isDemo: true,
+      activeExchange: info.exchange,
       demoReason: rateInfo?.reason,
     };
   }
@@ -1527,14 +1611,14 @@ export async function fetchKlines(
   const req = fetchKlinesNetwork(upper, interval, limit, undefined)
     .then((result) => {
       if (!result.isDemo && result.candles.length > 0 && !options?.skipCacheWrite) {
-        const stored = setRamCachedKlines({
+        const { stored, replaced } = setRamCachedKlines({
           symbol: upper,
           interval,
           candles: result.candles,
           fetchedAt: Date.now(),
           activeExchange: result.activeExchange,
         });
-        scheduleDiskCacheWrite(stored, true);
+        scheduleDiskCacheWrite(stored, true, replaced);
       }
       return result;
     })
@@ -1565,7 +1649,11 @@ export async function syncKlinesDelta(
   const elapsedBars = Math.max(0, Math.floor((Date.now() / 1000 - lastTime) / step));
   const ageMs = Date.now() - base.fetchedAt;
 
-  if (elapsedBars === 0) {
+  const baseEx = normalizeExchange(base.activeExchange);
+  const expectsMt5 = info.source === 'mt5' || isSymbolServedByMt5(upper);
+  const needsFullReplace = expectsMt5 && baseEx !== 'MT5';
+
+  if (!needsFullReplace && elapsedBars === 0) {
     if (info.source === 'yahoo' || info.source === 'twelvedata_fxcm') {
       if (ageMs < 30_000) return null;
     } else if (ageMs < 5_000) {
@@ -1582,7 +1670,7 @@ export async function syncKlinesDelta(
   const inflight = inflightDeltaSync.get(syncKey);
   if (inflight) return inflight;
 
-  const tailLimit = Math.min(500, Math.max(10, elapsedBars + 5));
+  const tailLimit = needsFullReplace ? 500 : Math.min(500, Math.max(10, elapsedBars + 5));
   const req = fetchKlines(upper, interval, tailLimit, undefined, {
     bypassInflight: true,
     skipCacheWrite: true,
@@ -1590,16 +1678,31 @@ export async function syncKlinesDelta(
     .then((res): FetchKlinesResult | null => {
       if (res.isDemo || res.candles.length === 0) return null;
       const latestBase = getCachedKlines(upper, interval) ?? base;
-      const merged = mergeCandlesByTime(latestBase.candles, res.candles);
+      const latestEx = normalizeExchange(latestBase.activeExchange);
+      const resEx = normalizeExchange(res.activeExchange);
+
+      // Protect clean MT5 cache from transient fallback overwrites
+      if (latestEx === 'MT5' && resEx && resEx !== 'MT5') {
+        return null;
+      }
+
+      const exchangeChanged = Boolean(latestEx && resEx && latestEx !== resEx);
+      const shouldReplace = needsFullReplace || exchangeChanged;
+      const nextCandles = shouldReplace
+        ? res.candles
+        : mergeCandlesByTime(latestBase.candles, res.candles);
       const activeExchange = res.activeExchange ?? latestBase.activeExchange;
-      const stored = setRamCachedKlines({
-        symbol: upper,
-        interval,
-        candles: merged,
-        fetchedAt: Date.now(),
-        activeExchange,
-      });
-      scheduleDiskCacheWrite(stored, true);
+      const { stored, replaced } = setRamCachedKlines(
+        {
+          symbol: upper,
+          interval,
+          candles: nextCandles,
+          fetchedAt: Date.now(),
+          activeExchange,
+        },
+        { replace: shouldReplace }
+      );
+      scheduleDiskCacheWrite(stored, true, shouldReplace || replaced);
       return {
         candles: stored.candles.slice(),
         isDemo: false,
@@ -2514,19 +2617,20 @@ export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> 
     mt5: [],
   };
 
-  let hasNonBinance = false;
+  let needsMt5Catalog = false;
   for (const sym of unique) {
     const info = getSymbolInfo(sym);
     if (
       info.source !== 'binance_spot' &&
       info.source !== 'binance_fapi' &&
-      info.source !== 'binance_dapi'
+      info.source !== 'binance_dapi' &&
+      info.source !== 'twelvedata_fxcm'
     ) {
-      hasNonBinance = true;
+      needsMt5Catalog = true;
     }
   }
 
-  if (hasNonBinance && isMt5BridgeEnabled()) {
+  if (needsMt5Catalog && isMt5BridgeEnabled()) {
     await ensureMt5CatalogLoaded();
   }
 
@@ -2534,13 +2638,17 @@ export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> 
   const mt5FallbackOrigin = new Map<string, SymbolInfo>();
   for (const sym of unique) {
     const info = getSymbolInfo(sym);
+    if (info.source === 'twelvedata_fxcm') {
+      groups.twelvedata_fxcm.push(info);
+      continue;
+    }
     const mt5Sym = resolveMt5SymbolForInfo(info);
     if (mt5Sym) {
       mt5Group.push(info);
       if (info.source !== 'mt5') {
         mt5FallbackOrigin.set(info.symbol.toUpperCase(), info);
       }
-    } else {
+    } else if (info.source !== 'mt5') {
       groups[info.source].push(info);
     }
   }
@@ -2650,10 +2758,16 @@ class KlineWebSocketManager {
       if (isBinance) {
         this.ensureOnlineListener();
         this.connectBinance(info, interval, entry);
-      } else if (isMt5BridgeEnabled()) {
-        void this.startWithMt5OrFallback(info, interval, entry);
       } else if (info.source === 'twelvedata_fxcm') {
         this.startFxcmLivePoll(info, interval, entry);
+      } else if (info.source === 'mt5') {
+        if (isMt5BridgeEnabled()) {
+          void this.startWithMt5OrFallback(info, interval, entry);
+        } else {
+          this.startDemoTicks(info.symbol, interval, entry);
+        }
+      } else if (isMt5BridgeEnabled()) {
+        void this.startWithMt5OrFallback(info, interval, entry);
       } else if (info.source === 'yahoo') {
         this.startYahooPoll(info, interval, entry);
       } else {
@@ -2679,7 +2793,10 @@ class KlineWebSocketManager {
 
   private startFallbackNonBinance(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
     if (entry.closedByUs || entry.pollTimer || entry.demoTimer) return;
-    if (info.source === 'twelvedata_fxcm') {
+    if (info.source === 'mt5') {
+      // Strictly never fall back to FXCM or Yahoo for MT5 symbols
+      this.startDemoTicks(info.symbol, interval, entry);
+    } else if (info.source === 'twelvedata_fxcm') {
       this.startFxcmLivePoll(info, interval, entry);
     } else if (info.source === 'yahoo') {
       this.startYahooPoll(info, interval, entry);
@@ -2737,7 +2854,7 @@ class KlineWebSocketManager {
             volume: Number(msg.candle.volume ?? 0),
           };
           lastDemoPriceMap.set(info.symbol, candle.close);
-          updateCachedKlineBar(info.symbol, interval, candle, Boolean(msg.isClosed));
+          updateCachedKlineBar(info.symbol, interval, candle, Boolean(msg.isClosed), 'MT5');
           entry.callbacks.forEach((cb) => cb(candle, Boolean(msg.isClosed)));
         } catch {
           // Ignore malformed WS message
@@ -2816,7 +2933,7 @@ class KlineWebSocketManager {
       }
 
       lastDemoPriceMap.set(info.symbol, price);
-      updateCachedKlineBar(info.symbol, interval, nextBar, false);
+      updateCachedKlineBar(info.symbol, interval, nextBar, false, info.exchange);
       entry.callbacks.forEach((cb) => cb(nextBar, false));
     };
 
@@ -2845,7 +2962,7 @@ class KlineWebSocketManager {
         const latest = bars[bars.length - 1];
         if (!latest || entry.closedByUs) return;
         lastDemoPriceMap.set(info.symbol, latest.close);
-        updateCachedKlineBar(info.symbol, interval, latest, false);
+        updateCachedKlineBar(info.symbol, interval, latest, false, info.exchange);
         entry.callbacks.forEach((cb) => cb(latest, false));
       } catch {
         // Silent retry on next interval tick
@@ -2919,7 +3036,7 @@ class KlineWebSocketManager {
               candle.low
             );
           }
-          updateCachedKlineBar(info.symbol, interval, candle, k.x);
+          updateCachedKlineBar(info.symbol, interval, candle, k.x, info.exchange);
           entry.callbacks.forEach((cb) => cb(candle, k.x));
         } catch {
           // Ignore malformed WS message
@@ -3143,13 +3260,13 @@ class TickerWebSocketManager {
         nextFapi.set(prov, arr);
       } else if (info.source === 'binance_dapi') {
         nextDapi.add(info.providerSymbol.toUpperCase());
+      } else if (info.source === 'twelvedata_fxcm') {
+        nextFxcm.set(info.symbol, info);
       } else {
         const mt5Sym = resolveMt5SymbolForInfo(info);
         if (mt5Sym) {
           nextMt5.set(info.symbol, mt5Sym);
           nextMt5Infos.set(info.symbol, info);
-        } else if (info.source === 'twelvedata_fxcm') {
-          nextFxcm.set(info.symbol, info);
         } else if (info.source === 'yahoo') {
           nextYahoo.set(info.symbol, info);
         }

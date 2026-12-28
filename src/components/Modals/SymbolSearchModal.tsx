@@ -47,7 +47,7 @@ function getExchangeBadgeStyle(item: SymbolInfo, isMt5Active = false): { bg: str
   const ex = item.exchange.toUpperCase();
   if (isMt5Active || ex === 'MT5') return { bg: '#089981', color: '#FFFFFF', label: 'M5' };
   if (ex.includes('BINANCE')) return { bg: '#F3BA2F', color: '#131722', label: 'B' };
-  if (ex === 'FX') return { bg: '#1976D2', color: '#FFFFFF', label: 'FX' };
+  if (ex === 'FX' || ex === 'FXCM') return { bg: '#1976D2', color: '#FFFFFF', label: 'FX' };
   if (ex === 'COMEX' || ex === 'NYMEX' || ex === 'CME' || ex === 'CBOT' || ex === 'ICE') {
     return { bg: '#0288D1', color: '#FFFFFF', label: ex.slice(0, 1) };
   }
@@ -76,9 +76,10 @@ function scoreSymbolMatch(item: SymbolInfo, qNorm: string): number {
   else if (desc.includes(qNorm)) score = 300;
   else if (exch.includes(qNorm)) score = 200;
 
-  // Tie-break priority for Spot Gold XAUUSD (Twelve Data + FXCM live) over Futures/Perp
-  if (score > 0 && item.source === 'twelvedata_fxcm' && (qNorm.includes('xau') || qNorm.includes('gold') || qNorm.includes('vang'))) {
-    score += 40;
+  // Tie-break priority for Spot Gold XAUUSD (MT5) and XAUUSD.FXCM (FXCM) over Futures/Perp
+  if (score > 0 && (qNorm.includes('xau') || qNorm.includes('gold') || qNorm.includes('vang'))) {
+    if (item.symbol === 'XAUUSD') score += 50;
+    else if (item.source === 'twelvedata_fxcm') score += 40;
   }
 
   return score;
