@@ -163,8 +163,20 @@ import {
   formatChartTickMark,
   resolveEffectiveTimezone,
 } from '../../utils/timezones';
+import {
+  fetchFtmoRestrictedEvents,
+  getFtmoCurrenciesForSymbol,
+  type FtmoEventItem,
+} from '../../services/marketIntel';
 import { ChartTradingOverlay } from './ChartTradingOverlay';
 import { DrawingOverlay } from './DrawingOverlay';
+import {
+  CurrencyFlagIcon,
+  FtmoCalendarOverlay,
+  formatClockInTz,
+  formatCountdownVi,
+  formatEventTimeInTz,
+} from './FtmoCalendarOverlay';
 import {
   IndicatorFillsPrimitive,
   type IndicatorPrimitiveFill,
@@ -411,6 +423,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       setBottomPanelOpen,
       setBottomPanelTab,
       setDemoMode,
+      showFtmoEvents,
+      toggleShowFtmoEvents,
     } = useTradeStore(
       useShallow((s) => ({
         theme: s.theme,
@@ -442,10 +456,60 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         setBottomPanelOpen: s.setBottomPanelOpen,
         setBottomPanelTab: s.setBottomPanelTab,
         setDemoMode: s.setDemoMode,
+        showFtmoEvents: s.showFtmoEvents,
+        toggleShowFtmoEvents: s.toggleShowFtmoEvents,
       }))
     );
 
     const symbolInfo = useMemo(() => getSymbolInfo(pane.symbol), [pane.symbol]);
+    const ftmoCurrencies = useMemo(
+      () => getFtmoCurrenciesForSymbol(pane.symbol, symbolInfo),
+      [pane.symbol, symbolInfo]
+    );
+    const ftmoCurrenciesKey = ftmoCurrencies.join(',');
+    const [ftmoEvents, setFtmoEvents] = useState<FtmoEventItem[]>([]);
+    const [ftmoMenuOpen, setFtmoMenuOpen] = useState(false);
+    const ftmoMenuRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+      if (!ftmoCurrenciesKey) {
+        setFtmoEvents([]);
+        setFtmoMenuOpen(false);
+        return;
+      }
+      let cancelled = false;
+      const curList = ftmoCurrenciesKey.split(',');
+      fetchFtmoRestrictedEvents(curList)
+        .then((list) => {
+          if (!cancelled) setFtmoEvents(list);
+        })
+        .catch(() => {
+          if (!cancelled) setFtmoEvents([]);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }, [ftmoCurrenciesKey]);
+
+    useEffect(() => {
+      if (!ftmoMenuOpen) return;
+      const onDocDown = (e: MouseEvent) => {
+        if (ftmoMenuRef.current && !ftmoMenuRef.current.contains(e.target as Node)) {
+          setFtmoMenuOpen(false);
+        }
+      };
+      document.addEventListener('mousedown', onDocDown);
+      return () => document.removeEventListener('mousedown', onDocDown);
+    }, [ftmoMenuOpen]);
+
+    const upcomingFtmoEvents = useMemo(() => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      return ftmoEvents.filter((e) => e.time >= nowSec - 120);
+    }, [ftmoEvents]);
+    const hasFtmoEventWithin24h = useMemo(() => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      return upcomingFtmoEvents.some((e) => e.time - nowSec <= 86400);
+    }, [upcomingFtmoEvents]);
     const effectiveTimezone = useMemo(
       () => resolveEffectiveTimezone(timezone, symbolInfo),
       [timezone, symbolInfo]
@@ -3588,6 +3652,21 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             }}
           />
 
+          {/* FTMO Restricted Economic Events Overlay (Forex & Gold/XAU only) */}
+          {ftmoCurrencies.length > 0 && (
+            <FtmoCalendarOverlay
+              chart={chartInstance}
+              candlesRef={candlesRef}
+              events={ftmoEvents}
+              interval={pane.interval}
+              theme={theme}
+              effectiveTimezone={effectiveTimezone}
+              chartInsets={chartInsets}
+              paneWidth={pane0Size.width}
+              enabled={showFtmoEvents}
+            />
+          )}
+
           {/* Top-Left TradingView Legend */}
           <div className="pointer-events-none absolute left-2 top-1.5 z-20 flex max-w-[calc(100%-78px)] flex-col gap-1 md:left-2.5 md:top-2 md:max-w-[calc(100%-90px)]">
             <div
@@ -4072,6 +4151,121 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             ))}
           </div>
           <div className="flex items-center gap-[2px]">
+            {ftmoCurrencies.length > 0 && (
+              <div ref={ftmoMenuRef} className="relative flex items-center">
+                <button
+                  type="button"
+                  className={`tv-btn relative flex h-[34px] items-center gap-1 rounded-[6px] px-2 text-[12px] font-semibold tracking-wide ${
+                    showFtmoEvents ? 'tv-btn-active' : ''
+                  }`}
+                  onClick={() => setFtmoMenuOpen((v) => !v)}
+                  title={`Lịch tin FTMO Restricted Events (${ftmoCurrencies.join(', ')})`}
+                  data-testid="ftmo-toggle-btn"
+                >
+                  <span
+                    className="h-[7px] w-[7px] rounded-full"
+                    style={{
+                      backgroundColor: showFtmoEvents ? '#F23645' : 'var(--tv-text-muted)',
+                    }}
+                  />
+                  <span>FTMO</span>
+                  {hasFtmoEventWithin24h && (
+                    <span
+                      className="rounded px-1 text-[9.5px] font-bold leading-[14px] text-white"
+                      style={{ backgroundColor: '#F23645' }}
+                    >
+                      !
+                    </span>
+                  )}
+                </button>
+                {ftmoMenuOpen && (
+                  <div
+                    className="tv-modal-enter absolute bottom-[40px] right-0 z-50 w-[318px] overflow-hidden rounded-[8px]"
+                    style={{
+                      backgroundColor: 'var(--tv-bg-elevated)',
+                      border: '1px solid var(--tv-border)',
+                      boxShadow: 'var(--tv-shadow)',
+                      color: 'var(--tv-text-primary)',
+                    }}
+                    data-testid="ftmo-menu-popover"
+                  >
+                    <div
+                      className="flex items-center justify-between px-3 py-2"
+                      style={{ borderBottom: '1px solid var(--tv-border-subtle)' }}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[12.5px] font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
+                          FTMO Restricted Events
+                        </span>
+                        <span
+                          className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                          style={{
+                            backgroundColor: 'rgba(242, 54, 69, 0.16)',
+                            color: '#F23645',
+                          }}
+                        >
+                          {ftmoCurrencies.join(' / ')}
+                        </span>
+                      </div>
+                      <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={showFtmoEvents}
+                          onChange={toggleShowFtmoEvents}
+                          className="accent-[#F23645]"
+                        />
+                        <span>Hiện trên chart</span>
+                      </label>
+                    </div>
+                    <div className="max-h-[260px] divide-y overflow-y-auto" style={{ borderColor: 'var(--tv-border-subtle)' }}>
+                      {upcomingFtmoEvents.length === 0 ? (
+                        <div
+                          className="px-3 py-5 text-center text-[12px]"
+                          style={{ color: 'var(--tv-text-secondary)' }}
+                        >
+                          Không có tin FTMO Restricted sắp tới trong 35 ngày.
+                        </div>
+                      ) : (
+                        upcomingFtmoEvents.slice(0, 12).map((ev) => {
+                          const nowSec = Math.floor(Date.now() / 1000);
+                          const cd = formatCountdownVi(ev.time, nowSec);
+                          return (
+                            <div key={ev.id} className="flex flex-col gap-0.5 px-3 py-2 text-[11.5px]">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5">
+                                  <CurrencyFlagIcon currency={ev.currency} size={14} />
+                                  <span
+                                    className="truncate font-medium"
+                                    style={{ color: 'var(--tv-text-bright)' }}
+                                  >
+                                    {ev.title}
+                                  </span>
+                                </div>
+                                <span
+                                  className="shrink-0 text-[10.5px] font-semibold tabular-nums"
+                                  style={{ color: cd.isBlackout ? '#F23645' : '#FF9800' }}
+                                >
+                                  {cd.text}
+                                </span>
+                              </div>
+                              <div
+                                className="flex items-center justify-between text-[10.5px] tabular-nums"
+                                style={{ color: 'var(--tv-text-secondary)' }}
+                              >
+                                <span>{formatEventTimeInTz(ev.time, effectiveTimezone)}</span>
+                                <span className="text-[#F23645]">
+                                  Cấm: {formatClockInTz(ev.time - 120, effectiveTimezone)}–{formatClockInTz(ev.time + 120, effectiveTimezone)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             <TimezoneMenu
               effectiveTimezone={effectiveTimezone}
               selectedTimezone={timezone}

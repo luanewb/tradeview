@@ -5,6 +5,7 @@ import { tradeviewAccountPlugin } from './server/accountPlugin.mjs'
 import { tradeviewBinanceTradePlugin } from './server/binanceTradePlugin.mjs'
 import { tradeviewSnapshotPlugin } from './server/snapshotPlugin.mjs'
 import { tradeviewPriceCachePlugin } from './server/priceCachePlugin.mjs'
+import { tradeviewMarketIntelPlugin } from './server/marketIntelPlugin.mjs'
 
 const yahooProxy = {
   '/api/yahoo': {
@@ -94,7 +95,7 @@ const yahooProxy = {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), tradeviewAccountPlugin(), tradeviewBinanceTradePlugin(), tradeviewSnapshotPlugin(), tradeviewPriceCachePlugin()],
+  plugins: [react(), tailwindcss(), tradeviewAccountPlugin(), tradeviewBinanceTradePlugin(), tradeviewSnapshotPlugin(), tradeviewPriceCachePlugin(), tradeviewMarketIntelPlugin()],
   server: {
     port: 5173,
     host: true,

@@ -776,6 +776,7 @@ interface TradeStore {
   hideDrawings: boolean;
   favoriteTools: FavoriteDrawingTool[];
   showFavoritesToolbar: boolean;
+  showFtmoEvents: boolean;
   favoritesToolbarPos: { x: number; y: number };
   customColors: string[];
   drawingTemplates: DrawingTemplate[];
@@ -951,6 +952,7 @@ interface TradeStore {
   toggleHideDrawings: () => void;
   toggleFavoriteTool: (tool: FavoriteDrawingTool) => void;
   toggleShowFavoritesToolbar: () => void;
+  toggleShowFtmoEvents: () => void;
   setFavoritesToolbarPos: (pos: { x: number; y: number }) => void;
   addCustomColor: (hex: string) => void;
   saveDrawingTemplate: (name: string, drawing: DrawingObject) => void;
@@ -1112,6 +1114,7 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     hideDrawings: state.hideDrawings,
     favoriteTools: state.favoriteTools,
     showFavoritesToolbar: state.showFavoritesToolbar,
+    showFtmoEvents: state.showFtmoEvents,
     favoritesToolbarPos: state.favoritesToolbarPos,
     customColors: state.customColors,
     drawingTemplates: state.drawingTemplates,
@@ -1548,6 +1551,7 @@ export const useTradeStore = create<TradeStore>()(
       hideDrawings: false,
       favoriteTools: ['trendline', 'ray', 'hray'],
       showFavoritesToolbar: true,
+      showFtmoEvents: true,
       favoritesToolbarPos: { x: 268, y: 74 },
       customColors: ['#FF00FF', '#206B50', '#6E2634'],
       drawingTemplates: [],
@@ -2666,6 +2670,8 @@ export const useTradeStore = create<TradeStore>()(
         }),
       toggleShowFavoritesToolbar: () =>
         set((s) => ({ showFavoritesToolbar: !s.showFavoritesToolbar })),
+      toggleShowFtmoEvents: () =>
+        set((s) => ({ showFtmoEvents: !s.showFtmoEvents })),
       setFavoritesToolbarPos: (pos) =>
         set({
           favoritesToolbarPos: {
@@ -5094,6 +5100,7 @@ export const useTradeStore = create<TradeStore>()(
           hideDrawings: false,
           favoriteTools: ['trendline', 'ray', 'hray'],
           showFavoritesToolbar: true,
+          showFtmoEvents: true,
           favoritesToolbarPos: { x: 268, y: 74 },
           customColors: ['#FF00FF', '#206B50', '#6E2634'],
           drawingTemplates: [],

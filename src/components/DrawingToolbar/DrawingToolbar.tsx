@@ -1,12 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Coins } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   isFibGannTool,
   isGeometricGroupTool,
   isProjectionGroupTool,
 } from '../../constants/drawingTools';
+import { getSymbolInfo } from '../../constants/markets';
+import { extractCryptoBaseAsset, fetchMonitoringList } from '../../services/marketIntel';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { DrawingTool, FavoriteDrawingTool } from '../../types/trading';
+import { CoinIntelPopover } from './CoinIntelPopover';
 import {
   ArcIcon,
   ArrowMarkDownIcon,
@@ -186,6 +190,7 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
     toggleShowFavoritesToolbar,
     clearDrawingsForSymbol,
     clearPaneIndicators,
+    updatePane,
     activePaneId,
     activeSymbol,
   } = useTradeStore(
@@ -210,18 +215,45 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
         toggleShowFavoritesToolbar: s.toggleShowFavoritesToolbar,
         clearDrawingsForSymbol: s.clearDrawingsForSymbol,
         clearPaneIndicators: s.clearPaneIndicators,
+        updatePane: s.updatePane,
         activePaneId: s.activePaneId,
         activeSymbol: pane.symbol,
       };
     })
   );
 
+  const activeSymbolInfo = useMemo(() => getSymbolInfo(activeSymbol), [activeSymbol]);
+  const isCryptoActive =
+    activeSymbolInfo.category === 'spot' || activeSymbolInfo.category === 'futures';
+  const [monitoringSet, setMonitoringSet] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchMonitoringList()
+      .then((res) => {
+        if (cancelled) return;
+        setMonitoringSet(new Set((res.coins || []).map((c) => c.baseAsset.toUpperCase())));
+      })
+      .catch(() => {
+        // ignore background check error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const isActiveCoinMonitoring = useMemo(() => {
+    if (!isCryptoActive || monitoringSet.size === 0) return false;
+    const base = extractCryptoBaseAsset(activeSymbol);
+    return monitoringSet.has(base);
+  }, [isCryptoActive, activeSymbol, monitoringSet]);
+
   const [lastLineTool, setLastLineTool] = useState<DrawingTool>('trendline');
   const [lastFibGannTool, setLastFibGannTool] = useState<DrawingTool>('fibonacci');
   const [lastProjectionTool, setLastProjectionTool] = useState<DrawingTool>('long_position');
   const [lastGeometricTool, setLastGeometricTool] = useState<DrawingTool>('brush');
   const [openFlyout, setOpenFlyout] = useState<
-    'lines' | 'fibgann' | 'projection' | 'geometric' | 'magnet' | 'trash' | null
+    'lines' | 'fibgann' | 'projection' | 'geometric' | 'magnet' | 'trash' | 'coin_intel' | null
   >(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
@@ -917,6 +949,40 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
               Remove all
             </button>
           </div>
+        )}
+      </div>
+
+      {/* Coin Intel (Market Cap, Vol 24h & Binance Monitoring) */}
+      <div className="my-1.5 h-px w-[36px]" style={{ backgroundColor: 'var(--tv-border)' }} />
+      <div className="relative flex h-[40px] w-[52px] items-center justify-center">
+        <button
+          className={`tv-btn tv-tool-btn relative h-[36px] w-[36px] rounded-[6px] ${
+            openFlyout === 'coin_intel' ? 'tv-tool-active' : ''
+          }`}
+          onClick={() => setOpenFlyout(openFlyout === 'coin_intel' ? null : 'coin_intel')}
+          title={
+            isActiveCoinMonitoring
+              ? `⚠ ${extractCryptoBaseAsset(activeSymbol)} nằm trong danh sách Monitoring Binance! Nhấn để xem chi tiết`
+              : 'Kiểm tra Market Cap, Vol 24h & Binance Monitoring'
+          }
+          data-testid="tool-coin-intel"
+        >
+          <Coins size={20} strokeWidth={1.7} />
+          {isActiveCoinMonitoring && (
+            <span
+              className="pointer-events-none absolute right-[4px] top-[4px] h-[8px] w-[8px] animate-pulse rounded-full bg-[#F23645]"
+              style={{ boxShadow: '0 0 0 2px var(--tv-bg-panel)' }}
+              aria-label="Monitoring warning"
+            />
+          )}
+        </button>
+        {openFlyout === 'coin_intel' && (
+          <CoinIntelPopover
+            activeSymbol={activeSymbol}
+            isCryptoActive={isCryptoActive}
+            onSelectChartSymbol={(sym) => updatePane(activePaneId, { symbol: sym })}
+            onClose={() => setOpenFlyout(null)}
+          />
         )}
       </div>
 

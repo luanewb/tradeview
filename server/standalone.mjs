@@ -21,11 +21,13 @@ const { createAccountMiddleware, closeAllProfileEventStreams } = await import('.
 const { createBinanceTradeMiddleware } = await import('./binanceTradePlugin.mjs');
 const { createSnapshotMiddleware } = await import('./snapshotPlugin.mjs');
 const { createPriceCacheMiddleware } = await import('./priceCachePlugin.mjs');
+const { createMarketIntelMiddleware } = await import('./marketIntelPlugin.mjs');
 
 const accountMiddleware = createAccountMiddleware();
 const binanceTradeMiddleware = createBinanceTradeMiddleware();
 const snapshotMiddleware = createSnapshotMiddleware();
 const priceCacheMiddleware = createPriceCacheMiddleware();
+const marketIntelMiddleware = createMarketIntelMiddleware();
 
 const DEFAULT_BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
@@ -371,6 +373,12 @@ const server = http.createServer(async (req, res) => {
   // 2c. Local disk price cache API
   if (pathname === '/api/price-cache' || pathname.startsWith('/api/price-cache/')) {
     await runMiddleware(priceCacheMiddleware, req, res);
+    return;
+  }
+
+  // 2d. Market Intel & FTMO Restricted Calendar API
+  if (pathname.startsWith('/api/market-intel/')) {
+    await runMiddleware(marketIntelMiddleware, req, res);
     return;
   }
 
