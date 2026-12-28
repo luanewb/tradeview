@@ -17,6 +17,11 @@ import {
 } from '../services/accountSync';
 import { isAdminUser } from '../utils/adminAuth';
 import {
+  clearStoredAlertSyncPacket,
+  reconcileLocalAlertsAfterBootstrap,
+  syncStoredAlertCacheFromStore,
+} from '../services/alertSync';
+import {
   clearStoredWatchlistSyncPacket,
   reconcileLocalWatchlistAfterBootstrap,
   syncStoredWatchlistCacheFromStore,
@@ -168,6 +173,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
               lastError: null,
             });
             reconcileLocalWatchlistAfterBootstrap(session.user.id);
+            reconcileLocalAlertsAfterBootstrap(session.user.id);
             return;
           }
         } catch (err) {
@@ -189,12 +195,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (options?.preserveCurrentLocalLayout) {
         await get().syncNow(true);
         syncStoredWatchlistCacheFromStore(session.user.id, false);
+        syncStoredAlertCacheFromStore(session.user.id, false);
       } else if (!session.hasProfile) {
         await get().syncNow(true);
         syncStoredWatchlistCacheFromStore(session.user.id, false);
+        syncStoredAlertCacheFromStore(session.user.id, false);
       } else {
         set({ syncStatus: 'synced', lastSyncedAt: session.profileUpdatedAt ?? Date.now() });
         reconcileLocalWatchlistAfterBootstrap(session.user.id);
+        reconcileLocalAlertsAfterBootstrap(session.user.id);
       }
     } catch {
       set({
@@ -241,9 +250,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (saveCurrentSettings) {
         lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
         syncStoredWatchlistCacheFromStore(res.user.id, false);
+        syncStoredAlertCacheFromStore(res.user.id, false);
       } else {
         await get().syncNow(true);
         syncStoredWatchlistCacheFromStore(res.user.id, true);
+        syncStoredAlertCacheFromStore(res.user.id, true);
       }
 
       useTradeStore
@@ -293,6 +304,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
         lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
         syncStoredWatchlistCacheFromStore(res.user.id, true);
+        syncStoredAlertCacheFromStore(res.user.id, true);
         set({
           syncStatus: 'synced',
           lastSyncedAt: profileRes.updatedAt ?? Date.now(),
@@ -351,8 +363,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (options?.resetLocal) {
       useTradeStore.getState().resetWorkspaceToDefaults();
       clearStoredWatchlistSyncPacket();
+      clearStoredAlertSyncPacket();
     } else {
       syncStoredWatchlistCacheFromStore(null, false);
+      syncStoredAlertCacheFromStore(null, false);
     }
 
     useTradeStore.getState().setAdminSession(false);
@@ -452,6 +466,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
       lastSyncedFingerprint = computeSnapshotFingerprint(collectFullProfileSnapshot());
       syncStoredWatchlistCacheFromStore(user.id, true);
+      syncStoredAlertCacheFromStore(user.id, true);
       set({
         syncStatus: 'synced',
         lastSyncedAt: res.updatedAt ?? Date.now(),

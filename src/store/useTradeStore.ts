@@ -14,6 +14,7 @@ import { extractDrawingStyleDefaults, resolveDrawingStyle } from '../constants/d
 import { getSymbolInfo, mergePersistedCustomSymbols, resolveUserSymbolInput } from '../constants/markets';
 import {
   runWithRemoteSnapshotGuard,
+  type AlertSyncData,
   type WatchlistSyncData,
 } from '../services/accountSync';
 import { getLayoutIdFromUrl, syncLayoutIdInUrl } from '../utils/layoutShare';
@@ -75,6 +76,7 @@ import {
   getAlertDisplayTitle,
   isIndicatorOrStrategyAlert,
 } from '../utils/alerts';
+import { claimAlertTrigger } from '../utils/alertTriggerLock';
 import { getSymbolCandles } from '../utils/activeCandlesRegistry';
 import {
   cloneIndicatorSnapshot,
@@ -135,10 +137,29 @@ function resolveFillCandleTime(
 let suppressPersistWrite = false;
 
 const WATCHLIST_SYNC_STORAGE_KEY = 'tradeview-watchlist-sync-v1';
+const ALERT_SYNC_STORAGE_KEY = 'tradeview-alert-sync-v1';
 
 function nextWatchlistUpdatedAt(current: number): number {
   const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
   return Math.max(Date.now(), safe + 1);
+}
+
+function nextAlertsUpdatedAt(current: number): number {
+  const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
+  return Math.max(Date.now(), safe + 1);
+}
+
+function normalizeTelegramConfig(raw: unknown, fallback: TelegramConfig): TelegramConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return fallback;
+  }
+  const obj = raw as Partial<TelegramConfig>;
+  return {
+    botToken: String(obj.botToken ?? ''),
+    chatId: String(obj.chatId ?? ''),
+    enabled: Boolean(obj.enabled),
+    notifyOrders: obj.notifyOrders !== false,
+  };
 }
 
 const tabSafeStorage = createJSONStorage(() => ({
@@ -659,6 +680,7 @@ interface TradeStore {
   // Alerts
   alerts: PriceAlert[];
   alertLogs: AlertLogEntry[];
+  alertsUpdatedAt: number;
   highlightedAlertLogIds: string[];
   alertPopups: AlertPopupItem[];
   notifications: AlertNotification[];
@@ -868,6 +890,10 @@ interface TradeStore {
   markAllAlertLogsRead: () => void;
   deleteAlertLog: (id: string) => void;
   clearAlertLogs: () => void;
+  syncAlertsFromRemote: (
+    incoming: Partial<AlertSyncData>,
+    options?: { force?: boolean }
+  ) => boolean;
   setTelegramConfig: (patch: Partial<TelegramConfig>) => void;
   evaluateIndicatorAlertsForCandles: (
     symbol: string,
@@ -967,6 +993,7 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     watchlistsUpdatedAt: state.watchlistsUpdatedAt,
     alerts: state.alerts,
     alertLogs: state.alertLogs,
+    alertsUpdatedAt: state.alertsUpdatedAt,
     telegramConfig: state.telegramConfig,
     autoTradeBots: state.autoTradeBots,
     autoTradeLogs: state.autoTradeLogs,
@@ -1162,21 +1189,51 @@ function normalizePersistedSnapshot(
     typeof persisted.timezone === 'string' && persisted.timezone.trim().length > 0
       ? persisted.timezone
       : getDefaultTimezone();
+  merged.alerts = Array.isArray(persisted.alerts) ? (persisted.alerts as PriceAlert[]) : [];
   merged.alertLogs = Array.isArray(persisted.alertLogs)
-    ? (persisted.alertLogs as AlertLogEntry[])
+    ? (persisted.alertLogs as AlertLogEntry[]).slice(0, 200)
     : [];
-  merged.telegramConfig =
-    persisted.telegramConfig &&
-    typeof persisted.telegramConfig === 'object' &&
-    !Array.isArray(persisted.telegramConfig)
-      ? {
-          botToken: String((persisted.telegramConfig as Partial<TelegramConfig>).botToken ?? ''),
-          chatId: String((persisted.telegramConfig as Partial<TelegramConfig>).chatId ?? ''),
-          enabled: Boolean((persisted.telegramConfig as Partial<TelegramConfig>).enabled),
-          notifyOrders:
-            (persisted.telegramConfig as Partial<TelegramConfig>).notifyOrders !== false,
+  merged.alertsUpdatedAt =
+    typeof persisted.alertsUpdatedAt === 'number' &&
+    Number.isFinite(persisted.alertsUpdatedAt) &&
+    persisted.alertsUpdatedAt >= 0
+      ? persisted.alertsUpdatedAt
+      : 0;
+  merged.telegramConfig = normalizeTelegramConfig(persisted.telegramConfig, {
+    botToken: '',
+    chatId: '',
+    enabled: false,
+    notifyOrders: true,
+  });
+
+  if (!options.fromAccountSnapshot && typeof localStorage !== 'undefined') {
+    try {
+      const rawAlertSync = localStorage.getItem(ALERT_SYNC_STORAGE_KEY);
+      if (rawAlertSync) {
+        const packet = JSON.parse(rawAlertSync) as Partial<AlertSyncData>;
+        if (
+          packet &&
+          Array.isArray(packet.alerts) &&
+          Array.isArray(packet.alertLogs) &&
+          typeof packet.alertsUpdatedAt === 'number' &&
+          Number.isFinite(packet.alertsUpdatedAt) &&
+          packet.alertsUpdatedAt > merged.alertsUpdatedAt
+        ) {
+          merged.alerts = packet.alerts;
+          merged.alertLogs = packet.alertLogs.slice(0, 200);
+          merged.alertsUpdatedAt = packet.alertsUpdatedAt;
+          if (packet.telegramConfig !== undefined) {
+            merged.telegramConfig = normalizeTelegramConfig(
+              packet.telegramConfig,
+              merged.telegramConfig
+            );
+          }
         }
-      : { botToken: '', chatId: '', enabled: false, notifyOrders: true };
+      }
+    } catch {
+      // Ignore malformed alert sync cache
+    }
+  }
   merged.alertsPanelTab = 'alerts';
   merged.editingAlertId = null;
   merged.alertModalDefaults = null;
@@ -1302,6 +1359,7 @@ export const useTradeStore = create<TradeStore>()(
 
       alerts: [],
       alertLogs: [],
+      alertsUpdatedAt: 0,
       highlightedAlertLogIds: [],
       alertPopups: [],
       notifications: [],
@@ -1353,6 +1411,7 @@ export const useTradeStore = create<TradeStore>()(
                 alertsPanelTab: 'log',
                 highlightedAlertLogIds: unreadIds,
                 alertLogs: s.alertLogs.map((l) => (l.read ? l : { ...l, read: true })),
+                alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
               };
             }
             if (s.alertsPanelTab === 'log') {
@@ -1380,6 +1439,9 @@ export const useTradeStore = create<TradeStore>()(
                 unreadIds.length > 0
                   ? s.alertLogs.map((l) => (l.read ? l : { ...l, read: true }))
                   : s.alertLogs,
+              ...(unreadIds.length > 0
+                ? { alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt) }
+                : {}),
             };
           }
           return {
@@ -2500,29 +2562,44 @@ export const useTradeStore = create<TradeStore>()(
             undoStack: recordUndo ? [...s.undoStack.slice(-30), s.drawings] : s.undoStack,
             redoStack: recordUndo ? [] : s.redoStack,
             drawings: nextDrawings,
-            ...(nextAlerts !== s.alerts ? { alerts: nextAlerts } : {}),
+            ...(nextAlerts !== s.alerts
+              ? {
+                  alerts: nextAlerts,
+                  alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+                }
+              : {}),
           });
         }),
       deleteDrawing: (id) =>
-        set((s) =>
-          withLayoutSync(s, {
+        set((s) => {
+          const nextAlerts = s.alerts.filter((a) => a.sourceDrawingId !== id);
+          return withLayoutSync(s, {
             undoStack: [...s.undoStack.slice(-30), s.drawings],
             redoStack: [],
             drawings: s.drawings.filter((d) => d.id !== id),
-            alerts: s.alerts.filter((a) => a.sourceDrawingId !== id),
+            alerts: nextAlerts,
+            ...(nextAlerts.length !== s.alerts.length
+              ? { alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt) }
+              : {}),
             selectedDrawingId: s.selectedDrawingId === id ? null : s.selectedDrawingId,
-          })
-        ),
+          });
+        }),
       clearDrawingsForSymbol: (symbol) =>
         set((s) => {
           const removedIds = new Set(
             s.drawings.filter((d) => d.symbol === symbol).map((d) => d.id)
           );
+          const nextAlerts = s.alerts.filter(
+            (a) => !a.sourceDrawingId || !removedIds.has(a.sourceDrawingId)
+          );
           return withLayoutSync(s, {
             undoStack: [...s.undoStack.slice(-30), s.drawings],
             redoStack: [],
             drawings: s.drawings.filter((d) => d.symbol !== symbol),
-            alerts: s.alerts.filter((a) => !a.sourceDrawingId || !removedIds.has(a.sourceDrawingId)),
+            alerts: nextAlerts,
+            ...(nextAlerts.length !== s.alerts.length
+              ? { alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt) }
+              : {}),
             selectedDrawingId: null,
           });
         }),
@@ -3059,7 +3136,10 @@ export const useTradeStore = create<TradeStore>()(
           active: true,
           createdAt: Date.now(),
         };
-        set((s) => ({ alerts: [alert, ...s.alerts] }));
+        set((s) => ({
+          alerts: [alert, ...s.alerts],
+          alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+        }));
         const summary = getAlertConditionSummary(alert);
         get().pushNotification(
           `Alert created · ${alert.indicatorTitle || alert.symbol}`,
@@ -3141,10 +3221,14 @@ export const useTradeStore = create<TradeStore>()(
               return withLayoutSync(s, {
                 alerts: nextAlerts,
                 drawings: nextDrawings,
+                alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
               });
             }
           }
-          return { alerts: nextAlerts };
+          return {
+            alerts: nextAlerts,
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+          };
         });
         const summary = getAlertConditionSummary(mergedAlert);
         get().pushNotification(
@@ -3155,6 +3239,7 @@ export const useTradeStore = create<TradeStore>()(
       },
       toggleAlert: (id) =>
         set((s) => {
+          if (!s.alerts.some((a) => a.id === id)) return s;
           const now = Date.now();
           return {
             alerts: s.alerts.map((a) => {
@@ -3179,12 +3264,21 @@ export const useTradeStore = create<TradeStore>()(
                   nextActive && a.expiration && now >= a.expiration ? null : a.expiration,
               };
             }),
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
           };
         }),
       deleteAlert: (id) =>
-        set((s) => ({ alerts: s.alerts.filter((a) => a.id !== id) })),
+        set((s) => {
+          const nextAlerts = s.alerts.filter((a) => a.id !== id);
+          if (nextAlerts.length === s.alerts.length) return s;
+          return {
+            alerts: nextAlerts,
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+          };
+        }),
       restartAllAlerts: () =>
         set((s) => {
+          if (!s.alerts.some((a) => !a.active)) return s;
           const now = Date.now();
           return {
             alerts: s.alerts.map((a) => {
@@ -3205,28 +3299,120 @@ export const useTradeStore = create<TradeStore>()(
                 expiration: a.expiration && now >= a.expiration ? null : a.expiration,
               };
             }),
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
           };
         }),
       stopAllAlerts: () =>
-        set((s) => ({
-          alerts: s.alerts.map((a) => (a.active ? { ...a, active: false } : a)),
-        })),
+        set((s) => {
+          if (!s.alerts.some((a) => a.active)) return s;
+          return {
+            alerts: s.alerts.map((a) => (a.active ? { ...a, active: false } : a)),
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+          };
+        }),
       removeInactiveAlerts: () =>
-        set((s) => ({ alerts: s.alerts.filter((a) => a.active) })),
-      removeAllAlerts: () => set({ alerts: [] }),
+        set((s) => {
+          if (!s.alerts.some((a) => !a.active)) return s;
+          return {
+            alerts: s.alerts.filter((a) => a.active),
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+          };
+        }),
+      removeAllAlerts: () =>
+        set((s) => {
+          if (s.alerts.length === 0) return s;
+          return {
+            alerts: [],
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+          };
+        }),
       markAllAlertLogsRead: () =>
-        set((s) => ({
-          alertLogs: s.alertLogs.map((l) => (l.read ? l : { ...l, read: true })),
-        })),
+        set((s) => {
+          if (!s.alertLogs.some((l) => !l.read)) return s;
+          return {
+            alertLogs: s.alertLogs.map((l) => (l.read ? l : { ...l, read: true })),
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+          };
+        }),
       deleteAlertLog: (id) =>
-        set((s) => ({
-          alertLogs: s.alertLogs.filter((l) => l.id !== id),
-          highlightedAlertLogIds: s.highlightedAlertLogIds.filter((hid) => hid !== id),
-        })),
-      clearAlertLogs: () => set({ alertLogs: [], highlightedAlertLogIds: [] }),
+        set((s) => {
+          const nextLogs = s.alertLogs.filter((l) => l.id !== id);
+          if (nextLogs.length === s.alertLogs.length) return s;
+          return {
+            alertLogs: nextLogs,
+            highlightedAlertLogIds: s.highlightedAlertLogIds.filter((hid) => hid !== id),
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+          };
+        }),
+      clearAlertLogs: () =>
+        set((s) => {
+          if (s.alertLogs.length === 0) return s;
+          return {
+            alertLogs: [],
+            highlightedAlertLogIds: [],
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+          };
+        }),
+      syncAlertsFromRemote: (incoming, options) => {
+        if (!incoming || !Array.isArray(incoming.alerts) || !Array.isArray(incoming.alertLogs)) {
+          return false;
+        }
+        const state = get();
+        const incomingTs =
+          typeof incoming.alertsUpdatedAt === 'number' &&
+          Number.isFinite(incoming.alertsUpdatedAt)
+            ? incoming.alertsUpdatedAt
+            : 0;
+        if (!options?.force && incomingTs <= state.alertsUpdatedAt) {
+          return false;
+        }
+
+        const nextAlerts = incoming.alerts;
+        const nextAlertLogs = incoming.alertLogs.slice(0, 200);
+        const nextTelegramConfig =
+          incoming.telegramConfig !== undefined
+            ? normalizeTelegramConfig(incoming.telegramConfig, state.telegramConfig)
+            : state.telegramConfig;
+
+        const sameState =
+          incomingTs === state.alertsUpdatedAt &&
+          JSON.stringify(nextAlerts) === JSON.stringify(state.alerts) &&
+          JSON.stringify(nextAlertLogs) === JSON.stringify(state.alertLogs) &&
+          JSON.stringify(nextTelegramConfig) === JSON.stringify(state.telegramConfig);
+        if (sameState) {
+          return false;
+        }
+
+        const nextLogIdSet = new Set(nextAlertLogs.map((l) => l.id));
+        const nextHighlighted = state.highlightedAlertLogIds.filter((hid) =>
+          nextLogIdSet.has(hid)
+        );
+        const editingStillExists =
+          !state.editingAlertId || nextAlerts.some((a) => a.id === state.editingAlertId);
+
+        suppressPersistWrite = true;
+        try {
+          runWithRemoteSnapshotGuard(() => {
+            set({
+              alerts: nextAlerts,
+              alertLogs: nextAlertLogs,
+              telegramConfig: nextTelegramConfig,
+              alertsUpdatedAt: incomingTs,
+              highlightedAlertLogIds: nextHighlighted,
+              ...(editingStillExists
+                ? {}
+                : { editingAlertId: null, alertModalOpen: false, alertModalDefaults: null }),
+            });
+          });
+        } finally {
+          suppressPersistWrite = false;
+        }
+        return true;
+      },
       setTelegramConfig: (patch) =>
         set((s) => ({
           telegramConfig: { ...s.telegramConfig, ...patch },
+          alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
         })),
       evaluateIndicatorAlertsForCandles: (symbol, interval, candles, isBarClose) => {
         if (candles.length < 2) return;
@@ -3248,6 +3434,7 @@ export const useTradeStore = create<TradeStore>()(
               alerts: s.alerts.map((a) =>
                 a.id === alert.id ? { ...a, active: false } : a
               ),
+              alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
             }));
             continue;
           }
@@ -3256,6 +3443,10 @@ export const useTradeStore = create<TradeStore>()(
 
           const freq = alert.frequency ?? 'once_per_bar';
           for (const trig of triggers) {
+            const claimKey = `ind:${alert.id}:${trig.barTime}:${trig.eventKey ?? ''}`;
+            if (!claimAlertTrigger(claimKey, 60_000, now)) {
+              continue;
+            }
             const latest = get();
             const isViewingLog =
               latest.rightPanelTab === 'alerts' && latest.alertsPanelTab === 'log';
@@ -3289,6 +3480,7 @@ export const useTradeStore = create<TradeStore>()(
                   : a
               ),
               alertLogs: [logEntry, ...s.alertLogs].slice(0, 200),
+              alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
             }));
 
             const notif = alert.notifications;
@@ -4073,6 +4265,7 @@ export const useTradeStore = create<TradeStore>()(
                 alerts: s.alerts.map((a) =>
                   a.id === alert.id ? { ...a, active: false } : a
                 ),
+                alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
               }));
               continue;
             }
@@ -4110,6 +4303,14 @@ export const useTradeStore = create<TradeStore>()(
             }
 
             if (triggered) {
+              const claimKey =
+                freq === 'once'
+                  ? `price-once:${alert.id}`
+                  : `price-rep:${alert.id}:${Math.floor(now / 15000)}`;
+              const claimWindowMs = freq === 'once' ? 60_000 : 15_000;
+              if (!claimAlertTrigger(claimKey, claimWindowMs, now)) {
+                continue;
+              }
               const latest = get();
               const isViewingLog =
                 latest.rightPanelTab === 'alerts' && latest.alertsPanelTab === 'log';
@@ -4152,6 +4353,7 @@ export const useTradeStore = create<TradeStore>()(
                     : a
                 ),
                 alertLogs: [logEntry, ...s.alertLogs].slice(0, 200),
+                alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
               }));
               const notif = alert.notifications;
               if (notif?.sound !== false) {
@@ -4556,6 +4758,7 @@ export const useTradeStore = create<TradeStore>()(
           watchlistsUpdatedAt: nextWatchlistUpdatedAt(get().watchlistsUpdatedAt),
           alerts: [],
           alertLogs: [],
+          alertsUpdatedAt: nextAlertsUpdatedAt(get().alertsUpdatedAt),
           autoTradeBots: [],
           autoTradeLogs: [],
           autoTradeModalOpen: false,

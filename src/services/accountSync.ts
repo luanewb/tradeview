@@ -14,7 +14,10 @@ import {
   useTradeStore,
 } from '../store/useTradeStore';
 import type {
+  AlertLogEntry,
+  PriceAlert,
   SymbolInfo,
+  TelegramConfig,
   WatchlistList,
   WatchlistSortKey,
 } from '../types/trading';
@@ -56,6 +59,25 @@ export interface WatchlistPatchResponse {
   watchlistsUpdatedAt?: number;
   updatedAt?: number;
   watchlistSync?: WatchlistSyncData;
+}
+
+export interface AlertSyncData {
+  alerts: PriceAlert[];
+  alertLogs: AlertLogEntry[];
+  telegramConfig?: TelegramConfig;
+  alertsUpdatedAt: number;
+}
+
+export interface AlertPatchRequest extends AlertSyncData {
+  clientId: string;
+}
+
+export interface AlertPatchResponse {
+  ok: boolean;
+  stale?: boolean;
+  alertsUpdatedAt?: number;
+  updatedAt?: number;
+  alertSync?: AlertSyncData;
 }
 
 interface SessionResponse {
@@ -232,6 +254,31 @@ export function beaconPatchAccountWatchlists(
       type: 'application/json',
     });
     return navigator.sendBeacon('/api/profile/watchlists', blob);
+  } catch {
+    return false;
+  }
+}
+
+export function patchAccountAlerts(
+  payload: AlertPatchRequest
+): Promise<AlertPatchResponse> {
+  return requestJson<AlertPatchResponse>('/api/profile/alerts', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function beaconPatchAccountAlerts(
+  payload: AlertPatchRequest
+): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
+    return false;
+  }
+  try {
+    const blob = new Blob([JSON.stringify(payload)], {
+      type: 'application/json',
+    });
+    return navigator.sendBeacon('/api/profile/alerts', blob);
   } catch {
     return false;
   }

@@ -4,6 +4,7 @@ import {
   beaconPatchAccountWatchlists,
   patchAccountWatchlists,
 } from './accountSync';
+import { TAB_CLIENT_ID, subscribeProfileEvent } from './profileEvents';
 import {
   handleWatchlistAuthUnauthorized,
   isAutoSyncClean,
@@ -14,7 +15,6 @@ import { useTradeStore } from '../store/useTradeStore';
 
 export const WATCHLIST_SYNC_STORAGE_KEY = 'tradeview-watchlist-sync-v1';
 const WATCHLIST_SYNC_CHANNEL = 'tradeview-watchlist-sync';
-const WATCHLIST_SSE_LOCK_PREFIX = 'tradeview-watchlist-sse-leader-';
 const PATCH_DEBOUNCE_MS = 150;
 
 export interface WatchlistSyncPacket extends WatchlistSyncData {
@@ -22,15 +22,6 @@ export interface WatchlistSyncPacket extends WatchlistSyncData {
   userId: string | null;
   force?: boolean;
 }
-
-function createClientId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-const TAB_CLIENT_ID = createClientId();
 
 let broadcastChannel: BroadcastChannel | null = null;
 let patchTimer: number | null = null;
@@ -358,113 +349,13 @@ export function startWatchlistSync(): () => void {
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('focus', onFocus);
 
-  // Reactive SSE leader controller (1 SSE connection per browser via Web Locks)
-  let currentLeaderUserId: string | null = null;
-  let leaderAbort: AbortController | null = null;
-  let activeEventSource: EventSource | null = null;
-  let disposed = false;
-
-  const stopSseLeader = () => {
-    currentLeaderUserId = null;
-    if (activeEventSource) {
-      activeEventSource.close();
-      activeEventSource = null;
-    }
-    if (leaderAbort) {
-      leaderAbort.abort();
-      leaderAbort = null;
-    }
-  };
-
-  const openStreamForUser = (userId: string, signal: AbortSignal): Promise<void> => {
-    return new Promise<void>((resolve) => {
-      if (signal.aborted || disposed) {
-        resolve();
-        return;
-      }
-
-      const es = new EventSource(
-        `/api/profile/events?clientId=${encodeURIComponent(TAB_CLIENT_ID)}`,
-        { withCredentials: true }
-      );
-      activeEventSource = es;
-
-      const finish = () => {
-        if (activeEventSource === es) {
-          activeEventSource = null;
-        }
-        es.close();
-        signal.removeEventListener('abort', finish);
-        resolve();
-      };
-
-      signal.addEventListener('abort', finish, { once: true });
-
-      es.addEventListener('connected', (ev) => {
-        const msg = ev as MessageEvent<string>;
-        if (msg.data) {
-          handleSsePayload(msg.data, userId);
-        }
-      });
-
-      es.addEventListener('watchlist', (ev) => {
-        const msg = ev as MessageEvent<string>;
-        if (msg.data) {
-          handleSsePayload(msg.data, userId);
-        }
-      });
-
-      es.onerror = () => {
-        if (!useAuthStore.getState().user) {
-          finish();
-        }
-      };
-    });
-  };
-
-  const startSseLeader = (userId: string) => {
-    if (currentLeaderUserId === userId) return;
-    stopSseLeader();
-    currentLeaderUserId = userId;
-    const ac = new AbortController();
-    leaderAbort = ac;
-
-    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
-      const lockName = `${WATCHLIST_SSE_LOCK_PREFIX}${userId}`;
-      void navigator.locks
-        .request(lockName, { signal: ac.signal }, () => openStreamForUser(userId, ac.signal))
-        .catch((err) => {
-          if (err && typeof err === 'object' && (err as DOMException).name === 'AbortError') {
-            return;
-          }
-          if (!ac.signal.aborted && !disposed) {
-            void openStreamForUser(userId, ac.signal);
-          }
-        });
-    } else {
-      void openStreamForUser(userId, ac.signal);
-    }
-  };
-
-  const initialUserId = useAuthStore.getState().user?.id ?? null;
-  if (initialUserId) {
-    startSseLeader(initialUserId);
-  }
-
-  const unsubAuth = useAuthStore.subscribe((state) => {
-    const nextUserId = state.user?.id ?? null;
-    if (nextUserId) {
-      startSseLeader(nextUserId);
-    } else {
-      stopSseLeader();
-    }
-  });
+  const unsubConnected = subscribeProfileEvent('connected', handleSsePayload);
+  const unsubWatchlist = subscribeProfileEvent('watchlist', handleSsePayload);
 
   return () => {
-    disposed = true;
     clearPatchTimer();
-    stopSseLeader();
-    unsubAuth();
+    unsubConnected();
+    unsubWatchlist();
     window.removeEventListener('storage', onStorage);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.removeEventListener('focus', onFocus);

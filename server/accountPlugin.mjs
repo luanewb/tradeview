@@ -347,6 +347,33 @@ function extractWatchlistSyncFromProfile(profileData) {
   };
 }
 
+function normalizeTelegramConfig(raw) {
+  if (!isPlainObject(raw)) return undefined;
+  return {
+    botToken: String(raw.botToken ?? ''),
+    chatId: String(raw.chatId ?? ''),
+    enabled: Boolean(raw.enabled),
+    notifyOrders: raw.notifyOrders !== false,
+  };
+}
+
+function extractAlertSyncFromProfile(profileData) {
+  if (!isPlainObject(profileData) || !isPlainObject(profileData.storeState)) return null;
+  const st = profileData.storeState;
+  if (!Array.isArray(st.alerts) && !Array.isArray(st.alertLogs)) return null;
+  const tg = normalizeTelegramConfig(st.telegramConfig);
+  const alertsUpdatedAt =
+    typeof st.alertsUpdatedAt === 'number' && Number.isFinite(st.alertsUpdatedAt)
+      ? st.alertsUpdatedAt
+      : 0;
+  return {
+    alerts: Array.isArray(st.alerts) ? st.alerts : [],
+    alertLogs: Array.isArray(st.alertLogs) ? st.alertLogs.slice(0, 200) : [],
+    ...(tg ? { telegramConfig: tg } : {}),
+    alertsUpdatedAt,
+  };
+}
+
 function removeSseClient(userId, client) {
   clearInterval(client.heartbeat);
   const set = sseClientsByUser.get(userId);
@@ -361,6 +388,24 @@ function broadcastWatchlistEvent(userId, payload, excludeClientId) {
   const clients = sseClientsByUser.get(userId);
   if (!clients || clients.size === 0) return;
   const frame = `event: watchlist\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of Array.from(clients)) {
+    if (excludeClientId && client.clientId === excludeClientId) continue;
+    try {
+      if (client.res.destroyed || client.res.writableEnded) {
+        removeSseClient(userId, client);
+        continue;
+      }
+      client.res.write(frame);
+    } catch {
+      removeSseClient(userId, client);
+    }
+  }
+}
+
+function broadcastAlertEvent(userId, payload, excludeClientId) {
+  const clients = sseClientsByUser.get(userId);
+  if (!clients || clients.size === 0) return;
+  const frame = `event: alerts\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const client of Array.from(clients)) {
     if (excludeClientId && client.clientId === excludeClientId) continue;
     try {
@@ -590,6 +635,7 @@ export function createAccountMiddleware() {
         const userId = auth.user.id;
         const meta = loadProfileMeta(userId);
         const watchlistSync = extractWatchlistSyncFromProfile(meta.data);
+        const alertSync = extractAlertSyncFromProfile(meta.data);
 
         const client = {
           res,
@@ -624,7 +670,7 @@ export function createAccountMiddleware() {
         res.on('close', cleanup);
 
         res.write(
-          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync })}\n\n`
+          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync, alertSync })}\n\n`
         );
         return;
       }
@@ -735,6 +781,81 @@ export function createAccountMiddleware() {
         return;
       }
 
+      if (
+        pathname === '/api/profile/alerts' &&
+        (method === 'PATCH' || method === 'POST' || method === 'PUT')
+      ) {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!Array.isArray(body.alerts) || !Array.isArray(body.alertLogs)) {
+          sendJson(res, 400, { error: 'alerts and alertLogs must be arrays.' });
+          return;
+        }
+
+        const incomingTs =
+          typeof body.alertsUpdatedAt === 'number' && Number.isFinite(body.alertsUpdatedAt)
+            ? body.alertsUpdatedAt
+            : Date.now();
+        const clientId = typeof body.clientId === 'string' ? body.clientId : '';
+
+        const userId = auth.user.id;
+        const meta = loadProfileMeta(userId);
+        const existingAlert = extractAlertSyncFromProfile(meta.data);
+        if (existingAlert && existingAlert.alertsUpdatedAt > incomingTs) {
+          sendJson(res, 200, {
+            ok: true,
+            stale: true,
+            alertsUpdatedAt: existingAlert.alertsUpdatedAt,
+            alertSync: existingAlert,
+          });
+          return;
+        }
+
+        const existingProfile = isPlainObject(meta.data) ? meta.data : {};
+        const existingStoreState = isPlainObject(existingProfile.storeState)
+          ? existingProfile.storeState
+          : {};
+        const normalizedTg = normalizeTelegramConfig(body.telegramConfig);
+
+        const nextAlertFields = {
+          alerts: body.alerts,
+          alertLogs: body.alertLogs.slice(0, 200),
+          ...(normalizedTg ? { telegramConfig: normalizedTg } : {}),
+          alertsUpdatedAt: incomingTs,
+        };
+
+        const nextProfile = {
+          ...existingProfile,
+          storeState: {
+            ...existingStoreState,
+            ...nextAlertFields,
+          },
+        };
+
+        const updatedAt = saveProfileData(userId, nextProfile);
+        broadcastAlertEvent(
+          userId,
+          {
+            ...nextAlertFields,
+            senderId: clientId,
+            userId,
+          },
+          clientId
+        );
+
+        sendJson(res, 200, {
+          ok: true,
+          stale: false,
+          alertsUpdatedAt: incomingTs,
+          updatedAt,
+        });
+        return;
+      }
+
       if (pathname === '/api/profile' && method === 'GET') {
         const auth = getAuthenticatedSession(req);
         if (!auth) {
@@ -765,6 +886,7 @@ export function createAccountMiddleware() {
         const userId = auth.user.id;
         const existingMeta = loadProfileMeta(userId);
         const existingWl = extractWatchlistSyncFromProfile(existingMeta.data);
+        const existingAlert = extractAlertSyncFromProfile(existingMeta.data);
         const incomingStoreState = isPlainObject(profileData.storeState)
           ? profileData.storeState
           : null;
@@ -773,34 +895,58 @@ export function createAccountMiddleware() {
           Number.isFinite(incomingStoreState.watchlistsUpdatedAt)
             ? incomingStoreState.watchlistsUpdatedAt
             : 0;
+        const incomingAlertTs =
+          typeof incomingStoreState?.alertsUpdatedAt === 'number' &&
+          Number.isFinite(incomingStoreState.alertsUpdatedAt)
+            ? incomingStoreState.alertsUpdatedAt
+            : 0;
 
         let shouldBroadcastWatchlist = false;
+        let shouldBroadcastAlerts = false;
         let nextProfile = profileData;
+        let nextStoreState = incomingStoreState ? { ...incomingStoreState } : null;
 
-        if (existingWl && incomingStoreState && existingWl.watchlistsUpdatedAt > incomingWlTs) {
+        if (existingWl && nextStoreState && existingWl.watchlistsUpdatedAt > incomingWlTs) {
+          nextStoreState.watchlists = existingWl.watchlists;
+          nextStoreState.activeWatchlistId = existingWl.activeWatchlistId;
+          nextStoreState.showWatchlistChg = existingWl.showWatchlistChg;
+          nextStoreState.watchlistSort = existingWl.watchlistSort;
+          nextStoreState.watchlistSortDir = existingWl.watchlistSortDir;
+          nextStoreState.watchlistsUpdatedAt = existingWl.watchlistsUpdatedAt;
           nextProfile = {
-            ...profileData,
-            storeState: {
-              ...incomingStoreState,
-              watchlists: existingWl.watchlists,
-              activeWatchlistId: existingWl.activeWatchlistId,
-              showWatchlistChg: existingWl.showWatchlistChg,
-              watchlistSort: existingWl.watchlistSort,
-              watchlistSortDir: existingWl.watchlistSortDir,
-              watchlistsUpdatedAt: existingWl.watchlistsUpdatedAt,
-            },
+            ...nextProfile,
+            storeState: nextStoreState,
             customSymbols: mergeCustomSymbolsLists(
-              profileData.customSymbols,
+              nextProfile.customSymbols,
               existingWl.customSymbols
             ),
           };
         } else if (
-          incomingStoreState &&
-          Array.isArray(incomingStoreState.watchlists) &&
-          incomingStoreState.watchlists.length > 0 &&
+          nextStoreState &&
+          Array.isArray(nextStoreState.watchlists) &&
+          nextStoreState.watchlists.length > 0 &&
           (!existingWl || incomingWlTs > existingWl.watchlistsUpdatedAt)
         ) {
           shouldBroadcastWatchlist = true;
+        }
+
+        if (existingAlert && nextStoreState && existingAlert.alertsUpdatedAt > incomingAlertTs) {
+          nextStoreState.alerts = existingAlert.alerts;
+          nextStoreState.alertLogs = existingAlert.alertLogs;
+          nextStoreState.alertsUpdatedAt = existingAlert.alertsUpdatedAt;
+          if (existingAlert.telegramConfig) {
+            nextStoreState.telegramConfig = existingAlert.telegramConfig;
+          }
+          nextProfile = {
+            ...nextProfile,
+            storeState: nextStoreState,
+          };
+        } else if (
+          nextStoreState &&
+          (Array.isArray(nextStoreState.alerts) || Array.isArray(nextStoreState.alertLogs)) &&
+          (!existingAlert || incomingAlertTs > existingAlert.alertsUpdatedAt)
+        ) {
+          shouldBroadcastAlerts = true;
         }
 
         const updatedAt = saveProfileData(userId, nextProfile);
@@ -812,6 +958,21 @@ export function createAccountMiddleware() {
               userId,
               {
                 ...broadcastWl,
+                senderId: '',
+                userId,
+              },
+              ''
+            );
+          }
+        }
+
+        if (shouldBroadcastAlerts) {
+          const broadcastAlerts = extractAlertSyncFromProfile(nextProfile);
+          if (broadcastAlerts) {
+            broadcastAlertEvent(
+              userId,
+              {
+                ...broadcastAlerts,
                 senderId: '',
                 userId,
               },

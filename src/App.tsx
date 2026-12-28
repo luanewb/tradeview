@@ -39,6 +39,12 @@ import { fetch24hTickers, fetchExchangeSymbols, fetchKlines, klineWS, tickerWS }
 import { evaluateAndExecuteAutoTradeBots } from './services/autoTradeEngine';
 import { isApplyingRemoteSnapshot } from './services/accountSync';
 import {
+  flushPendingAlertPatch,
+  publishLocalAlertChange,
+  startAlertSync,
+} from './services/alertSync';
+import { startProfileEventStream } from './services/profileEvents';
+import {
   flushPendingWatchlistPatch,
   publishLocalWatchlistChange,
   startWatchlistSync,
@@ -315,8 +321,14 @@ export const App: React.FC = () => {
       });
   }, []);
 
+  // Share a single SSE leader connection for watchlist and alert sync
+  useEffect(() => startProfileEventStream(), []);
+
   // Keep watchlist synchronized in real time across tabs & signed-in devices
   useEffect(() => startWatchlistSync(), []);
+
+  // Keep alerts & alert logs synchronized in real time across tabs & signed-in devices
+  useEffect(() => startAlertSync(), []);
 
   // Automatically sync persisted chart settings to the signed-in account
   useEffect(() => {
@@ -328,28 +340,40 @@ export const App: React.FC = () => {
       'watchlistSortDir',
       'watchlistsUpdatedAt',
     ]);
+    const ALERT_SYNC_KEYS = new Set([
+      'alerts',
+      'alertLogs',
+      'alertsUpdatedAt',
+      'telegramConfig',
+    ]);
     let prevSnapshot = extractPersistedTradeSnapshot(useTradeStore.getState());
     const keys = Object.keys(prevSnapshot);
 
     const unsubStore = useTradeStore.subscribe((nextState) => {
       const nextSnapshot = extractPersistedTradeSnapshot(nextState);
       let watchlistChanged = false;
+      let alertChanged = false;
       let otherChanged = false;
       for (let i = 0; i < keys.length; i += 1) {
         const k = keys[i];
         if (prevSnapshot[k] !== nextSnapshot[k]) {
           if (WATCHLIST_SYNC_KEYS.has(k)) {
             watchlistChanged = true;
+          } else if (ALERT_SYNC_KEYS.has(k)) {
+            alertChanged = true;
           } else {
             otherChanged = true;
           }
         }
       }
-      if (!watchlistChanged && !otherChanged) return;
+      if (!watchlistChanged && !alertChanged && !otherChanged) return;
       prevSnapshot = nextSnapshot;
       if (isApplyingRemoteSnapshot()) return;
       if (watchlistChanged) {
         publishLocalWatchlistChange();
+      }
+      if (alertChanged) {
+        publishLocalAlertChange();
       }
       if (otherChanged) {
         useAuthStore.getState().scheduleAutoSync();
@@ -365,12 +389,14 @@ export const App: React.FC = () => {
       if (document.visibilityState === 'hidden') {
         useTradeStore.getState().flushPaneViewports();
         flushPendingWatchlistPatch();
+        flushPendingAlertPatch();
         useAuthStore.getState().flushBeaconSync();
       }
     };
     const onPageHide = () => {
       useTradeStore.getState().flushPaneViewports();
       flushPendingWatchlistPatch();
+      flushPendingAlertPatch();
       useAuthStore.getState().flushBeaconSync();
     };
 
