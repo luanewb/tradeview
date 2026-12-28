@@ -142,6 +142,10 @@ import {
   executePineScript,
   extractRequestedTimeframes,
   parsePineHeader,
+  type PineBoxOutput,
+  type PineLabelOutput,
+  type PineLineFillOutput,
+  type PineLineOutput,
   type PineTableOutput,
 } from '../../utils/pineEngine';
 import {
@@ -166,6 +170,7 @@ import {
   type IndicatorPrimitiveFill,
 } from './IndicatorFillsPrimitive';
 import { LineBreakPrimitive } from './LineBreakPrimitive';
+import { PineDrawingsPrimitive } from './PineDrawingsPrimitive';
 import {
   StrategyOverlaysPrimitive,
   type OverlayShapeSeries,
@@ -463,6 +468,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const mtfFetchedRef = useRef<Set<string>>(new Set());
     const lineBreakPrimitivesRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: LineBreakPrimitive }[]>([]);
     const strategyOverlayRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: StrategyOverlaysPrimitive } | null>(null);
+    const pineDrawingsRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: PineDrawingsPrimitive } | null>(null);
     const indicatorValuesRef = useRef<Map<string, IndicatorValueTrack[]>>(new Map());
     const legendValueDomRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
     const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
@@ -1375,6 +1381,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
           strategyOverlayRef.current = null;
         }
+        if (pineDrawingsRef.current) {
+          try {
+            pineDrawingsRef.current.series.detachPrimitive(pineDrawingsRef.current.primitive);
+          } catch {
+            // ignore
+          }
+          pineDrawingsRef.current = null;
+        }
         indicatorValuesRef.current.clear();
 
         // Clear old indicator price lines on main series
@@ -1426,6 +1440,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const mainMarkers: SeriesMarker<Time>[] = [];
         const overlayShapes: OverlayShapeSeries[] = [];
         const overlayTradeGroups: OverlayTradeGroup[] = [];
+        const collectedPineLines: PineLineOutput[] = [];
+        const collectedPineLabels: PineLabelOutput[] = [];
+        const collectedPineBoxes: PineBoxOutput[] = [];
+        const collectedPineLinefills: PineLineFillOutput[] = [];
         const candleIndexByTime = new Map<number, number>();
         for (let ci = 0; ci < candles.length; ci++) candleIndexByTime.set(candles[ci].time, ci);
         const subPaneMapping: { indicatorId: string; paneIndex: number }[] = [];
@@ -2160,6 +2178,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               symbol: symbolRef.current,
               interval: paneIntervalRef.current,
               mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
+              theme: themeRef.current,
             });
             if (!res.ok) continue;
             const pIdx = res.overlay ? 0 : nextOscPane++;
@@ -2275,6 +2294,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   showQuantity: ind.graphicObjects?.quantity === true,
                 });
               }
+              if (res.lines.length > 0) collectedPineLines.push(...res.lines);
+              if (res.labels.length > 0) collectedPineLabels.push(...res.labels);
+              if (res.boxes.length > 0) collectedPineBoxes.push(...res.boxes);
+              if (res.linefills.length > 0) collectedPineLinefills.push(...res.linefills);
             } else {
               if (firstSeries && res.markers.length > 0) {
                 const sorted = [...res.markers]
@@ -2322,6 +2345,29 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           try {
             mainSeries.attachPrimitive(overlayPrim);
             strategyOverlayRef.current = { series: mainSeries, primitive: overlayPrim };
+          } catch {
+            // ignore
+          }
+        }
+
+        // Attach Pine Script drawings primitive (lines, labels, boxes, linefills) on pane 0
+        if (
+          mainSeries &&
+          (collectedPineLines.length > 0 ||
+            collectedPineLabels.length > 0 ||
+            collectedPineBoxes.length > 0 ||
+            collectedPineLinefills.length > 0)
+        ) {
+          const drawingsPrim = new PineDrawingsPrimitive({
+            candles,
+            lines: collectedPineLines,
+            labels: collectedPineLabels,
+            boxes: collectedPineBoxes,
+            linefills: collectedPineLinefills,
+          });
+          try {
+            mainSeries.attachPrimitive(drawingsPrim);
+            pineDrawingsRef.current = { series: mainSeries, primitive: drawingsPrim };
           } catch {
             // ignore
           }

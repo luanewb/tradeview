@@ -282,6 +282,7 @@ export const PineEditorPanel: React.FC = () => {
       symbol: activePane.symbol,
       interval: activePane.interval,
       mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
+      theme: isDark ? 'dark' : 'light',
     });
     if (!result.ok) {
       setLastCompiledIsStrategy(false);
@@ -312,6 +313,9 @@ export const PineEditorPanel: React.FC = () => {
     if (result.hlines.length > 0) summaryParts.push(`${result.hlines.length} hline(s)`);
     if (result.markers.length > 0) summaryParts.push(`${result.markers.length} marker(s)`);
     if (result.bgcolors.length > 0) summaryParts.push(`${result.bgcolors.length} bgcolor(s)`);
+    if (result.lines.length > 0) summaryParts.push(`${result.lines.length} line(s)`);
+    if (result.labels.length > 0) summaryParts.push(`${result.labels.length} label(s)`);
+    if (result.boxes.length > 0) summaryParts.push(`${result.boxes.length} box(es)`);
     const paneNote = result.overlay ? 'Overlay' : 'Sub-pane';
 
     let msg = `Compiled "${saved.name}" — ${summaryParts.join(', ') || '0 outputs'} · ${paneNote}`;

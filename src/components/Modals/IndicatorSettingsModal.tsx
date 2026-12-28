@@ -301,6 +301,7 @@ export const IndicatorSettingsModal: React.FC = () => {
         symbol: pane.symbol,
         interval: pane.interval,
         mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
+        theme: useTradeStore.getState().theme,
       });
       if (!res.ok) {
         return {
