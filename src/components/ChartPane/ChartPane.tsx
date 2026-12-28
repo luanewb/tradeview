@@ -72,7 +72,7 @@ import type {
   Interval,
 } from '../../types/trading';
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
-import { setSymbolCandles } from '../../utils/activeCandlesRegistry';
+import { getSymbolCandles, setSymbolCandles } from '../../utils/activeCandlesRegistry';
 import {
   composeTradingViewSnapshot,
   type SnapshotIndicatorItem,
@@ -140,8 +140,8 @@ import {
 } from '../../utils/indicators';
 import {
   executePineScript,
+  extractRequestedTimeframes,
   parsePineHeader,
-  type PineFillOutput,
   type PineTableOutput,
 } from '../../utils/pineEngine';
 import {
@@ -161,7 +161,10 @@ import {
 } from '../../utils/timezones';
 import { ChartTradingOverlay } from './ChartTradingOverlay';
 import { DrawingOverlay } from './DrawingOverlay';
-import { IndicatorFillsPrimitive } from './IndicatorFillsPrimitive';
+import {
+  IndicatorFillsPrimitive,
+  type IndicatorPrimitiveFill,
+} from './IndicatorFillsPrimitive';
 import { LineBreakPrimitive } from './LineBreakPrimitive';
 import {
   StrategyOverlaysPrimitive,
@@ -456,6 +459,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const indicatorSeriesRef = useRef<Map<string, ISeriesApi<SeriesType>[]>>(new Map());
     const indicatorPriceLinesRef = useRef<IPriceLine[]>([]);
     const fillPrimitivesRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: IndicatorFillsPrimitive }[]>([]);
+    const mtfCandlesRef = useRef<Map<string, Candle[]>>(new Map());
+    const mtfFetchedRef = useRef<Set<string>>(new Set());
     const lineBreakPrimitivesRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: LineBreakPrimitive }[]>([]);
     const strategyOverlayRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: StrategyOverlaysPrimitive } | null>(null);
     const indicatorValuesRef = useRef<Map<string, IndicatorValueTrack[]>>(new Map());
@@ -1426,7 +1431,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const subPaneMapping: { indicatorId: string; paneIndex: number }[] = [];
         const collectedTables: { indicatorId: string; table: PineTableOutput }[] = [];
 
-        const attachFills = (series: ISeriesApi<SeriesType> | null, fills: PineFillOutput[]) => {
+        const attachFills = (
+          series: ISeriesApi<SeriesType> | null,
+          fills: IndicatorPrimitiveFill[]
+        ) => {
           if (!series || fills.length === 0) return;
           const prim = new IndicatorFillsPrimitive(fills);
           try {
@@ -2137,9 +2145,21 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
           // ---- Custom / Community Pine Script (with real fills & precision!) ----
           else if (ind.type === 'PINE' && ind.pineCode) {
+            const symUpper = symbolRef.current.toUpperCase();
+            const reqTfs = extractRequestedTimeframes(ind.pineCode);
+            const mtfCandles: Record<string, Candle[]> = {};
+            for (const tf of reqTfs) {
+              const cached =
+                mtfCandlesRef.current.get(`${symUpper}:${tf}`) ??
+                getSymbolCandles(symbolRef.current, tf as Interval)?.candles;
+              if (cached && cached.length > 0) {
+                mtfCandles[tf] = cached;
+              }
+            }
             const res = executePineScript(ind.pineCode, candles, ind.pineInputs, undefined, {
               symbol: symbolRef.current,
               interval: paneIntervalRef.current,
+              mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
             });
             if (!res.ok) continue;
             const pIdx = res.overlay ? 0 : nextOscPane++;
@@ -2203,7 +2223,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   );
                 }
               }
-              const styledFills: PineFillOutput[] = [];
+              const styledFills: IndicatorPrimitiveFill[] = [];
               res.fills.forEach((f, fi) => {
                 const fc = ind.plotStyles?.[`fill_${fi}`];
                 if (fc?.visible === false) return;
@@ -2216,6 +2236,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   styledFills.push({ ...f, topColor: topCol, bottomColor: botCol });
                 }
               });
+              for (const bg of res.bgcolors) {
+                if (bg.bars.length > 0) {
+                  styledFills.push({
+                    kind: 'bgcolor',
+                    bars: bg.bars,
+                    title: bg.title,
+                  });
+                }
+              }
               attachFills(hlineTarget, styledFills);
             }
 
@@ -3011,6 +3040,60 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       syncIndicatorsToChart(chart, candlesRef.current, pane.indicators);
     }, [pane.indicators, oscillatorKey, syncIndicatorsToChart]);
 
+    // Prefetch multi-timeframe candles requested by active Pine indicators (request.security)
+    useEffect(() => {
+      let cancelled = false;
+      const sym = pane.symbol;
+      const symUpper = sym.toUpperCase();
+      const neededTfs = new Set<string>();
+      for (const ind of pane.indicators) {
+        if (!ind.visible || ind.type !== 'PINE' || !ind.pineCode) continue;
+        for (const tf of extractRequestedTimeframes(ind.pineCode)) {
+          if (tf !== pane.interval) neededTfs.add(tf);
+        }
+      }
+      if (neededTfs.size === 0) return;
+
+      let loadedFromRegistry = false;
+      for (const tf of neededTfs) {
+        const key = `${symUpper}:${tf}`;
+        const existing = getSymbolCandles(sym, tf as Interval)?.candles;
+        if (existing && existing.length >= 120) {
+          if (mtfCandlesRef.current.get(key) !== existing) {
+            mtfCandlesRef.current.set(key, existing);
+            loadedFromRegistry = true;
+          }
+          continue;
+        }
+        if (mtfFetchedRef.current.has(key)) continue;
+        mtfFetchedRef.current.add(key);
+        fetchKlines(sym, tf as Interval, 300)
+          .then((res) => {
+            if (cancelled || symbolRef.current !== sym) return;
+            if (res.candles && res.candles.length > 0) {
+              mtfCandlesRef.current.set(key, res.candles);
+              setSymbolCandles(sym, res.candles, tf as Interval);
+              const chart = chartRef.current;
+              if (chart && candlesRef.current.length > 0) {
+                syncIndicatorsToChart(chart, candlesRef.current, paneIndicatorsRef.current);
+              }
+            }
+          })
+          .catch(() => {
+            mtfFetchedRef.current.delete(key);
+          });
+      }
+      if (loadedFromRegistry) {
+        const chart = chartRef.current;
+        if (chart && candlesRef.current.length > 0) {
+          syncIndicatorsToChart(chart, candlesRef.current, paneIndicatorsRef.current);
+        }
+      }
+      return () => {
+        cancelled = true;
+      };
+    }, [pane.symbol, pane.interval, pane.indicators, syncIndicatorsToChart]);
+
     const applyRangeShortcut = (label: string, seconds: number | 'all') => {
       setActiveRange(label);
       const chart = chartRef.current;
@@ -3785,28 +3868,34 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               >
                 <table className="border-collapse">
                   <tbody>
-                    {Array.from({ length: table.rows }, (_, r) => (
-                      <tr key={r}>
-                        {Array.from({ length: table.columns }, (_, c) => {
-                          const cell = cellMap.get(`${r}:${c}`);
-                          return (
-                            <td
-                              key={c}
-                              className="whitespace-nowrap px-2 py-0.5 leading-tight"
-                              style={{
-                                backgroundColor: cell?.bgcolor,
-                                color: cell?.textColor || '#E0E3EB',
-                                fontSize: fontSizeFor(cell?.textSize),
-                                textAlign: alignFor(cell?.textHalign),
-                                border: borderW > 0 ? `${borderW}px solid ${borderCol}` : undefined,
-                              }}
-                            >
-                              {cell?.text ?? ''}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    ))}
+                    {Array.from({ length: table.rows }, (_, r) => {
+                      const hasRowCell = Array.from({ length: table.columns }, (_, c) =>
+                        cellMap.has(`${r}:${c}`)
+                      ).some(Boolean);
+                      if (!hasRowCell) return null;
+                      return (
+                        <tr key={r}>
+                          {Array.from({ length: table.columns }, (_, c) => {
+                            const cell = cellMap.get(`${r}:${c}`);
+                            return (
+                              <td
+                                key={c}
+                                className="whitespace-nowrap px-2 py-0.5 leading-tight"
+                                style={{
+                                  backgroundColor: cell?.bgcolor,
+                                  color: cell?.textColor || '#E0E3EB',
+                                  fontSize: fontSizeFor(cell?.textSize),
+                                  textAlign: alignFor(cell?.textHalign),
+                                  border: borderW > 0 ? `${borderW}px solid ${borderCol}` : undefined,
+                                }}
+                              >
+                                {cell?.text ?? ''}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

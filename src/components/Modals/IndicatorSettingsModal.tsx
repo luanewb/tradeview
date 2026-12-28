@@ -4,12 +4,14 @@ import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { BUILTIN_24H_VOLUME_PINE_CODE } from '../../constants/pineTemplates';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
+  Candle,
   IndicatorGraphicObjectsConfig,
   IndicatorPlotStyleConfig,
   IndicatorPlotStyleType,
   IndicatorSmoothingConfig,
   IndicatorSource,
   IndicatorVisibility,
+  Interval,
 } from '../../types/trading';
 import { getSymbolCandles } from '../../utils/activeCandlesRegistry';
 import {
@@ -19,7 +21,11 @@ import {
   supportsIndicatorSmoothing,
   supportsIndicatorSource,
 } from '../../utils/indicatorHelpers';
-import { executePineScript, parsePineHeader } from '../../utils/pineEngine';
+import {
+  executePineScript,
+  extractRequestedTimeframes,
+  parsePineHeader,
+} from '../../utils/pineEngine';
 import { TvColorPicker } from '../Common/TvColorPicker';
 
 type SettingsTab = 'inputs' | 'style' | 'visibility';
@@ -285,9 +291,16 @@ export const IndicatorSettingsModal: React.FC = () => {
     }
     if (isPine && effectivePineCode) {
       const candles = getSymbolCandles(pane.symbol, pane.interval)?.candles ?? [];
+      const reqTfs = extractRequestedTimeframes(effectivePineCode);
+      const mtfCandles: Record<string, Candle[]> = {};
+      for (const tf of reqTfs) {
+        const cached = getSymbolCandles(pane.symbol, tf as Interval)?.candles;
+        if (cached && cached.length > 0) mtfCandles[tf] = cached;
+      }
       const res = executePineScript(effectivePineCode, candles, pineInputs, undefined, {
         symbol: pane.symbol,
         interval: pane.interval,
+        mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
       });
       if (!res.ok) {
         return {
@@ -532,6 +545,156 @@ export const IndicatorSettingsModal: React.FC = () => {
     );
   };
 
+  const renderPineInlineControl = (inp: NonNullable<typeof pineMeta>['inputs'][number]) => {
+    const val = pineInputs[inp.id] ?? inp.defaultValue;
+    const hasTitle = Boolean(inp.title && inp.title.trim());
+
+    if (inp.type === 'bool') {
+      return (
+        <label
+          key={inp.id}
+          className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap py-0.5"
+          title={inp.tooltip}
+        >
+          <input
+            type="checkbox"
+            checked={Boolean(val)}
+            onChange={(e) => setPineInputs((prev) => ({ ...prev, [inp.id]: e.target.checked }))}
+            className="h-4 w-4 accent-[var(--tv-text-bright)]"
+          />
+          {hasTitle && (
+            <span className="text-[13px]" style={{ color: 'var(--tv-text-primary)' }}>
+              {inp.title}
+            </span>
+          )}
+        </label>
+      );
+    }
+    if (inp.type === 'color') {
+      return (
+        <div key={inp.id} className="flex items-center gap-1.5" title={inp.tooltip}>
+          {hasTitle && (
+            <span className="text-[13px]" style={{ color: 'var(--tv-text-primary)' }}>
+              {inp.title}
+            </span>
+          )}
+          <input
+            type="color"
+            value={typeof val === 'string' && val.startsWith('#') ? val.slice(0, 7) : '#2962FF'}
+            onChange={(e) => setPineInputs((prev) => ({ ...prev, [inp.id]: e.target.value }))}
+            className="h-[30px] w-[40px] cursor-pointer rounded border-0 bg-transparent"
+          />
+        </div>
+      );
+    }
+    if (inp.type === 'string') {
+      return (
+        <div key={inp.id} className="flex min-w-0 flex-1 items-center gap-1.5" title={inp.tooltip}>
+          {hasTitle && (
+            <span className="whitespace-nowrap text-[13px]" style={{ color: 'var(--tv-text-primary)' }}>
+              {inp.title}
+            </span>
+          )}
+          {inp.options && inp.options.length > 0 ? (
+            <select
+              value={String(val)}
+              onChange={(e) => setPineInputs((prev) => ({ ...prev, [inp.id]: e.target.value }))}
+              className={`${inputCls} min-w-[96px] flex-1`}
+              style={inputBoxStyle}
+            >
+              {inp.options.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <input
+              type="text"
+              value={String(val)}
+              onChange={(e) => setPineInputs((prev) => ({ ...prev, [inp.id]: e.target.value }))}
+              className={`${inputCls} min-w-[116px] flex-1`}
+              style={inputBoxStyle}
+            />
+          )}
+        </div>
+      );
+    }
+    if (inp.type === 'source') {
+      return (
+        <div key={inp.id} className="flex items-center gap-1.5" title={inp.tooltip}>
+          {hasTitle && (
+            <span className="text-[13px]" style={{ color: 'var(--tv-text-primary)' }}>
+              {inp.title}
+            </span>
+          )}
+          <select
+            value={String(val)}
+            onChange={(e) => setPineInputs((prev) => ({ ...prev, [inp.id]: e.target.value }))}
+            className={`${inputCls} w-[104px]`}
+            style={inputBoxStyle}
+          >
+            {SOURCE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      );
+    }
+    return (
+      <div key={inp.id} className="flex items-center gap-1.5" title={inp.tooltip}>
+        {hasTitle && (
+          <span className="text-[13px]" style={{ color: 'var(--tv-text-primary)' }}>
+            {inp.title}
+          </span>
+        )}
+        <input
+          type="number"
+          step={inp.step ?? (inp.type === 'int' ? 1 : 'any')}
+          min={inp.minval}
+          max={inp.maxval}
+          value={Number(val)}
+          onChange={(e) =>
+            setPineInputs((prev) => ({
+              ...prev,
+              [inp.id]:
+                inp.type === 'int' ? Math.round(Number(e.target.value)) : Number(e.target.value),
+            }))
+          }
+          className={`${inputCls} w-[88px] tabular-nums`}
+          style={inputBoxStyle}
+        />
+      </div>
+    );
+  };
+
+  const renderPineGroupItems = (items: NonNullable<typeof pineMeta>['inputs']) => {
+    const rows: NonNullable<typeof pineMeta>['inputs'][] = [];
+    for (const inp of items) {
+      const prevRow = rows[rows.length - 1];
+      if (inp.inline && prevRow && prevRow[0]?.inline === inp.inline) {
+        prevRow.push(inp);
+      } else {
+        rows.push([inp]);
+      }
+    }
+    return rows.map((row, ri) => {
+      if (row.length === 1) {
+        return renderPineInputRow(row[0]);
+      }
+      return (
+        <div
+          key={`inline-${row[0].inline ?? row[0].id}-${ri}`}
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
+          {row.map(renderPineInlineControl)}
+        </div>
+      );
+    });
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
@@ -626,7 +789,7 @@ export const IndicatorSettingsModal: React.FC = () => {
                           {g.name}
                         </div>
                       )}
-                      {g.items.map(renderPineInputRow)}
+                      {renderPineGroupItems(g.items)}
                     </div>
                   ))
                 ) : (

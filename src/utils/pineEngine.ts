@@ -28,7 +28,13 @@ export interface PineInputDef {
   step?: number;
   options?: string[];
   group?: string;
+  inline?: string;
   tooltip?: string;
+}
+
+export interface PineBgColorOutput {
+  title: string;
+  bars: { time: number; color: string }[];
 }
 
 export type PineFillOutput =
@@ -151,6 +157,7 @@ export interface PineStrategyEvent {
 export interface PineExecutionContext {
   symbol?: string;
   interval?: string;
+  mtfCandles?: Record<string, Candle[]>;
 }
 
 export interface PineExecutionResult {
@@ -172,6 +179,7 @@ export interface PineExecutionResult {
   alertConditions: PineAlertConditionOutput[];
   alertCalls: PineAlertCallOutput[];
   fills: PineFillOutput[];
+  bgcolors: PineBgColorOutput[];
   tables: PineTableOutput[];
   precision?: number;
   strategySummary?: { trades: number; wins: number; netPct: number };
@@ -1306,6 +1314,275 @@ function parseIntervalInfo(interval: string | undefined, candles: Candle[]): Par
   return mkSeconds(3600);
 }
 
+function normalizePineTimeframeToInterval(tfRaw: string): { interval: string | null; seconds: number } {
+  const s = tfRaw.trim();
+  const map: Record<string, { interval: string; seconds: number }> = {
+    '1': { interval: '1m', seconds: 60 },
+    '1m': { interval: '1m', seconds: 60 },
+    '3': { interval: '3m', seconds: 180 },
+    '3m': { interval: '3m', seconds: 180 },
+    '5': { interval: '5m', seconds: 300 },
+    '5m': { interval: '5m', seconds: 300 },
+    '15': { interval: '15m', seconds: 900 },
+    '15m': { interval: '15m', seconds: 900 },
+    '30': { interval: '30m', seconds: 1800 },
+    '30m': { interval: '30m', seconds: 1800 },
+    '60': { interval: '1h', seconds: 3600 },
+    '1h': { interval: '1h', seconds: 3600 },
+    '1H': { interval: '1h', seconds: 3600 },
+    '120': { interval: '2h', seconds: 7200 },
+    '2h': { interval: '2h', seconds: 7200 },
+    '2H': { interval: '2h', seconds: 7200 },
+    '240': { interval: '4h', seconds: 14400 },
+    '4h': { interval: '4h', seconds: 14400 },
+    '4H': { interval: '4h', seconds: 14400 },
+    '360': { interval: '6h', seconds: 21600 },
+    '6h': { interval: '6h', seconds: 21600 },
+    '6H': { interval: '6h', seconds: 21600 },
+    '720': { interval: '12h', seconds: 43200 },
+    '12h': { interval: '12h', seconds: 43200 },
+    '12H': { interval: '12h', seconds: 43200 },
+    D: { interval: '1d', seconds: 86400 },
+    '1D': { interval: '1d', seconds: 86400 },
+    '1d': { interval: '1d', seconds: 86400 },
+    d: { interval: '1d', seconds: 86400 },
+    '3D': { interval: '3d', seconds: 259200 },
+    '3d': { interval: '3d', seconds: 259200 },
+    W: { interval: '1w', seconds: 604800 },
+    '1W': { interval: '1w', seconds: 604800 },
+    '1w': { interval: '1w', seconds: 604800 },
+    w: { interval: '1w', seconds: 604800 },
+    M: { interval: '1M', seconds: 2592000 },
+    '1M': { interval: '1M', seconds: 2592000 },
+  };
+  if (map[s]) return map[s];
+  return { interval: null, seconds: parseIntervalInfo(s, []).seconds };
+}
+
+export function extractRequestedTimeframes(code: string): string[] {
+  const result = new Set<string>();
+  try {
+    const lines = buildLogicalLines(code);
+    const { stmts } = parseStatements(lines, 0, 0);
+    const scanExpr = (e: Expr | undefined) => {
+      if (!e) return;
+      if (e.kind === 'call') {
+        if (e.name === 'request.security' || e.name === 'security') {
+          const tfExpr = e.namedArgs.timeframe ?? e.posArgs[1];
+          if (tfExpr && tfExpr.kind === 'str' && tfExpr.val.trim()) {
+            const norm = normalizePineTimeframeToInterval(tfExpr.val);
+            if (norm.interval) result.add(norm.interval);
+          }
+        }
+        e.posArgs.forEach(scanExpr);
+        Object.values(e.namedArgs).forEach(scanExpr);
+      } else if (e.kind === 'binary') {
+        scanExpr(e.left);
+        scanExpr(e.right);
+      } else if (e.kind === 'ternary') {
+        scanExpr(e.cond);
+        scanExpr(e.thenE);
+        scanExpr(e.elseE);
+      } else if (e.kind === 'unary') {
+        scanExpr(e.arg);
+      } else if (e.kind === 'index') {
+        scanExpr(e.target);
+        scanExpr(e.offset);
+      } else if (e.kind === 'array') {
+        e.items.forEach(scanExpr);
+      }
+    };
+    const scanStmts = (list: Stmt[]) => {
+      for (const s of list) {
+        if (s.kind === 'expr' || s.kind === 'assign' || s.kind === 'tupleAssign') {
+          scanExpr(s.expr);
+        } else if (s.kind === 'assignBlock') {
+          scanStmts([s.block]);
+        } else if (s.kind === 'funcDef') {
+          scanStmts(s.body);
+        } else if (s.kind === 'if') {
+          s.branches.forEach((b) => {
+            scanExpr(b.cond ?? undefined);
+            scanStmts(b.body);
+          });
+        } else if (s.kind === 'switch') {
+          scanExpr(s.subject ?? undefined);
+          s.cases.forEach((c) => {
+            scanExpr(c.match ?? undefined);
+            scanStmts(c.body);
+          });
+        }
+      }
+    };
+    scanStmts(stmts);
+  } catch {
+    return [];
+  }
+  return Array.from(result);
+}
+
+function resampleCandlesToTimeframe(candles: Candle[], targetSec: number): Candle[] {
+  if (candles.length === 0 || !Number.isFinite(targetSec) || targetSec <= 0) return [];
+  const out: Candle[] = [];
+  let curBucket = -1;
+  let curCandle: Candle | null = null;
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    const bucket = Math.floor(c.time / targetSec) * targetSec;
+    if (bucket !== curBucket || !curCandle) {
+      if (curCandle) out.push(curCandle);
+      curBucket = bucket;
+      curCandle = {
+        time: bucket,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+        volume: c.volume,
+      };
+    } else {
+      if (c.high > curCandle.high) curCandle.high = c.high;
+      if (c.low < curCandle.low) curCandle.low = c.low;
+      curCandle.close = c.close;
+      curCandle.volume += c.volume;
+    }
+  }
+  if (curCandle) out.push(curCandle);
+  return out;
+}
+
+interface ParsedSessionSegment {
+  startMin: number;
+  endMin: number;
+  days: Set<number>; // Pine convention: 1=Sun, 2=Mon, ..., 7=Sat
+}
+
+function parsePineSessionSpec(sessionStr: string): ParsedSessionSegment[] {
+  const raw = sessionStr.trim();
+  if (!raw) return [];
+  const parts = raw.split(',').map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return [];
+
+  // Check if trailing segment has :days suffix to inherit
+  const lastColon = parts[parts.length - 1].indexOf(':');
+  const trailingDaysStr = lastColon >= 0 ? parts[parts.length - 1].slice(lastColon + 1).trim() : '';
+
+  const parseDaysSet = (daysStr: string): Set<number> => {
+    const s = new Set<number>();
+    if (!daysStr) {
+      for (let d = 1; d <= 7; d++) s.add(d);
+      return s;
+    }
+    for (const ch of daysStr) {
+      const n = Number(ch);
+      if (n >= 1 && n <= 7) s.add(n);
+    }
+    if (s.size === 0) {
+      for (let d = 1; d <= 7; d++) s.add(d);
+    }
+    return s;
+  };
+
+  const segments: ParsedSessionSegment[] = [];
+  for (const part of parts) {
+    const cIdx = part.indexOf(':');
+    const rangePart = (cIdx >= 0 ? part.slice(0, cIdx) : part).trim();
+    const daysPart = cIdx >= 0 ? part.slice(cIdx + 1).trim() : trailingDaysStr;
+    const m = rangePart.match(/^(\d{2})(\d{2})-(\d{2})(\d{2})$/);
+    if (!m) continue;
+    const sh = parseInt(m[1], 10);
+    const sm = parseInt(m[2], 10);
+    const eh = parseInt(m[3], 10);
+    const em = parseInt(m[4], 10);
+    if (sh > 24 || eh > 24 || sm >= 60 || em >= 60) continue;
+    segments.push({
+      startMin: (sh % 24) * 60 + sm,
+      endMin: (eh % 24) * 60 + em,
+      days: parseDaysSet(daysPart),
+    });
+  }
+  return segments;
+}
+
+const WEEKDAY_TO_PINE_DAY: Record<string, number> = {
+  Sun: 1,
+  Mon: 2,
+  Tue: 3,
+  Wed: 4,
+  Thu: 5,
+  Fri: 6,
+  Sat: 7,
+};
+
+function makePineTimezoneExtractor(tzRaw: string): (ms: number) => { pineDay: number; curMin: number } {
+  const tz = tzRaw.trim();
+  if (!tz || tz.toUpperCase() === 'UTC' || tz.toUpperCase() === 'GMT' || tz.toUpperCase() === 'Z') {
+    return (ms: number) => {
+      const d = new Date(ms);
+      return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
+    };
+  }
+  const fixedMatch = tz.toUpperCase().match(/^(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$/);
+  if (fixedMatch) {
+    const sign = fixedMatch[1] === '-' ? -1 : 1;
+    const offsetMs = sign * ((parseInt(fixedMatch[2], 10) || 0) * 60 + (parseInt(fixedMatch[3] ?? '0', 10) || 0)) * 60 * 1000;
+    return (ms: number) => {
+      const d = new Date(ms + offsetMs);
+      return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
+    };
+  }
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    });
+    return (ms: number) => {
+      const parts = fmt.formatToParts(new Date(ms));
+      let wd = '';
+      let hr = 0;
+      let mn = 0;
+      for (const p of parts) {
+        if (p.type === 'weekday') wd = p.value;
+        else if (p.type === 'hour') hr = parseInt(p.value, 10) % 24;
+        else if (p.type === 'minute') mn = parseInt(p.value, 10);
+      }
+      const pineDay = WEEKDAY_TO_PINE_DAY[wd] ?? new Date(ms).getUTCDay() + 1;
+      return { pineDay, curMin: hr * 60 + mn };
+    };
+  } catch {
+    return (ms: number) => {
+      const d = new Date(ms);
+      return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
+    };
+  }
+}
+
+function isTimestampInPineSession(
+  ms: number,
+  segments: ParsedSessionSegment[],
+  extractLocal: (ms: number) => { pineDay: number; curMin: number }
+): boolean {
+  if (segments.length === 0) return false;
+  const { pineDay, curMin } = extractLocal(ms);
+  const prevPineDay = pineDay === 1 ? 7 : pineDay - 1;
+  for (const seg of segments) {
+    if (seg.startMin === seg.endMin) {
+      if (seg.days.has(pineDay)) return true;
+    } else if (seg.startMin < seg.endMin) {
+      if (seg.days.has(pineDay) && curMin >= seg.startMin && curMin < seg.endMin) return true;
+    } else {
+      // Overnight session (e.g. 2200-0600)
+      if ((seg.days.has(pineDay) && curMin >= seg.startMin) || (seg.days.has(prevPineDay) && curMin < seg.endMin)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 const KNOWN_FOREX_PAIRS = new Set([
   'EURUSD', 'GBPUSD', 'USDJPY', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD',
   'EURJPY', 'GBPJPY', 'EURGBP', 'AUDJPY', 'CADJPY', 'CHFJPY', 'NZDJPY',
@@ -1654,9 +1931,15 @@ function extractInputDef(
   const titleStr = typeof evalLiteral(titleExpr) === 'string' ? String(evalLiteral(titleExpr)) : id;
   const groupRaw = evalLiteral(call.namedArgs.group);
   const group = typeof groupRaw === 'string' && groupRaw.trim() ? groupRaw.trim() : undefined;
+  const inlineRaw = evalLiteral(call.namedArgs.inline);
+  const inline = typeof inlineRaw === 'string' && inlineRaw.trim() ? inlineRaw.trim() : undefined;
   const tooltipRaw = evalLiteral(call.namedArgs.tooltip);
   const tooltip = typeof tooltipRaw === 'string' && tooltipRaw.trim() ? tooltipRaw.trim() : undefined;
-  const extra = { ...(group ? { group } : {}), ...(tooltip ? { tooltip } : {}) };
+  const extra = {
+    ...(group ? { group } : {}),
+    ...(inline ? { inline } : {}),
+    ...(tooltip ? { tooltip } : {}),
+  };
 
   if (n === 'input.int') {
     return {
@@ -1708,6 +1991,15 @@ function extractInputDef(
       title: titleStr,
       type: 'color',
       defaultValue: typeof defVal === 'string' ? defVal : '#2962FF',
+      ...extra,
+    };
+  }
+  if (n === 'input.session') {
+    return {
+      id,
+      title: titleStr,
+      type: 'string',
+      defaultValue: typeof defVal === 'string' ? defVal : '0900-1700',
       ...extra,
     };
   }
@@ -1946,6 +2238,7 @@ export function executePineScript(
   const alertConditionMap = new Map<string, PineAlertConditionOutput>();
   const alertCalls: PineAlertCallOutput[] = [];
   const fills: PineFillOutput[] = [];
+  const bgColorMap = new Map<string, PineBgColorOutput>();
   const plotHandles = new Map<string, { time: number; value: number }[]>();
   const hlineHandles = new Map<string, number>();
   const tableStore = new Map<
@@ -1989,6 +2282,7 @@ export function executePineScript(
     alertConditions: [],
     alertCalls: [],
     fills,
+    bgcolors: [],
     tables: [],
     precision,
   });
@@ -1999,20 +2293,23 @@ export function executePineScript(
       return emptyErr('Script is empty');
     }
     const { stmts } = parseStatements(lines, 0, 0);
-    const N = candles.length;
+    let curCandles = candles;
+    let curN = curCandles.length;
+    const N = curN;
 
-    const opens = candles.map((c) => c.open);
-    const highs = candles.map((c) => c.high);
-    const lows = candles.map((c) => c.low);
-    const closes = candles.map((c) => c.close);
-    const volumes = candles.map((c) => c.volume);
-    const times = candles.map((c) => c.time);
-    const timesMs = candles.map((c) => (c.time < 1e12 ? c.time * 1000 : c.time));
-    const barIndices = candles.map((_, i) => i);
-    const hl2 = candles.map((c) => (c.high + c.low) / 2);
-    const hlc3 = candles.map((c) => (c.high + c.low + c.close) / 3);
-    const ohlc4 = candles.map((c) => (c.open + c.high + c.low + c.close) / 4);
-    const hlcc4 = candles.map((c) => (c.high + c.low + 2 * c.close) / 4);
+    let opens = curCandles.map((c) => c.open);
+    let highs = curCandles.map((c) => c.high);
+    let lows = curCandles.map((c) => c.low);
+    let closes = curCandles.map((c) => c.close);
+    let volumes = curCandles.map((c) => c.volume);
+    let times = curCandles.map((c) => c.time);
+    let timesMs = curCandles.map((c) => (c.time < 1e12 ? c.time * 1000 : c.time));
+    let barIndices = curCandles.map((_, i) => i);
+    let hl2 = curCandles.map((c) => (c.high + c.low) / 2);
+    let hlc3 = curCandles.map((c) => (c.high + c.low + c.close) / 3);
+    let ohlc4 = curCandles.map((c) => (c.open + c.high + c.low + c.close) / 4);
+    let hlcc4 = curCandles.map((c) => (c.high + c.low + 2 * c.close) / 4);
+    const sourceInputVars = new Map<string, string>();
 
     const tfInfo = parseIntervalInfo(context?.interval, candles);
     const symInfo = parseSyminfo(context?.symbol, candles);
@@ -2358,6 +2655,7 @@ export function executePineScript(
         const override = inputOverrides?.[key];
         if (def?.type === 'source') {
           const srcName = typeof override === 'string' ? override : String(def.defaultValue);
+          if (assignTarget) sourceInputVars.set(assignTarget, srcName);
           const arr = sourceByName(srcName);
           return barIdx !== null ? arr[barIdx] : arr;
         }
@@ -2371,8 +2669,8 @@ export function executePineScript(
         const cVal = arg(0, 'color');
         const tVal = arg(1, 'transp');
         if (barIdx === null && (isArraySeries(cVal) || isArraySeries(tVal))) {
-          const ca = asStrArray(cVal, N, '#2962FF');
-          const ta = asNumArray(tVal, N);
+          const ca = asStrArray(cVal, curN, '#2962FF');
+          const ta = asNumArray(tVal, curN);
           return ca.map((c, i) => applyColorTransparency(c, Number.isFinite(ta[i]) ? ta[i] : 0));
         }
         return applyColorTransparency(String(cVal ?? '#2962FF'), toNum(tVal ?? 0) || 0);
@@ -2390,10 +2688,10 @@ export function executePineScript(
           barIdx === null &&
           (isArraySeries(rVal) || isArraySeries(gVal) || isArraySeries(bVal) || isArraySeries(tVal))
         ) {
-          const ra = asNumArray(rVal, N);
-          const ga = asNumArray(gVal, N);
-          const ba = asNumArray(bVal, N);
-          const ta = asNumArray(tVal, N);
+          const ra = asNumArray(rVal, curN);
+          const ga = asNumArray(gVal, curN);
+          const ba = asNumArray(bVal, curN);
+          const ta = asNumArray(tVal, curN);
           return barIndices.map((_, i) => makeRgb(ra[i], ga[i], ba[i], ta[i]));
         }
         return makeRgb(toNum(rVal), toNum(gVal), toNum(bVal), toNum(tVal));
@@ -2404,8 +2702,8 @@ export function executePineScript(
         const x = arg(0);
         const rep = arg(1) ?? 0;
         if (barIdx === null && (isArraySeries(x) || isArraySeries(rep))) {
-          const xa = asAnyArray(x, N);
-          const ra = asAnyArray(rep, N);
+          const xa = asAnyArray(x, curN);
+          const ra = asAnyArray(rep, curN);
           return xa.map((v, i) => (isNaVal(v) ? ra[i] : v));
         }
         return isNaVal(x) ? rep : x;
@@ -2414,6 +2712,40 @@ export function executePineScript(
         const x = arg(0);
         if (barIdx === null && isArraySeries(x)) return x.map((v) => isNaVal(v));
         return isNaVal(x);
+      }
+
+      // time(timeframe, session, timezone) & time_close(...)
+      if (name === 'time' || name === 'time_close') {
+        const isClose = name === 'time_close';
+        const pickStr = (v: Val): string => {
+          const s = isArraySeries(v) ? v[barIdx ?? v.length - 1] : v;
+          return s === null || s === undefined ? '' : String(s);
+        };
+        const tfStr = call.posArgs.length >= 1 || 'timeframe' in call.namedArgs ? pickStr(arg(0, 'timeframe')) : '';
+        const sessStr = call.posArgs.length >= 2 || 'session' in call.namedArgs ? pickStr(arg(1, 'session')) : '';
+        const tzStr = call.posArgs.length >= 3 || 'timezone' in call.namedArgs ? pickStr(arg(2, 'timezone')) : 'UTC';
+
+        const tfTrim = tfStr.trim();
+        const useCustomTf = tfTrim.length > 0 && tfTrim !== tfInfo.period;
+        const targetSec = useCustomTf ? normalizePineTimeframeToInterval(tfTrim).seconds : tfInfo.seconds;
+        const segments = sessStr.trim() ? parsePineSessionSpec(sessStr) : null;
+        const extractLocal = segments ? makePineTimezoneExtractor(tzStr) : null;
+
+        const evalAt = (i: number): number | null => {
+          const sec = times[i];
+          if (!Number.isFinite(sec)) return null;
+          const baseMs = useCustomTf
+            ? Math.floor(sec / targetSec) * targetSec * 1000
+            : timesMs[i];
+          const outMs = isClose ? baseMs + targetSec * 1000 : baseMs;
+          if (segments && extractLocal) {
+            return isTimestampInPineSession(timesMs[i], segments, extractLocal) ? outMs : null;
+          }
+          return outMs;
+        };
+
+        if (barIdx !== null) return evalAt(barIdx);
+        return barIndices.map((_, i) => evalAt(i));
       }
 
       // timestamp(...) -> Unix ms (Pine Script v5 standard)
@@ -2531,8 +2863,8 @@ export function executePineScript(
           const srcV = arg(0, 'source');
           const subV = arg(1, 'str');
           if (barIdx === null && (isArraySeries(srcV) || isArraySeries(subV))) {
-            const sa = asAnyArray(srcV, N);
-            const sb = asAnyArray(subV, N);
+            const sa = asAnyArray(srcV, curN);
+            const sb = asAnyArray(subV, curN);
             return barIndices.map((_, i) => String(sa[i] ?? '').includes(String(sb[i] ?? '')));
           }
           return String(srcV ?? '').includes(String(subV ?? ''));
@@ -2573,7 +2905,7 @@ export function executePineScript(
         const e = key && key in call.namedArgs ? call.namedArgs[key] : call.posArgs[pos];
         if (!e) return fallback ?? closes;
         const full = evalExpr(e, null);
-        return asNumArray(full, N);
+        return asNumArray(full, curN);
       };
       const intArg = (pos: number, key?: string, fallback = 14): number => {
         const e = key && key in call.namedArgs ? call.namedArgs[key] : call.posArgs[pos];
@@ -2622,8 +2954,8 @@ export function executePineScript(
           const len = hasSrc ? intArg(1, 'length', 14) : intArg(0, 'length', 14);
           return wrapSeries(lowestValues(s, len));
         }
-        if (fn === 'tr') return wrapSeries(trValues(candles));
-        if (fn === 'atr') return wrapSeries(atrValues(candles, intArg(0, 'length', 14)));
+        if (fn === 'tr') return wrapSeries(trValues(curCandles));
+        if (fn === 'atr') return wrapSeries(atrValues(curCandles, intArg(0, 'length', 14)));
         if (fn === 'cci') return wrapSeries(cciValues(numArrArg(0, 'source', hlc3), intArg(1, 'length', 20)));
         if (fn === 'roc') {
           const s = numArrArg(0, 'source');
@@ -2658,7 +2990,7 @@ export function executePineScript(
         }
         if (fn === 'vwap') {
           let curDay = -1, tpv = 0, cv = 0;
-          const out = candles.map((c) => {
+          const out = curCandles.map((c) => {
             const d = Math.floor(c.time / 86400);
             if (d !== curDay) { curDay = d; tpv = 0; cv = 0; }
             tpv += ((c.high + c.low + c.close) / 3) * c.volume;
@@ -2670,15 +3002,15 @@ export function executePineScript(
         if (fn === 'mfi') {
           const s = numArrArg(0, 'series', hlc3);
           const len = intArg(1, 'length', 14);
-          const pos = new Array<number>(N).fill(0);
-          const neg = new Array<number>(N).fill(0);
-          for (let i = 1; i < N; i++) {
+          const pos = new Array<number>(curN).fill(0);
+          const neg = new Array<number>(curN).fill(0);
+          for (let i = 1; i < curN; i++) {
             const mf = s[i] * volumes[i];
             if (s[i] > s[i - 1]) pos[i] = mf;
             else if (s[i] < s[i - 1]) neg[i] = mf;
           }
-          const out = new Array<number>(N).fill(NaN);
-          for (let i = len; i < N; i++) {
+          const out = new Array<number>(curN).fill(NaN);
+          for (let i = len; i < curN; i++) {
             let sp = 0, sn = 0;
             for (let j = i - len + 1; j <= i; j++) { sp += pos[j]; sn += neg[j]; }
             out[i] = sn === 0 ? 100 : 100 - 100 / (1 + sp / sn);
@@ -2690,8 +3022,8 @@ export function executePineScript(
           const h = numArrArg(1, 'high', highs);
           const l = numArrArg(2, 'low', lows);
           const len = intArg(3, 'length', 14);
-          const out = new Array<number>(N).fill(NaN);
-          for (let i = len - 1; i < N; i++) {
+          const out = new Array<number>(curN).fill(NaN);
+          for (let i = len - 1; i < curN; i++) {
             let hi = -Infinity, lo = Infinity;
             for (let j = i - len + 1; j <= i; j++) {
               if (h[j] > hi) hi = h[j];
@@ -2743,22 +3075,22 @@ export function executePineScript(
           }));
         }
         if (fn === 'barssince') {
-          const cond = asBoolArray(evalExpr(call.posArgs[0], null), N);
-          const out = new Array<number>(N).fill(NaN);
+          const cond = asBoolArray(evalExpr(call.posArgs[0], null), curN);
+          const out = new Array<number>(curN).fill(NaN);
           let last = -1;
-          for (let i = 0; i < N; i++) {
+          for (let i = 0; i < curN; i++) {
             if (cond[i]) last = i;
             if (last >= 0) out[i] = i - last;
           }
           return wrapSeries(out);
         }
         if (fn === 'valuewhen') {
-          const cond = asBoolArray(evalExpr(call.posArgs[0], null), N);
+          const cond = asBoolArray(evalExpr(call.posArgs[0], null), curN);
           const s = numArrArg(1);
           const occ = Math.max(0, Math.floor(floatArg(2, undefined, 0)));
           const hist: number[] = [];
-          const out = new Array<number>(N).fill(NaN);
-          for (let i = 0; i < N; i++) {
+          const out = new Array<number>(curN).fill(NaN);
+          for (let i = 0; i < curN; i++) {
             if (cond[i]) hist.push(s[i]);
             if (hist.length > occ) out[i] = hist[hist.length - 1 - occ];
           }
@@ -2770,8 +3102,8 @@ export function executePineScript(
           const s = hasSrc ? numArrArg(0) : isHigh ? highs : lows;
           const left = hasSrc ? intArg(1, undefined, 5) : intArg(0, undefined, 5);
           const right = hasSrc ? intArg(2, undefined, 5) : intArg(1, undefined, 5);
-          const out = new Array<number>(N).fill(NaN);
-          for (let i = left + right; i < N; i++) {
+          const out = new Array<number>(curN).fill(NaN);
+          for (let i = left + right; i < curN; i++) {
             const cIdx = i - right;
             const cv = s[cIdx];
             if (!Number.isFinite(cv)) continue;
@@ -2812,7 +3144,7 @@ export function executePineScript(
           const len = intArg(1, 'length', 20);
           const mult = floatArg(2, 'mult', 1.5);
           const basis = emaValues(s, len);
-          const r = atrValues(candles, len);
+          const r = atrValues(curCandles, len);
           const upper = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(r[i]) ? m + mult * r[i] : NaN));
           const lower = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(r[i]) ? m - mult * r[i] : NaN));
           return [basis, upper, lower];
@@ -2820,20 +3152,20 @@ export function executePineScript(
         if (fn === 'supertrend') {
           const factor = floatArg(0, 'factor', 3);
           const atrPeriod = intArg(1, 'atrPeriod', 10);
-          return supertrendArrays(candles, factor, atrPeriod);
+          return supertrendArrays(curCandles, factor, atrPeriod);
         }
         if (fn === 'dmi') {
           const len = intArg(0, 'diLength', 14);
           const adxSmooth = intArg(1, 'adxSmoothing', 14);
-          const plusDM = new Array<number>(N).fill(NaN);
-          const minusDM = new Array<number>(N).fill(NaN);
-          for (let i = 1; i < N; i++) {
+          const plusDM = new Array<number>(curN).fill(NaN);
+          const minusDM = new Array<number>(curN).fill(NaN);
+          for (let i = 1; i < curN; i++) {
             const up = highs[i] - highs[i - 1];
             const dn = lows[i - 1] - lows[i];
             plusDM[i] = up > dn && up > 0 ? up : 0;
             minusDM[i] = dn > up && dn > 0 ? dn : 0;
           }
-          const sTR = rmaValues(trValues(candles), len);
+          const sTR = rmaValues(trValues(curCandles), len);
           const sp = rmaValues(plusDM, len);
           const sm = rmaValues(minusDM, len);
           const pDI = sTR.map((v, i) => (v > 0 ? (100 * sp[i]) / v : NaN));
@@ -2851,8 +3183,8 @@ export function executePineScript(
         if (mfn === 'sum') {
           const s = numArrArg(0);
           const len = intArg(1, undefined, 10);
-          const out = new Array<number>(N).fill(NaN);
-          for (let i = len - 1; i < N; i++) {
+          const out = new Array<number>(curN).fill(NaN);
+          for (let i = len - 1; i < curN; i++) {
             let acc = 0;
             for (let j = i - len + 1; j <= i; j++) acc += Number.isFinite(s[j]) ? s[j] : 0;
             out[i] = acc;
@@ -2878,7 +3210,7 @@ export function executePineScript(
           }
         };
         if (anySeries) {
-          const arrs = evalVals.map((v) => asNumArray(v, N));
+          const arrs = evalVals.map((v) => asNumArray(v, curN));
           return barIndices.map((_, i) => applyMath(arrs.map((a) => a[i])));
         }
         return applyMath(evalVals.map((v) => toNum(v)));
@@ -2887,6 +3219,10 @@ export function executePineScript(
       // User-defined function (supports single-line & multi-line bodies)
       if (name in userFuncs) {
         const uf = userFuncs[name];
+        const argVals = uf.params.map((pn, k) => {
+          const argExpr = pn in call.namedArgs ? call.namedArgs[pn] : call.posArgs[k];
+          return argExpr ? evalExpr(argExpr, barIdx) : null;
+        });
         const saved: Record<string, { had: boolean; val: Val }> = {};
         const localNames = new Set<string>(uf.params);
         collectAssignedNames(uf.body, localNames);
@@ -2894,9 +3230,7 @@ export function executePineScript(
           saved[ln] = { had: ln in env, val: env[ln] };
         });
         for (let k = 0; k < uf.params.length; k++) {
-          const pn = uf.params[k];
-          const argExpr = pn in call.namedArgs ? call.namedArgs[pn] : call.posArgs[k];
-          env[pn] = argExpr ? evalExpr(argExpr, barIdx) : null;
+          env[uf.params[k]] = argVals[k];
         }
         try {
           return evalStmtList(uf.body, barIdx);
@@ -3544,12 +3878,192 @@ export function executePineScript(
         return currencyRate(fromS, toS);
       }
 
-      // request.security(symbol, timeframe, expression, ...)
-      if (name === 'request.security') {
+      // Output: bgcolor(color, offset, editable, show_last, title, display)
+      if (name === 'bgcolor') {
+        const dispExpr = call.namedArgs.display;
+        const dispRaw = dispExpr ? evalExpr(dispExpr, barIdx) : 'display.all';
+        if (dispRaw === 'display.none') return null;
+        if (isArraySeries(dispRaw) && dispRaw.every((d) => d === 'display.none')) return null;
+
+        const colorExpr = call.namedArgs.color ?? call.posArgs[0];
+        if (!colorExpr) return null;
+        const titleExpr = call.namedArgs.title ?? call.posArgs[4];
+        const offsetExpr = call.namedArgs.offset ?? call.posArgs[1];
+        const bgTitleRaw = titleExpr ? evalExpr(titleExpr, barIdx) : undefined;
+        const bgTitle =
+          typeof bgTitleRaw === 'string' && bgTitleRaw.trim()
+            ? bgTitleRaw.trim()
+            : isArraySeries(bgTitleRaw) && typeof bgTitleRaw[0] === 'string'
+            ? bgTitleRaw[0]
+            : 'Background';
+        const offRaw = offsetExpr ? evalExpr(offsetExpr, barIdx) : 0;
+        const off = Math.round(toNum(isArraySeries(offRaw) ? offRaw[offRaw.length - 1] : offRaw) || 0);
+
+        const siteKey = `${call.line}:${bgTitle}`;
+        let entry = bgColorMap.get(siteKey);
+        if (!entry) {
+          entry = { title: bgTitle, bars: [] };
+          bgColorMap.set(siteKey, entry);
+        }
+
+        if (barIdx !== null) {
+          const c = evalExpr(colorExpr, barIdx);
+          const tIdx = barIdx + off;
+          if (!isTransparentColor(c) && tIdx >= 0 && tIdx < curN) {
+            entry.bars.push({ time: times[tIdx], color: String(c) });
+          }
+        } else {
+          const cRaw = evalExpr(colorExpr, null);
+          const dispArr = isArraySeries(dispRaw) ? dispRaw : null;
+          for (let i = 0; i < curN; i++) {
+            if (dispArr && dispArr[i] === 'display.none') continue;
+            const c = isArraySeries(cRaw) ? cRaw[i] : cRaw;
+            const tIdx = i + off;
+            if (!isTransparentColor(c) && tIdx >= 0 && tIdx < curN) {
+              entry.bars.push({ time: times[tIdx], color: String(c) });
+            }
+          }
+        }
+        return null;
+      }
+
+      // request.security(symbol, timeframe, expression, ...) & v4 security(...)
+      if (name === 'request.security' || name === 'security') {
         if (call.posArgs[0]) ev(call.posArgs[0]);
-        if (call.posArgs[1]) ev(call.posArgs[1]);
+        const tfExpr = call.namedArgs.timeframe ?? call.posArgs[1];
         const exprArg = call.namedArgs.expression ?? call.posArgs[2];
         if (!exprArg) return null;
+
+        const tfVal = tfExpr ? evalExpr(tfExpr, barIdx) : '';
+        const tfStr = String(isArraySeries(tfVal) ? tfVal[tfVal.length - 1] : (tfVal ?? ''));
+        const { interval: reqInterval, seconds: reqSec } = normalizePineTimeframeToInterval(tfStr);
+        const isDifferentTf =
+          tfStr.trim().length > 0 &&
+          (reqSec !== tfInfo.seconds ||
+            Boolean(reqInterval && context?.interval && reqInterval !== context.interval));
+
+        if (isDifferentTf && curCandles.length > 0) {
+          let htfCandles = reqInterval ? context?.mtfCandles?.[reqInterval] : undefined;
+          if ((!htfCandles || htfCandles.length === 0) && reqSec > tfInfo.seconds) {
+            htfCandles = resampleCandlesToTimeframe(curCandles, reqSec);
+          }
+          if (htfCandles && htfCandles.length > 0) {
+            const evalExprOnCandles = (ex: Expr, target: Candle[]): Val => {
+              const prevCandles = curCandles;
+              const prevN = curN;
+              const prevOpens = opens;
+              const prevHighs = highs;
+              const prevLows = lows;
+              const prevCloses = closes;
+              const prevVolumes = volumes;
+              const prevTimes = times;
+              const prevTimesMs = timesMs;
+              const prevBarIndices = barIndices;
+              const prevHl2 = hl2;
+              const prevHlc3 = hlc3;
+              const prevOhlc4 = ohlc4;
+              const prevHlcc4 = hlcc4;
+              const savedEnv: Record<string, { had: boolean; val: Val }> = {};
+              const envKeys = [
+                'open', 'high', 'low', 'close', 'volume', 'time', 'bar_index',
+                'hl2', 'hlc3', 'ohlc4', 'hlcc4',
+                ...Array.from(sourceInputVars.keys()),
+              ];
+              for (const k of envKeys) savedEnv[k] = { had: k in env, val: env[k] };
+
+              curCandles = target;
+              curN = target.length;
+              opens = target.map((c) => c.open);
+              highs = target.map((c) => c.high);
+              lows = target.map((c) => c.low);
+              closes = target.map((c) => c.close);
+              volumes = target.map((c) => c.volume);
+              times = target.map((c) => c.time);
+              timesMs = target.map((c) => (c.time < 1e12 ? c.time * 1000 : c.time));
+              barIndices = target.map((_, i) => i);
+              hl2 = target.map((c) => (c.high + c.low) / 2);
+              hlc3 = target.map((c) => (c.high + c.low + c.close) / 3);
+              ohlc4 = target.map((c) => (c.open + c.high + c.low + c.close) / 4);
+              hlcc4 = target.map((c) => (c.high + c.low + 2 * c.close) / 4);
+
+              env.open = opens;
+              env.high = highs;
+              env.low = lows;
+              env.close = closes;
+              env.volume = volumes;
+              env.time = timesMs;
+              env.bar_index = barIndices;
+              env.hl2 = hl2;
+              env.hlc3 = hlc3;
+              env.ohlc4 = ohlc4;
+              env.hlcc4 = hlcc4;
+              sourceInputVars.forEach((srcName, varName) => {
+                env[varName] = sourceByName(srcName);
+              });
+
+              try {
+                return evalExpr(ex, null);
+              } finally {
+                curCandles = prevCandles;
+                curN = prevN;
+                opens = prevOpens;
+                highs = prevHighs;
+                lows = prevLows;
+                closes = prevCloses;
+                volumes = prevVolumes;
+                times = prevTimes;
+                timesMs = prevTimesMs;
+                barIndices = prevBarIndices;
+                hl2 = prevHl2;
+                hlc3 = prevHlc3;
+                ohlc4 = prevOhlc4;
+                hlcc4 = prevHlcc4;
+                for (const k of envKeys) {
+                  if (savedEnv[k].had) env[k] = savedEnv[k].val;
+                  else delete env[k];
+                }
+              }
+            };
+
+            const alignSeries = (htfVal: Val): Val => {
+              if (!isArraySeries(htfVal)) return htfVal;
+              const aligned = new Array<Val>(curN);
+              let j = 0;
+              const hLen = htfCandles!.length;
+              for (let i = 0; i < curN; i++) {
+                const barEnd = i + 1 < curN ? times[i + 1] : Infinity;
+                while (j + 1 < hLen && htfCandles![j + 1].time < barEnd) {
+                  j++;
+                }
+                if (htfCandles![j].time < barEnd) {
+                  aligned[i] = htfVal[j] ?? null;
+                } else {
+                  aligned[i] = null;
+                }
+              }
+              return aligned;
+            };
+
+            const rawRes = evalExprOnCandles(exprArg, htfCandles);
+            const isTuple =
+              exprArg.kind === 'array' ||
+              (Array.isArray(rawRes) && (rawRes.length !== htfCandles.length || rawRes.some(Array.isArray)));
+
+            if (isTuple && Array.isArray(rawRes)) {
+              const alignedTuple = rawRes.map((el) => alignSeries(el));
+              if (barIdx !== null) {
+                return alignedTuple.map((el) => (isArraySeries(el) ? (el[barIdx] ?? null) : el));
+              }
+              return alignedTuple;
+            }
+            const aligned = alignSeries(rawRes);
+            if (barIdx !== null) {
+              return isArraySeries(aligned) ? (aligned[barIdx] ?? null) : aligned;
+            }
+            return aligned;
+          }
+        }
+
         return evalExpr(exprArg, barIdx);
       }
 
@@ -3679,7 +4193,7 @@ export function executePineScript(
 
       // Gracefully ignore unsupported visual functions
       if (
-        ['bgcolor', 'barcolor', 'hline', 'max_bars_back', 'label.new', 'line.new'].includes(name) ||
+        ['barcolor', 'hline', 'max_bars_back', 'label.new', 'line.new'].includes(name) ||
         name.startsWith('table.') ||
         name.startsWith('box.') ||
         name.startsWith('label.') ||
@@ -3715,8 +4229,8 @@ export function executePineScript(
           const l = evalExpr(e.left, barIdx);
           const r = evalExpr(e.right, barIdx);
           if (barIdx === null && (isArraySeries(l) || isArraySeries(r))) {
-            const out = new Array<Val>(N);
-            for (let i = 0; i < N; i++) {
+            const out = new Array<Val>(curN);
+            for (let i = 0; i < curN; i++) {
               out[i] = evalBinaryScalar(e.op, getAt(l, i), getAt(r, i));
             }
             return out;
@@ -3733,8 +4247,8 @@ export function executePineScript(
           const t = evalExpr(e.thenE, null);
           const f = evalExpr(e.elseE, null);
           if (isArraySeries(c) || isArraySeries(t) || isArraySeries(f)) {
-            const out = new Array<Val>(N);
-            for (let i = 0; i < N; i++) {
+            const out = new Array<Val>(curN);
+            for (let i = 0; i < curN; i++) {
               out[i] = toBool(getAt(c, i)) ? getAt(t, i) : getAt(f, i);
             }
             return out;
@@ -3753,9 +4267,9 @@ export function executePineScript(
             }
             return evalExpr(e.target, targetIdx);
           }
-          const arr = asAnyArray(evalExpr(e.target, null), N);
-          const out = new Array<Val>(N);
-          for (let i = 0; i < N; i++) {
+          const arr = asAnyArray(evalExpr(e.target, null), curN);
+          const out = new Array<Val>(curN);
+          for (let i = 0; i < curN; i++) {
             out[i] = i - off >= 0 ? arr[i - off] : null;
           }
           return out;
@@ -4147,7 +4661,10 @@ export function executePineScript(
           const names = new Set<string>();
           collectAssignedNames(block, names);
           names.forEach((nm) => {
-            if (!isArraySeries(env[nm])) env[nm] = new Array<Val>(N).fill(null);
+            if (!isArraySeries(env[nm])) {
+              const initVal = nm in env ? env[nm] : null;
+              env[nm] = new Array<Val>(N).fill(initVal);
+            }
           });
           const hasStrat = stmtHasStrategyOps(block);
           if (hasStrat) inStrategyBarLoop = true;
@@ -4303,6 +4820,7 @@ export function executePineScript(
       alertConditions: Array.from(alertConditionMap.values()),
       alertCalls,
       fills,
+      bgcolors: Array.from(bgColorMap.values()).filter((b) => b.bars.length > 0),
       tables,
       precision,
       strategySummary,

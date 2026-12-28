@@ -15,8 +15,13 @@ import {
   PINE_TEMPLATES,
 } from '../../constants/pineTemplates';
 import { useTradeStore } from '../../store/useTradeStore';
+import type { Candle, Interval } from '../../types/trading';
 import { getSymbolCandles } from '../../utils/activeCandlesRegistry';
-import { executePineScript, parsePineHeader } from '../../utils/pineEngine';
+import {
+  executePineScript,
+  extractRequestedTimeframes,
+  parsePineHeader,
+} from '../../utils/pineEngine';
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -267,9 +272,16 @@ export const PineEditorPanel: React.FC = () => {
 
   const handleAddToChart = () => {
     const candles = getSymbolCandles(activePane.symbol, activePane.interval)?.candles ?? [];
+    const reqTfs = extractRequestedTimeframes(pineDraftCode);
+    const mtfCandles: Record<string, Candle[]> = {};
+    for (const tf of reqTfs) {
+      const cached = getSymbolCandles(activePane.symbol, tf as Interval)?.candles;
+      if (cached && cached.length > 0) mtfCandles[tf] = cached;
+    }
     const result = executePineScript(pineDraftCode, candles, undefined, undefined, {
       symbol: activePane.symbol,
       interval: activePane.interval,
+      mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
     });
     if (!result.ok) {
       setLastCompiledIsStrategy(false);
@@ -299,6 +311,7 @@ export const PineEditorPanel: React.FC = () => {
     if (result.plots.length > 0) summaryParts.push(`${result.plots.length} plot(s)`);
     if (result.hlines.length > 0) summaryParts.push(`${result.hlines.length} hline(s)`);
     if (result.markers.length > 0) summaryParts.push(`${result.markers.length} marker(s)`);
+    if (result.bgcolors.length > 0) summaryParts.push(`${result.bgcolors.length} bgcolor(s)`);
     const paneNote = result.overlay ? 'Overlay' : 'Sub-pane';
 
     let msg = `Compiled "${saved.name}" — ${summaryParts.join(', ') || '0 outputs'} · ${paneNote}`;

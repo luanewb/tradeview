@@ -4,6 +4,7 @@ import type {
   IPrimitivePaneView,
   ISeriesApi,
   ISeriesPrimitive,
+  Logical,
   PrimitivePaneViewZOrder,
   SeriesAttachedParameter,
   SeriesType,
@@ -11,16 +12,20 @@ import type {
 } from 'lightweight-charts';
 import type { PineFillOutput } from '../../utils/pineEngine';
 
+export type IndicatorPrimitiveFill =
+  | PineFillOutput
+  | { kind: 'bgcolor'; bars: { time: number; color: string }[]; title?: string };
+
 type CanvasRenderTarget = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
 export class IndicatorFillsPrimitive implements ISeriesPrimitive<Time> {
   private chart: IChartApi | null = null;
   private series: ISeriesApi<SeriesType> | null = null;
   private requestUpdate: (() => void) | null = null;
-  private fills: PineFillOutput[] = [];
+  private fills: IndicatorPrimitiveFill[] = [];
   private paneView: IPrimitivePaneView;
 
-  constructor(fills: PineFillOutput[] = []) {
+  constructor(fills: IndicatorPrimitiveFill[] = []) {
     this.fills = fills;
     this.paneView = {
       zOrder: (): PrimitivePaneViewZOrder => 'bottom',
@@ -42,7 +47,7 @@ export class IndicatorFillsPrimitive implements ISeriesPrimitive<Time> {
     this.requestUpdate = null;
   }
 
-  updateFills(fills: PineFillOutput[]): void {
+  updateFills(fills: IndicatorPrimitiveFill[]): void {
     this.fills = fills;
     this.requestUpdate?.();
   }
@@ -63,6 +68,61 @@ export class IndicatorFillsPrimitive implements ISeriesPrimitive<Time> {
       if (w <= 0 || h <= 0) return;
 
       for (const fill of this.fills) {
+        if (fill.kind === 'bgcolor') {
+          if (fill.bars.length === 0) continue;
+          const c0 = timeScale.logicalToCoordinate(0 as Logical);
+          const c1 = timeScale.logicalToCoordinate(1 as Logical);
+          const barSpacing =
+            c0 !== null && c1 !== null && Math.abs(Number(c1) - Number(c0)) > 0
+              ? Math.abs(Number(c1) - Number(c0))
+              : Number(timeScale.options().barSpacing) || 7;
+          const halfBar = barSpacing / 2;
+          const maxGap = barSpacing * 1.5;
+
+          const visibleBars: { x: number; color: string }[] = [];
+          for (let i = 0; i < fill.bars.length; i++) {
+            const b = fill.bars[i];
+            const xRaw = timeScale.timeToCoordinate(b.time as Time);
+            if (xRaw === null) continue;
+            const x = Number(xRaw);
+            if (!Number.isFinite(x)) continue;
+            if (x + halfBar < 0 || x - halfBar > w) continue;
+            visibleBars.push({ x, color: b.color });
+          }
+          if (visibleBars.length === 0) continue;
+          visibleBars.sort((a, b) => a.x - b.x);
+
+          ctx.save();
+          let spanStart = visibleBars[0].x;
+          let spanEnd = visibleBars[0].x;
+          let spanColor = visibleBars[0].color;
+
+          const flushSpan = () => {
+            const left = Math.max(0, Math.floor(spanStart - halfBar));
+            const right = Math.min(w, Math.ceil(spanEnd + halfBar));
+            const spanW = right - left;
+            if (spanW > 0) {
+              ctx.fillStyle = spanColor;
+              ctx.fillRect(left, 0, spanW, h);
+            }
+          };
+
+          for (let i = 1; i < visibleBars.length; i++) {
+            const cur = visibleBars[i];
+            if (cur.color === spanColor && Math.abs(cur.x - spanEnd) <= maxGap) {
+              spanEnd = cur.x;
+            } else {
+              flushSpan();
+              spanStart = cur.x;
+              spanEnd = cur.x;
+              spanColor = cur.color;
+            }
+          }
+          flushSpan();
+          ctx.restore();
+          continue;
+        }
+
         if (fill.kind === 'hline') {
           const y1Raw = series.priceToCoordinate(fill.price1);
           const y2Raw = series.priceToCoordinate(fill.price2);
