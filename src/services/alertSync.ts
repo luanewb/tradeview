@@ -46,6 +46,7 @@ export function buildAlertSyncPacket(userIdOverride?: string | null): AlertSyncP
     alertLogSort: s.alertLogSort,
     alertStatusFilter: s.alertStatusFilter,
     alertCurrentSymbolOnly: s.alertCurrentSymbolOnly,
+    alertNotificationDefaults: s.alertNotificationDefaults,
     alertsUpdatedAt: s.alertsUpdatedAt,
     senderId: TAB_CLIENT_ID,
     userId,
@@ -155,6 +156,7 @@ export function sendAlertPatchToServer(): Promise<boolean> {
         alertLogSort: packet.alertLogSort,
         alertStatusFilter: packet.alertStatusFilter,
         alertCurrentSymbolOnly: packet.alertCurrentSymbolOnly,
+        alertNotificationDefaults: packet.alertNotificationDefaults,
         alertsUpdatedAt: packet.alertsUpdatedAt,
         clientId: TAB_CLIENT_ID,
       });
@@ -225,6 +227,7 @@ export function flushPendingAlertPatch(): void {
     alertLogSort: packet.alertLogSort,
     alertStatusFilter: packet.alertStatusFilter,
     alertCurrentSymbolOnly: packet.alertCurrentSymbolOnly,
+    alertNotificationDefaults: packet.alertNotificationDefaults,
     alertsUpdatedAt: packet.alertsUpdatedAt,
     clientId: TAB_CLIENT_ID,
   });
@@ -287,6 +290,7 @@ function handleSsePayload(rawData: string, userId: string): void {
         alertLogSort: candidate.alertLogSort,
         alertStatusFilter: candidate.alertStatusFilter,
         alertCurrentSymbolOnly: candidate.alertCurrentSymbolOnly,
+        alertNotificationDefaults: candidate.alertNotificationDefaults,
         alertsUpdatedAt: candidate.alertsUpdatedAt ?? 0,
         senderId: parsed.senderId || 'server',
         userId: parsed.userId !== undefined ? parsed.userId : userId,

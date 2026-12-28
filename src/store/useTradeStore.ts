@@ -27,6 +27,7 @@ import type {
   AlertLogEntry,
   AlertLogSortKey,
   AlertNotification,
+  AlertNotificationsConfig,
   AlertPopupItem,
   AlertsPanelTab,
   AlertSortKey,
@@ -195,6 +196,33 @@ function normalizeAlertStatusFilter(
     return raw;
   }
   return fallback;
+}
+
+const DEFAULT_ALERT_NOTIFICATION_DEFAULTS: AlertNotificationsConfig = {
+  toast: false,
+  sound: true,
+};
+
+function normalizeAlertNotificationDefaults(
+  raw: unknown,
+  fallback: AlertNotificationsConfig = DEFAULT_ALERT_NOTIFICATION_DEFAULTS
+): AlertNotificationsConfig {
+  if (!raw || typeof raw !== 'object') return { ...fallback };
+  const obj = raw as Record<string, unknown>;
+  return {
+    toast: typeof obj.toast === 'boolean' ? obj.toast : fallback.toast ?? false,
+    sound: typeof obj.sound === 'boolean' ? obj.sound : fallback.sound ?? true,
+    ...(typeof obj.browser === 'boolean'
+      ? { browser: obj.browser }
+      : typeof fallback.browser === 'boolean'
+      ? { browser: fallback.browser }
+      : {}),
+    ...(typeof obj.telegram === 'boolean'
+      ? { telegram: obj.telegram }
+      : typeof fallback.telegram === 'boolean'
+      ? { telegram: fallback.telegram }
+      : {}),
+  };
 }
 
 const tabSafeStorage = createJSONStorage(() => ({
@@ -719,6 +747,7 @@ interface TradeStore {
   alertLogSort: AlertLogSortKey;
   alertStatusFilter: AlertStatusFilter;
   alertCurrentSymbolOnly: boolean;
+  alertNotificationDefaults: AlertNotificationsConfig;
   alertsUpdatedAt: number;
   highlightedAlertLogIds: string[];
   alertPopups: AlertPopupItem[];
@@ -933,6 +962,7 @@ interface TradeStore {
   setAlertLogSort: (sort: AlertLogSortKey) => void;
   setAlertStatusFilter: (filter: AlertStatusFilter) => void;
   setAlertCurrentSymbolOnly: (enabled: boolean) => void;
+  setAlertNotificationDefaults: (patch: Partial<AlertNotificationsConfig>) => void;
   syncAlertsFromRemote: (
     incoming: Partial<AlertSyncData>,
     options?: { force?: boolean }
@@ -1040,6 +1070,7 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     alertLogSort: state.alertLogSort,
     alertStatusFilter: state.alertStatusFilter,
     alertCurrentSymbolOnly: state.alertCurrentSymbolOnly,
+    alertNotificationDefaults: state.alertNotificationDefaults,
     alertsUpdatedAt: state.alertsUpdatedAt,
     telegramConfig: state.telegramConfig,
     autoTradeBots: state.autoTradeBots,
@@ -1253,6 +1284,10 @@ function normalizePersistedSnapshot(
   merged.alertLogSort = normalizeAlertLogSort(persisted.alertLogSort, 'date_desc');
   merged.alertStatusFilter = normalizeAlertStatusFilter(persisted.alertStatusFilter, 'all');
   merged.alertCurrentSymbolOnly = Boolean(persisted.alertCurrentSymbolOnly);
+  merged.alertNotificationDefaults = normalizeAlertNotificationDefaults(
+    persisted.alertNotificationDefaults,
+    DEFAULT_ALERT_NOTIFICATION_DEFAULTS
+  );
   merged.alertsUpdatedAt =
     typeof persisted.alertsUpdatedAt === 'number' &&
     Number.isFinite(persisted.alertsUpdatedAt) &&
@@ -1295,6 +1330,12 @@ function normalizePersistedSnapshot(
           }
           if (typeof packet.alertCurrentSymbolOnly === 'boolean') {
             merged.alertCurrentSymbolOnly = packet.alertCurrentSymbolOnly;
+          }
+          if (packet.alertNotificationDefaults !== undefined) {
+            merged.alertNotificationDefaults = normalizeAlertNotificationDefaults(
+              packet.alertNotificationDefaults,
+              merged.alertNotificationDefaults
+            );
           }
           merged.alertsUpdatedAt = packet.alertsUpdatedAt;
           if (packet.telegramConfig !== undefined) {
@@ -1438,6 +1479,7 @@ export const useTradeStore = create<TradeStore>()(
       alertLogSort: 'date_desc',
       alertStatusFilter: 'all',
       alertCurrentSymbolOnly: false,
+      alertNotificationDefaults: { ...DEFAULT_ALERT_NOTIFICATION_DEFAULTS },
       alertsUpdatedAt: 0,
       highlightedAlertLogIds: [],
       alertPopups: [],
@@ -3467,6 +3509,25 @@ export const useTradeStore = create<TradeStore>()(
             alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
           };
         }),
+      setAlertNotificationDefaults: (patch) =>
+        set((s) => {
+          const next = normalizeAlertNotificationDefaults(
+            { ...s.alertNotificationDefaults, ...patch },
+            s.alertNotificationDefaults
+          );
+          if (
+            next.toast === s.alertNotificationDefaults.toast &&
+            next.sound === s.alertNotificationDefaults.sound &&
+            next.browser === s.alertNotificationDefaults.browser &&
+            next.telegram === s.alertNotificationDefaults.telegram
+          ) {
+            return s;
+          }
+          return {
+            alertNotificationDefaults: next,
+            alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+          };
+        }),
       syncAlertsFromRemote: (incoming, options) => {
         if (!incoming || !Array.isArray(incoming.alerts) || !Array.isArray(incoming.alertLogs)) {
           return false;
@@ -3503,6 +3564,13 @@ export const useTradeStore = create<TradeStore>()(
           typeof incoming.alertCurrentSymbolOnly === 'boolean'
             ? incoming.alertCurrentSymbolOnly
             : state.alertCurrentSymbolOnly;
+        const nextAlertNotificationDefaults =
+          incoming.alertNotificationDefaults !== undefined
+            ? normalizeAlertNotificationDefaults(
+                incoming.alertNotificationDefaults,
+                state.alertNotificationDefaults
+              )
+            : state.alertNotificationDefaults;
 
         const sameState =
           incomingTs === state.alertsUpdatedAt &&
@@ -3510,6 +3578,8 @@ export const useTradeStore = create<TradeStore>()(
           nextAlertLogSort === state.alertLogSort &&
           nextAlertStatusFilter === state.alertStatusFilter &&
           nextAlertCurrentSymbolOnly === state.alertCurrentSymbolOnly &&
+          JSON.stringify(nextAlertNotificationDefaults) ===
+            JSON.stringify(state.alertNotificationDefaults) &&
           JSON.stringify(nextAlerts) === JSON.stringify(state.alerts) &&
           JSON.stringify(nextAlertLogs) === JSON.stringify(state.alertLogs) &&
           JSON.stringify(nextTelegramConfig) === JSON.stringify(state.telegramConfig);
@@ -3535,6 +3605,7 @@ export const useTradeStore = create<TradeStore>()(
               alertLogSort: nextAlertLogSort,
               alertStatusFilter: nextAlertStatusFilter,
               alertCurrentSymbolOnly: nextAlertCurrentSymbolOnly,
+              alertNotificationDefaults: nextAlertNotificationDefaults,
               alertsUpdatedAt: incomingTs,
               highlightedAlertLogIds: nextHighlighted,
               ...(editingStillExists
@@ -4900,6 +4971,7 @@ export const useTradeStore = create<TradeStore>()(
           alertLogSort: 'date_desc',
           alertStatusFilter: 'all',
           alertCurrentSymbolOnly: false,
+          alertNotificationDefaults: { ...DEFAULT_ALERT_NOTIFICATION_DEFAULTS },
           alertsUpdatedAt: nextAlertsUpdatedAt(get().alertsUpdatedAt),
           autoTradeBots: [],
           autoTradeLogs: [],

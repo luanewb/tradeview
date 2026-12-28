@@ -98,6 +98,7 @@ export const AlertModal: React.FC = () => {
     alerts,
     telegramConfig,
     setTelegramConfig,
+    setAlertNotificationDefaults,
     addAlert,
     updateAlert,
     deleteAlert,
@@ -114,6 +115,7 @@ export const AlertModal: React.FC = () => {
       alerts: s.alerts,
       telegramConfig: s.telegramConfig,
       setTelegramConfig: s.setTelegramConfig,
+      setAlertNotificationDefaults: s.setAlertNotificationDefaults,
       addAlert: s.addAlert,
       updateAlert: s.updateAlert,
       deleteAlert: s.deleteAlert,
@@ -157,7 +159,7 @@ export const AlertModal: React.FC = () => {
   const [active, setActive] = useState(true);
 
   // Notifications config (per-alert)
-  const [notifToast, setNotifToast] = useState(true);
+  const [notifToast, setNotifToast] = useState(false);
   const [notifSound, setNotifSound] = useState(true);
   const [notifBrowser, setNotifBrowser] = useState(false);
   const [notifTelegram, setNotifTelegram] = useState(false);
@@ -340,10 +342,13 @@ export const AlertModal: React.FC = () => {
     setExpirationInput(toLocalDateTimeInput(defaultExpirationMs()));
     setName('');
     setActive(true);
-    setNotifToast(true);
-    setNotifSound(true);
-    setNotifBrowser(getBrowserNotificationPermission() === 'granted');
-    setNotifTelegram(Boolean(tg.botToken.trim() && tg.chatId.trim()));
+    const notifDefaults = useTradeStore.getState().alertNotificationDefaults;
+    const browserPermNow = getBrowserNotificationPermission();
+    const hasTelegramConfig = Boolean(tg.botToken.trim() && tg.chatId.trim());
+    setNotifToast(notifDefaults.toast === true);
+    setNotifSound(notifDefaults.sound !== false);
+    setNotifBrowser(browserPermNow === 'granted' && notifDefaults.browser !== false);
+    setNotifTelegram(hasTelegramConfig && notifDefaults.telegram !== false);
     setRhsKind('value');
     setRhsPlotChoice('');
 
@@ -561,6 +566,20 @@ export const AlertModal: React.FC = () => {
       telegram: notifTelegram,
     };
 
+    const saveCreateDefaults = () => {
+      const nextDefaults: Partial<AlertNotificationsConfig> = {
+        toast: notifToast,
+        sound: notifSound,
+      };
+      if (getBrowserNotificationPermission() === 'granted') {
+        nextDefaults.browser = notifBrowser;
+      }
+      if (Boolean(tgToken.trim() && tgChatId.trim())) {
+        nextDefaults.telegram = notifTelegram;
+      }
+      setAlertNotificationDefaults(nextDefaults);
+    };
+
     const cleanName = name.trim() || undefined;
 
     // Case 1: Price alert (vs constant Value OR vs overlay indicator Plot)
@@ -592,7 +611,10 @@ export const AlertModal: React.FC = () => {
           notifications,
         };
         if (isEditMode && editingAlert) updateAlert(editingAlert.id, { ...payload, active });
-        else addAlert(payload);
+        else {
+          saveCreateDefaults();
+          addAlert(payload);
+        }
         closeAlertModal();
         return;
       }
@@ -627,7 +649,10 @@ export const AlertModal: React.FC = () => {
         notifications,
       };
       if (isEditMode && editingAlert) updateAlert(editingAlert.id, { ...payload, active });
-      else addAlert(payload);
+      else {
+        saveCreateDefaults();
+        addAlert(payload);
+      }
       closeAlertModal();
       return;
     }
@@ -715,7 +740,10 @@ export const AlertModal: React.FC = () => {
     };
 
     if (isEditMode && editingAlert) updateAlert(editingAlert.id, { ...payload, active });
-    else addAlert(payload);
+    else {
+      saveCreateDefaults();
+      addAlert(payload);
+    }
     closeAlertModal();
   };
 

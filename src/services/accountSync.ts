@@ -16,6 +16,7 @@ import {
 import type {
   AlertLogEntry,
   AlertLogSortKey,
+  AlertNotificationsConfig,
   AlertSortKey,
   AlertStatusFilter,
   PriceAlert,
@@ -72,6 +73,7 @@ export interface AlertSyncData {
   alertLogSort?: AlertLogSortKey;
   alertStatusFilter?: AlertStatusFilter;
   alertCurrentSymbolOnly?: boolean;
+  alertNotificationDefaults?: AlertNotificationsConfig;
   alertsUpdatedAt: number;
 }
 
