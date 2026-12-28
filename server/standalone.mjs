@@ -17,7 +17,7 @@ const DIST_DIR = path.resolve(process.env.DIST_DIR || path.join(APP_ROOT, 'dist'
 const MAX_PROXY_BODY_BYTES = 15 * 1024 * 1024;
 const PROXY_TIMEOUT_MS = 20000;
 
-const { createAccountMiddleware } = await import('./accountPlugin.mjs');
+const { createAccountMiddleware, closeAllProfileEventStreams } = await import('./accountPlugin.mjs');
 const { createBinanceTradeMiddleware } = await import('./binanceTradePlugin.mjs');
 
 const accountMiddleware = createAccountMiddleware();
@@ -339,7 +339,11 @@ const server = http.createServer(async (req, res) => {
   const search = qIdx === -1 ? '' : rawUrl.slice(qIdx);
 
   // 1. Account & profile API
-  if (pathname.startsWith('/api/auth/') || pathname === '/api/profile') {
+  if (
+    pathname.startsWith('/api/auth/') ||
+    pathname === '/api/profile' ||
+    pathname.startsWith('/api/profile/')
+  ) {
     await runMiddleware(accountMiddleware, req, res);
     return;
   }
@@ -387,6 +391,7 @@ server.listen(PORT, HOST, () => {
 
 function shutdown(signal) {
   console.log(`[TradeView Standalone] Received ${signal}, shutting down...`);
+  closeAllProfileEventStreams();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();
 }

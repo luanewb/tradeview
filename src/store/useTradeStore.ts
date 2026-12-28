@@ -11,7 +11,11 @@ import {
 } from '../constants/defaults';
 import { PINE_TEMPLATES } from '../constants/pineTemplates';
 import { extractDrawingStyleDefaults, resolveDrawingStyle } from '../constants/drawingTools';
-import { resolveUserSymbolInput } from '../constants/markets';
+import { mergePersistedCustomSymbols, resolveUserSymbolInput } from '../constants/markets';
+import {
+  runWithRemoteSnapshotGuard,
+  type WatchlistSyncData,
+} from '../services/accountSync';
 import { getLayoutIdFromUrl, syncLayoutIdInUrl } from '../utils/layoutShare';
 import {
   DEFAULT_POSITION_ORDER_SETTINGS,
@@ -129,6 +133,13 @@ function resolveFillCandleTime(
 }
 
 let suppressPersistWrite = false;
+
+const WATCHLIST_SYNC_STORAGE_KEY = 'tradeview-watchlist-sync-v1';
+
+function nextWatchlistUpdatedAt(current: number): number {
+  const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
+  return Math.max(Date.now(), safe + 1);
+}
 
 const tabSafeStorage = createJSONStorage(() => ({
   getItem: (name: string) => localStorage.getItem(name),
@@ -600,6 +611,7 @@ interface TradeStore {
   showWatchlistChg: boolean;
   watchlistSort: WatchlistSortKey;
   watchlistSortDir: 'asc' | 'desc';
+  watchlistsUpdatedAt: number;
   tickers: Record<string, TickerData>;
 
   // Alerts
@@ -793,6 +805,10 @@ interface TradeStore {
     dragged: WatchlistDragKey,
     targetBefore: WatchlistDragKey | null
   ) => void;
+  syncWatchlistsFromRemote: (
+    incoming: Partial<WatchlistSyncData>,
+    options?: { force?: boolean }
+  ) => boolean;
   stepWatchlistSymbol: (direction: 'prev' | 'next') => void;
   upsertTickers: (updates: Partial<TickerData>[]) => void;
 
@@ -906,6 +922,7 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     showWatchlistChg: state.showWatchlistChg,
     watchlistSort: state.watchlistSort,
     watchlistSortDir: state.watchlistSortDir,
+    watchlistsUpdatedAt: state.watchlistsUpdatedAt,
     alerts: state.alerts,
     alertLogs: state.alertLogs,
     telegramConfig: state.telegramConfig,
@@ -949,6 +966,59 @@ function normalizePersistedSnapshot(
     merged.activeWatchlistId = wl.id;
   } else if (!merged.watchlists.some((w) => w.id === merged.activeWatchlistId)) {
     merged.activeWatchlistId = merged.watchlists[0].id;
+  }
+
+  merged.watchlistsUpdatedAt =
+    typeof persisted.watchlistsUpdatedAt === 'number' &&
+    Number.isFinite(persisted.watchlistsUpdatedAt) &&
+    persisted.watchlistsUpdatedAt >= 0
+      ? persisted.watchlistsUpdatedAt
+      : 0;
+
+  if (!options.fromAccountSnapshot && typeof localStorage !== 'undefined') {
+    try {
+      const rawSync = localStorage.getItem(WATCHLIST_SYNC_STORAGE_KEY);
+      if (rawSync) {
+        const packet = JSON.parse(rawSync) as Partial<WatchlistSyncData>;
+        if (
+          packet &&
+          Array.isArray(packet.watchlists) &&
+          packet.watchlists.length > 0 &&
+          typeof packet.watchlistsUpdatedAt === 'number' &&
+          Number.isFinite(packet.watchlistsUpdatedAt) &&
+          packet.watchlistsUpdatedAt > merged.watchlistsUpdatedAt
+        ) {
+          merged.watchlists = packet.watchlists;
+          merged.activeWatchlistId =
+            typeof packet.activeWatchlistId === 'string' &&
+            packet.watchlists.some((w) => w.id === packet.activeWatchlistId)
+              ? packet.activeWatchlistId
+              : packet.watchlists.some((w) => w.id === merged.activeWatchlistId)
+              ? merged.activeWatchlistId
+              : packet.watchlists[0].id;
+          if (typeof packet.showWatchlistChg === 'boolean') {
+            merged.showWatchlistChg = packet.showWatchlistChg;
+          }
+          if (
+            packet.watchlistSort === 'manual' ||
+            packet.watchlistSort === 'symbol' ||
+            packet.watchlistSort === 'price' ||
+            packet.watchlistSort === 'changePercent'
+          ) {
+            merged.watchlistSort = packet.watchlistSort;
+          }
+          if (packet.watchlistSortDir === 'asc' || packet.watchlistSortDir === 'desc') {
+            merged.watchlistSortDir = packet.watchlistSortDir;
+          }
+          merged.watchlistsUpdatedAt = packet.watchlistsUpdatedAt;
+          if (Array.isArray(packet.customSymbols) && packet.customSymbols.length > 0) {
+            mergePersistedCustomSymbols(packet.customSymbols);
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed watchlist sync cache
+    }
   }
 
   // Migrate legacy single workspace -> savedLayouts: SavedChartLayout[]
@@ -1179,6 +1249,7 @@ export const useTradeStore = create<TradeStore>()(
       showWatchlistChg: true,
       watchlistSort: 'manual',
       watchlistSortDir: 'asc',
+      watchlistsUpdatedAt: 0,
       tickers: {},
 
       alerts: [],
@@ -1599,7 +1670,9 @@ export const useTradeStore = create<TradeStore>()(
 
         suppressPersistWrite = true;
         try {
-          set({ savedLayouts: nextSavedLayouts });
+          runWithRemoteSnapshotGuard(() => {
+            set({ savedLayouts: nextSavedLayouts });
+          });
         } finally {
           suppressPersistWrite = false;
         }
@@ -2319,7 +2392,9 @@ export const useTradeStore = create<TradeStore>()(
         if (JSON.stringify(incoming) === JSON.stringify(state.drawingToolDefaults)) return;
         suppressPersistWrite = true;
         try {
-          set({ drawingToolDefaults: incoming });
+          runWithRemoteSnapshotGuard(() => {
+            set({ drawingToolDefaults: incoming });
+          });
         } finally {
           suppressPersistWrite = false;
         }
@@ -2441,22 +2516,39 @@ export const useTradeStore = create<TradeStore>()(
         set((s) => ({
           watchlists: [newList, ...s.watchlists],
           activeWatchlistId: id,
+          watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
         }));
         return id;
       },
       selectWatchlist: (id) =>
-        set((s) => ({
-          activeWatchlistId: s.watchlists.some((w) => w.id === id) ? id : s.activeWatchlistId,
-          watchlists: s.watchlists.map((w) =>
-            w.id === id ? { ...w, lastUsedAt: Date.now() } : w
-          ),
-        })),
+        set((s) => {
+          if (!s.watchlists.some((w) => w.id === id)) return s;
+          if (id === s.activeWatchlistId) {
+            return {
+              watchlists: s.watchlists.map((w) =>
+                w.id === id ? { ...w, lastUsedAt: Date.now() } : w
+              ),
+            };
+          }
+          return {
+            activeWatchlistId: id,
+            watchlists: s.watchlists.map((w) =>
+              w.id === id ? { ...w, lastUsedAt: Date.now() } : w
+            ),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        }),
       renameWatchlist: (id, name) => {
         const clean = name.trim();
         if (!clean) return;
-        set((s) => ({
-          watchlists: s.watchlists.map((w) => (w.id === id ? { ...w, name: clean } : w)),
-        }));
+        set((s) => {
+          const target = s.watchlists.find((w) => w.id === id);
+          if (!target || target.name === clean) return s;
+          return {
+            watchlists: s.watchlists.map((w) => (w.id === id ? { ...w, name: clean } : w)),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        });
       },
       duplicateWatchlist: (id, newName) => {
         const src = get().watchlists.find((w) => w.id === id);
@@ -2475,143 +2567,229 @@ export const useTradeStore = create<TradeStore>()(
         set((s) => {
           if (s.watchlists.length <= 1) return s;
           const remaining = s.watchlists.filter((w) => w.id !== id);
+          if (remaining.length === s.watchlists.length) return s;
           const nextActive =
             s.activeWatchlistId === id ? remaining[0].id : s.activeWatchlistId;
-          return { watchlists: remaining, activeWatchlistId: nextActive };
+          return {
+            watchlists: remaining,
+            activeWatchlistId: nextActive,
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
         }),
       toggleStarWatchlist: (id) =>
-        set((s) => ({
-          watchlists: s.watchlists.map((w) =>
-            w.id === id ? { ...w, starred: !w.starred } : w
-          ),
-        })),
+        set((s) => {
+          if (!s.watchlists.some((w) => w.id === id)) return s;
+          return {
+            watchlists: s.watchlists.map((w) =>
+              w.id === id ? { ...w, starred: !w.starred } : w
+            ),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        }),
       clearWatchlist: (id) =>
-        set((s) => ({
-          watchlists: s.watchlists.map((w) => (w.id === id ? { ...w, items: [] } : w)),
-        })),
+        set((s) => {
+          const target = s.watchlists.find((w) => w.id === id);
+          if (!target || target.items.length === 0) return s;
+          return {
+            watchlists: s.watchlists.map((w) => (w.id === id ? { ...w, items: [] } : w)),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        }),
       addSectionToWatchlist: (listId, title = 'NEW SECTION') => {
         const secId = `sec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        set((s) => ({
-          watchlists: s.watchlists.map((w) =>
-            w.id === listId
-              ? {
-                  ...w,
-                  items: [
-                    ...w.items,
-                    { type: 'section', id: secId, title, collapsed: false },
-                  ],
-                }
-              : w
-          ),
-        }));
+        set((s) => {
+          if (!s.watchlists.some((w) => w.id === listId)) return s;
+          return {
+            watchlists: s.watchlists.map((w) =>
+              w.id === listId
+                ? {
+                    ...w,
+                    items: [
+                      ...w.items,
+                      { type: 'section', id: secId, title, collapsed: false },
+                    ],
+                  }
+                : w
+            ),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        });
         return secId;
       },
       renameSection: (listId, sectionId, title) => {
         const clean = title.trim();
         if (!clean) return;
-        set((s) => ({
-          watchlists: s.watchlists.map((w) =>
-            w.id === listId
-              ? {
-                  ...w,
-                  items: w.items.map((item) =>
-                    item.type === 'section' && item.id === sectionId
-                      ? { ...item, title: clean }
-                      : item
-                  ),
-                }
-              : w
-          ),
-        }));
+        set((s) => {
+          const list = s.watchlists.find((w) => w.id === listId);
+          const sec = list?.items.find(
+            (item) => item.type === 'section' && item.id === sectionId
+          );
+          if (!sec || sec.type !== 'section' || sec.title === clean) return s;
+          return {
+            watchlists: s.watchlists.map((w) =>
+              w.id === listId
+                ? {
+                    ...w,
+                    items: w.items.map((item) =>
+                      item.type === 'section' && item.id === sectionId
+                        ? { ...item, title: clean }
+                        : item
+                    ),
+                  }
+                : w
+            ),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        });
       },
       toggleSectionCollapsed: (listId, sectionId) =>
-        set((s) => ({
-          watchlists: s.watchlists.map((w) =>
-            w.id === listId
-              ? {
-                  ...w,
-                  items: w.items.map((item) =>
-                    item.type === 'section' && item.id === sectionId
-                      ? { ...item, collapsed: !item.collapsed }
-                      : item
-                  ),
-                }
-              : w
-          ),
-        })),
+        set((s) => {
+          const list = s.watchlists.find((w) => w.id === listId);
+          if (!list?.items.some((item) => item.type === 'section' && item.id === sectionId)) {
+            return s;
+          }
+          return {
+            watchlists: s.watchlists.map((w) =>
+              w.id === listId
+                ? {
+                    ...w,
+                    items: w.items.map((item) =>
+                      item.type === 'section' && item.id === sectionId
+                        ? { ...item, collapsed: !item.collapsed }
+                        : item
+                    ),
+                  }
+                : w
+            ),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        }),
       removeSection: (listId, sectionId) =>
-        set((s) => ({
-          watchlists: s.watchlists.map((w) =>
-            w.id === listId
-              ? {
-                  ...w,
-                  items: w.items.filter(
-                    (item) => !(item.type === 'section' && item.id === sectionId)
-                  ),
-                }
-              : w
-          ),
-        })),
+        set((s) => {
+          const list = s.watchlists.find((w) => w.id === listId);
+          if (!list?.items.some((item) => item.type === 'section' && item.id === sectionId)) {
+            return s;
+          }
+          return {
+            watchlists: s.watchlists.map((w) =>
+              w.id === listId
+                ? {
+                    ...w,
+                    items: w.items.filter(
+                      (item) => !(item.type === 'section' && item.id === sectionId)
+                    ),
+                  }
+                : w
+            ),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        }),
       addToWatchlist: (symbol) => {
         const upper = symbol.toUpperCase();
-        set((s) => ({
-          watchlists: s.watchlists.map((w) => {
-            if (w.id !== s.activeWatchlistId) return w;
-            if (w.items.some((i) => i.type === 'symbol' && i.symbol === upper)) return w;
-            return { ...w, items: [...w.items, { type: 'symbol', symbol: upper }] };
-          }),
-        }));
+        set((s) => {
+          const target = s.watchlists.find((w) => w.id === s.activeWatchlistId);
+          if (!target || target.items.some((i) => i.type === 'symbol' && i.symbol === upper)) {
+            return s;
+          }
+          return {
+            watchlists: s.watchlists.map((w) => {
+              if (w.id !== s.activeWatchlistId) return w;
+              return { ...w, items: [...w.items, { type: 'symbol', symbol: upper }] };
+            }),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        });
       },
       removeFromWatchlist: (symbol) =>
-        set((s) => ({
-          watchlists: s.watchlists.map((w) =>
-            w.id === s.activeWatchlistId
-              ? {
-                  ...w,
-                  items: w.items.filter(
-                    (i) => !(i.type === 'symbol' && i.symbol === symbol)
-                  ),
-                }
-              : w
-          ),
-        })),
+        set((s) => {
+          const target = s.watchlists.find((w) => w.id === s.activeWatchlistId);
+          if (!target || !target.items.some((i) => i.type === 'symbol' && i.symbol === symbol)) {
+            return s;
+          }
+          return {
+            watchlists: s.watchlists.map((w) =>
+              w.id === s.activeWatchlistId
+                ? {
+                    ...w,
+                    items: w.items.filter(
+                      (i) => !(i.type === 'symbol' && i.symbol === symbol)
+                    ),
+                  }
+                : w
+            ),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        }),
       importSymbolsToWatchlist: (listId, rawText) => {
         const parsed = parseWatchlistText(rawText);
         if (parsed.length === 0) return 0;
         let added = 0;
-        set((s) => ({
-          watchlists: s.watchlists.map((w) => {
-            if (w.id !== listId) return w;
-            const existing = new Set(getWatchlistSymbols(w));
-            const nextItems = [...w.items];
-            for (const item of parsed) {
-              if (item.type === 'section') {
-                nextItems.push(item);
-              } else if (!existing.has(item.symbol)) {
-                existing.add(item.symbol);
-                nextItems.push(item);
-                added += 1;
-              }
+        set((s) => {
+          const target = s.watchlists.find((w) => w.id === listId);
+          if (!target) return s;
+          const existing = new Set(getWatchlistSymbols(target));
+          const nextItems = [...target.items];
+          let changed = false;
+          for (const item of parsed) {
+            if (item.type === 'section') {
+              nextItems.push(item);
+              changed = true;
+            } else if (!existing.has(item.symbol)) {
+              existing.add(item.symbol);
+              nextItems.push(item);
+              added += 1;
+              changed = true;
             }
-            return { ...w, items: nextItems };
-          }),
-        }));
+          }
+          if (!changed) return s;
+          return {
+            watchlists: s.watchlists.map((w) =>
+              w.id === listId ? { ...w, items: nextItems } : w
+            ),
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
+        });
         return added;
       },
-      setShowWatchlistChg: (showWatchlistChg) => set({ showWatchlistChg }),
+      setShowWatchlistChg: (showWatchlistChg) =>
+        set((s) =>
+          s.showWatchlistChg === showWatchlistChg
+            ? s
+            : {
+                showWatchlistChg,
+                watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+              }
+        ),
       setWatchlistSort: (key, dir) =>
         set((s) => {
-          if (key === 'manual') return { watchlistSort: 'manual', watchlistSortDir: 'asc' };
-          if (dir) return { watchlistSort: key, watchlistSortDir: dir };
-          const firstDir = key === 'symbol' ? 'asc' : 'desc';
-          const secondDir = key === 'symbol' ? 'desc' : 'asc';
-          if (s.watchlistSort !== key) {
-            return { watchlistSort: key, watchlistSortDir: firstDir };
+          let nextSort: WatchlistSortKey;
+          let nextDir: 'asc' | 'desc';
+          if (key === 'manual') {
+            nextSort = 'manual';
+            nextDir = 'asc';
+          } else if (dir) {
+            nextSort = key;
+            nextDir = dir;
+          } else {
+            const firstDir = key === 'symbol' ? 'asc' : 'desc';
+            const secondDir = key === 'symbol' ? 'desc' : 'asc';
+            if (s.watchlistSort !== key) {
+              nextSort = key;
+              nextDir = firstDir;
+            } else if (s.watchlistSortDir === firstDir) {
+              nextSort = key;
+              nextDir = secondDir;
+            } else {
+              nextSort = 'manual';
+              nextDir = 'asc';
+            }
           }
-          if (s.watchlistSortDir === firstDir) {
-            return { watchlistSort: key, watchlistSortDir: secondDir };
-          }
-          return { watchlistSort: 'manual', watchlistSortDir: 'asc' };
+          if (nextSort === s.watchlistSort && nextDir === s.watchlistSortDir) return s;
+          return {
+            watchlistSort: nextSort,
+            watchlistSortDir: nextDir,
+            watchlistsUpdatedAt: nextWatchlistUpdatedAt(s.watchlistsUpdatedAt),
+          };
         }),
       reorderWatchlistItem: (listId, dragged, targetBefore) =>
         set((s) => {
@@ -2651,17 +2829,89 @@ export const useTradeStore = create<TradeStore>()(
           const nextWatchlists = s.watchlists.map((w) =>
             w.id === listId ? { ...w, items: nextItems } : w
           );
+          const watchlistsUpdatedAt = nextWatchlistUpdatedAt(s.watchlistsUpdatedAt);
 
           if (dragged.type === 'symbol') {
             return {
               watchlists: nextWatchlists,
               watchlistSort: 'manual',
               watchlistSortDir: 'asc',
+              watchlistsUpdatedAt,
             };
           }
 
-          return { watchlists: nextWatchlists };
+          return { watchlists: nextWatchlists, watchlistsUpdatedAt };
         }),
+      syncWatchlistsFromRemote: (incoming, options) => {
+        if (!incoming || !Array.isArray(incoming.watchlists) || incoming.watchlists.length === 0) {
+          return false;
+        }
+        const state = get();
+        const incomingTs =
+          typeof incoming.watchlistsUpdatedAt === 'number' &&
+          Number.isFinite(incoming.watchlistsUpdatedAt)
+            ? incoming.watchlistsUpdatedAt
+            : 0;
+        if (!options?.force && incomingTs <= state.watchlistsUpdatedAt) {
+          return false;
+        }
+
+        const nextWatchlists = incoming.watchlists;
+        const nextActiveWatchlistId =
+          typeof incoming.activeWatchlistId === 'string' &&
+          nextWatchlists.some((w) => w.id === incoming.activeWatchlistId)
+            ? incoming.activeWatchlistId
+            : nextWatchlists.some((w) => w.id === state.activeWatchlistId)
+            ? state.activeWatchlistId
+            : nextWatchlists[0].id;
+        const nextSort: WatchlistSortKey =
+          incoming.watchlistSort === 'manual' ||
+          incoming.watchlistSort === 'symbol' ||
+          incoming.watchlistSort === 'price' ||
+          incoming.watchlistSort === 'changePercent'
+            ? incoming.watchlistSort
+            : state.watchlistSort;
+        const nextSortDir: 'asc' | 'desc' =
+          incoming.watchlistSortDir === 'asc' || incoming.watchlistSortDir === 'desc'
+            ? incoming.watchlistSortDir
+            : state.watchlistSortDir;
+        const nextShowChg =
+          typeof incoming.showWatchlistChg === 'boolean'
+            ? incoming.showWatchlistChg
+            : state.showWatchlistChg;
+
+        if (Array.isArray(incoming.customSymbols) && incoming.customSymbols.length > 0) {
+          mergePersistedCustomSymbols(incoming.customSymbols);
+        }
+
+        const sameState =
+          incomingTs === state.watchlistsUpdatedAt &&
+          nextActiveWatchlistId === state.activeWatchlistId &&
+          nextSort === state.watchlistSort &&
+          nextSortDir === state.watchlistSortDir &&
+          nextShowChg === state.showWatchlistChg &&
+          JSON.stringify(nextWatchlists) === JSON.stringify(state.watchlists);
+        if (sameState) {
+          return false;
+        }
+
+        suppressPersistWrite = true;
+        try {
+          runWithRemoteSnapshotGuard(() => {
+            set({
+              watchlists: nextWatchlists,
+              activeWatchlistId: nextActiveWatchlistId,
+              watchlistSort: nextSort,
+              watchlistSortDir: nextSortDir,
+              showWatchlistChg: nextShowChg,
+              watchlistsUpdatedAt: incomingTs,
+            });
+          });
+        } finally {
+          suppressPersistWrite = false;
+        }
+        return true;
+      },
       stepWatchlistSymbol: (direction) => {
         const state = get();
         const activeList =
@@ -4255,6 +4505,7 @@ export const useTradeStore = create<TradeStore>()(
           showWatchlistChg: true,
           watchlistSort: 'manual',
           watchlistSortDir: 'asc',
+          watchlistsUpdatedAt: nextWatchlistUpdatedAt(get().watchlistsUpdatedAt),
           alerts: [],
           alertLogs: [],
           autoTradeBots: [],

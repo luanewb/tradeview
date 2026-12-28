@@ -13,7 +13,11 @@ import {
   extractPersistedTradeSnapshot,
   useTradeStore,
 } from '../store/useTradeStore';
-import type { SymbolInfo } from '../types/trading';
+import type {
+  SymbolInfo,
+  WatchlistList,
+  WatchlistSortKey,
+} from '../types/trading';
 
 export interface AccountUser {
   id: string;
@@ -32,6 +36,28 @@ export interface AccountProfilePayload {
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';
 
+export interface WatchlistSyncData {
+  watchlists: WatchlistList[];
+  activeWatchlistId: string;
+  showWatchlistChg: boolean;
+  watchlistSort: WatchlistSortKey;
+  watchlistSortDir: 'asc' | 'desc';
+  watchlistsUpdatedAt: number;
+  customSymbols?: SymbolInfo[];
+}
+
+export interface WatchlistPatchRequest extends WatchlistSyncData {
+  clientId: string;
+}
+
+export interface WatchlistPatchResponse {
+  ok: boolean;
+  stale?: boolean;
+  watchlistsUpdatedAt?: number;
+  updatedAt?: number;
+  watchlistSync?: WatchlistSyncData;
+}
+
 interface SessionResponse {
   user: AccountUser | null;
   hasProfile: boolean;
@@ -43,10 +69,19 @@ interface ProfileResponse {
   updatedAt: number | null;
 }
 
-let applyingRemote = false;
+let applyingRemoteDepth = 0;
 
 export function isApplyingRemoteSnapshot(): boolean {
-  return applyingRemote;
+  return applyingRemoteDepth > 0;
+}
+
+export function runWithRemoteSnapshotGuard<T>(fn: () => T): T {
+  applyingRemoteDepth += 1;
+  try {
+    return fn();
+  } finally {
+    applyingRemoteDepth -= 1;
+  }
 }
 
 export function collectFullProfileSnapshot(): AccountProfilePayload {
@@ -71,8 +106,7 @@ export function applyFullProfileSnapshot(
   options?: { respectUrlLayoutId?: boolean; preferredLayoutId?: string | null }
 ): void {
   if (!payload || typeof payload !== 'object') return;
-  applyingRemote = true;
-  try {
+  runWithRemoteSnapshotGuard(() => {
     if (Array.isArray(payload.customSymbols)) {
       replacePersistedCustomSymbols(payload.customSymbols);
     }
@@ -85,9 +119,7 @@ export function applyFullProfileSnapshot(
     if (payload.storeState && typeof payload.storeState === 'object' && !Array.isArray(payload.storeState)) {
       useTradeStore.getState().hydrateFromAccountSnapshot(payload.storeState, options);
     }
-  } finally {
-    applyingRemote = false;
-  }
+  });
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -175,6 +207,31 @@ export function beaconSaveAccountProfile(payload: AccountProfilePayload): boolea
       type: 'application/json',
     });
     return navigator.sendBeacon('/api/profile', blob);
+  } catch {
+    return false;
+  }
+}
+
+export function patchAccountWatchlists(
+  payload: WatchlistPatchRequest
+): Promise<WatchlistPatchResponse> {
+  return requestJson<WatchlistPatchResponse>('/api/profile/watchlists', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function beaconPatchAccountWatchlists(
+  payload: WatchlistPatchRequest
+): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
+    return false;
+  }
+  try {
+    const blob = new Blob([JSON.stringify(payload)], {
+      type: 'application/json',
+    });
+    return navigator.sendBeacon('/api/profile/watchlists', blob);
   } catch {
     return false;
   }

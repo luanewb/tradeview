@@ -38,6 +38,11 @@ import { INTERVAL_SECONDS } from './constants/defaults';
 import { fetch24hTickers, fetchExchangeSymbols, fetchKlines, klineWS, tickerWS } from './services/binance';
 import { evaluateAndExecuteAutoTradeBots } from './services/autoTradeEngine';
 import { isApplyingRemoteSnapshot } from './services/accountSync';
+import {
+  flushPendingWatchlistPatch,
+  publishLocalWatchlistChange,
+  startWatchlistSync,
+} from './services/watchlistSync';
 import { useAuthStore } from './store/useAuthStore';
 import { extractPersistedTradeSnapshot, getWatchlistSymbols, useTradeStore } from './store/useTradeStore';
 import type { Candle, Interval } from './types/trading';
@@ -262,25 +267,45 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  // Keep watchlist synchronized in real time across tabs & signed-in devices
+  useEffect(() => startWatchlistSync(), []);
+
   // Automatically sync persisted chart settings to the signed-in account
   useEffect(() => {
+    const WATCHLIST_SYNC_KEYS = new Set([
+      'watchlists',
+      'activeWatchlistId',
+      'showWatchlistChg',
+      'watchlistSort',
+      'watchlistSortDir',
+      'watchlistsUpdatedAt',
+    ]);
     let prevSnapshot = extractPersistedTradeSnapshot(useTradeStore.getState());
     const keys = Object.keys(prevSnapshot);
 
     const unsubStore = useTradeStore.subscribe((nextState) => {
       const nextSnapshot = extractPersistedTradeSnapshot(nextState);
-      let changed = false;
+      let watchlistChanged = false;
+      let otherChanged = false;
       for (let i = 0; i < keys.length; i += 1) {
         const k = keys[i];
         if (prevSnapshot[k] !== nextSnapshot[k]) {
-          changed = true;
-          break;
+          if (WATCHLIST_SYNC_KEYS.has(k)) {
+            watchlistChanged = true;
+          } else {
+            otherChanged = true;
+          }
         }
       }
-      if (!changed) return;
+      if (!watchlistChanged && !otherChanged) return;
       prevSnapshot = nextSnapshot;
       if (isApplyingRemoteSnapshot()) return;
-      useAuthStore.getState().scheduleAutoSync();
+      if (watchlistChanged) {
+        publishLocalWatchlistChange();
+      }
+      if (otherChanged) {
+        useAuthStore.getState().scheduleAutoSync();
+      }
     });
 
     const unsubExternal = onExternalSettingChange(() => {
@@ -291,11 +316,13 @@ export const App: React.FC = () => {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         useTradeStore.getState().flushPaneViewports();
+        flushPendingWatchlistPatch();
         useAuthStore.getState().flushBeaconSync();
       }
     };
     const onPageHide = () => {
       useTradeStore.getState().flushPaneViewports();
+      flushPendingWatchlistPatch();
       useAuthStore.getState().flushBeaconSync();
     };
 

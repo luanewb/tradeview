@@ -643,6 +643,28 @@ export function replacePersistedCustomSymbols(symbols: SymbolInfo[]): void {
   saveCustomSymbols();
 }
 
+export function mergePersistedCustomSymbols(symbols: SymbolInfo[]): void {
+  if (!Array.isArray(symbols) || symbols.length === 0) return;
+  let changed = false;
+  for (const info of symbols) {
+    if (!info || typeof info.symbol !== 'string' || typeof info.providerSymbol !== 'string') {
+      continue;
+    }
+    const key = info.symbol.toUpperCase();
+    registry.set(key, info);
+    if (!STATIC_PROVIDER_MAP.has(info.providerSymbol.toUpperCase())) {
+      const prev = persistedCustomMap.get(key);
+      if (!prev || JSON.stringify(prev) !== JSON.stringify(info)) {
+        persistedCustomMap.set(key, info);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    saveCustomSymbols();
+  }
+}
+
 export function findStaticByProviderSymbol(providerSymbol: string): SymbolInfo | undefined {
   return STATIC_PROVIDER_MAP.get(providerSymbol.toUpperCase());
 }

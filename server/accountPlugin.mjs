@@ -299,11 +299,107 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+const sseClientsByUser = new Map();
+const SSE_HEARTBEAT_MS = 25000;
+
+function mergeCustomSymbolsLists(existing, incoming) {
+  const bySymbol = new Map();
+  const addList = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      if (typeof item.symbol !== 'string' || typeof item.providerSymbol !== 'string') continue;
+      bySymbol.set(item.symbol.toUpperCase(), item);
+    }
+  };
+  addList(existing);
+  addList(incoming);
+  return Array.from(bySymbol.values()).slice(-200);
+}
+
+function extractWatchlistSyncFromProfile(profileData) {
+  if (!isPlainObject(profileData) || !isPlainObject(profileData.storeState)) return null;
+  const st = profileData.storeState;
+  if (!Array.isArray(st.watchlists) || st.watchlists.length === 0) return null;
+  const activeWatchlistId =
+    typeof st.activeWatchlistId === 'string' &&
+    st.watchlists.some((w) => w && w.id === st.activeWatchlistId)
+      ? st.activeWatchlistId
+      : st.watchlists[0].id;
+  const watchlistsUpdatedAt =
+    typeof st.watchlistsUpdatedAt === 'number' && Number.isFinite(st.watchlistsUpdatedAt)
+      ? st.watchlistsUpdatedAt
+      : 0;
+  return {
+    watchlists: st.watchlists,
+    activeWatchlistId,
+    showWatchlistChg: st.showWatchlistChg !== false,
+    watchlistSort:
+      st.watchlistSort === 'manual' ||
+      st.watchlistSort === 'symbol' ||
+      st.watchlistSort === 'price' ||
+      st.watchlistSort === 'changePercent'
+        ? st.watchlistSort
+        : 'manual',
+    watchlistSortDir: st.watchlistSortDir === 'desc' ? 'desc' : 'asc',
+    watchlistsUpdatedAt,
+    customSymbols: Array.isArray(profileData.customSymbols) ? profileData.customSymbols : [],
+  };
+}
+
+function removeSseClient(userId, client) {
+  clearInterval(client.heartbeat);
+  const set = sseClientsByUser.get(userId);
+  if (!set) return;
+  set.delete(client);
+  if (set.size === 0) {
+    sseClientsByUser.delete(userId);
+  }
+}
+
+function broadcastWatchlistEvent(userId, payload, excludeClientId) {
+  const clients = sseClientsByUser.get(userId);
+  if (!clients || clients.size === 0) return;
+  const frame = `event: watchlist\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of Array.from(clients)) {
+    if (excludeClientId && client.clientId === excludeClientId) continue;
+    try {
+      if (client.res.destroyed || client.res.writableEnded) {
+        removeSseClient(userId, client);
+        continue;
+      }
+      client.res.write(frame);
+    } catch {
+      removeSseClient(userId, client);
+    }
+  }
+}
+
+export function closeAllProfileEventStreams() {
+  for (const [userId, clients] of Array.from(sseClientsByUser.entries())) {
+    for (const client of Array.from(clients)) {
+      clearInterval(client.heartbeat);
+      try {
+        if (!client.res.writableEnded) {
+          client.res.end();
+        }
+      } catch {
+        // ignore close errors
+      }
+    }
+    sseClientsByUser.delete(userId);
+  }
+}
+
 export function createAccountMiddleware() {
   return async (req, res, next) => {
     const rawUrl = req.url || '';
     const pathname = rawUrl.split('?')[0];
-    if (!pathname.startsWith('/api/auth/') && pathname !== '/api/profile') {
+    if (
+      !pathname.startsWith('/api/auth/') &&
+      pathname !== '/api/profile' &&
+      !pathname.startsWith('/api/profile/')
+    ) {
       next();
       return;
     }
@@ -472,6 +568,173 @@ export function createAccountMiddleware() {
         return;
       }
 
+      if (pathname === '/api/profile/events' && method === 'GET') {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const parsedUrl = new URL(rawUrl, 'http://localhost');
+        const clientId = parsedUrl.searchParams.get('clientId') || '';
+
+        req.setTimeout?.(0);
+        res.setTimeout?.(0);
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        res.flushHeaders?.();
+
+        const userId = auth.user.id;
+        const meta = loadProfileMeta(userId);
+        const watchlistSync = extractWatchlistSyncFromProfile(meta.data);
+
+        const client = {
+          res,
+          clientId,
+          heartbeat: setInterval(() => {
+            try {
+              if (res.destroyed || res.writableEnded) {
+                removeSseClient(userId, client);
+                return;
+              }
+              res.write(': ping\n\n');
+            } catch {
+              removeSseClient(userId, client);
+            }
+          }, SSE_HEARTBEAT_MS),
+        };
+        if (typeof client.heartbeat.unref === 'function') {
+          client.heartbeat.unref();
+        }
+
+        let clients = sseClientsByUser.get(userId);
+        if (!clients) {
+          clients = new Set();
+          sseClientsByUser.set(userId, clients);
+        }
+        clients.add(client);
+
+        const cleanup = () => {
+          removeSseClient(userId, client);
+        };
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+
+        res.write(
+          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync })}\n\n`
+        );
+        return;
+      }
+
+      if (
+        pathname === '/api/profile/watchlists' &&
+        (method === 'PATCH' || method === 'POST' || method === 'PUT')
+      ) {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!Array.isArray(body.watchlists) || body.watchlists.length === 0) {
+          sendJson(res, 400, { error: 'watchlists must be a non-empty array.' });
+          return;
+        }
+
+        const incomingTs =
+          typeof body.watchlistsUpdatedAt === 'number' &&
+          Number.isFinite(body.watchlistsUpdatedAt)
+            ? body.watchlistsUpdatedAt
+            : Date.now();
+        const clientId = typeof body.clientId === 'string' ? body.clientId : '';
+
+        const userId = auth.user.id;
+        const meta = loadProfileMeta(userId);
+        const existingWatchlist = extractWatchlistSyncFromProfile(meta.data);
+        if (existingWatchlist && existingWatchlist.watchlistsUpdatedAt > incomingTs) {
+          sendJson(res, 200, {
+            ok: true,
+            stale: true,
+            watchlistsUpdatedAt: existingWatchlist.watchlistsUpdatedAt,
+            watchlistSync: existingWatchlist,
+          });
+          return;
+        }
+
+        const existingProfile = isPlainObject(meta.data) ? meta.data : {};
+        const existingStoreState = isPlainObject(existingProfile.storeState)
+          ? existingProfile.storeState
+          : {};
+        const nextActiveWatchlistId =
+          typeof body.activeWatchlistId === 'string' &&
+          body.watchlists.some((w) => w && w.id === body.activeWatchlistId)
+            ? body.activeWatchlistId
+            : existingWatchlist &&
+              body.watchlists.some((w) => w && w.id === existingWatchlist.activeWatchlistId)
+            ? existingWatchlist.activeWatchlistId
+            : body.watchlists[0].id;
+        const nextShowWatchlistChg =
+          typeof body.showWatchlistChg === 'boolean'
+            ? body.showWatchlistChg
+            : existingWatchlist?.showWatchlistChg ?? true;
+        const nextSort =
+          body.watchlistSort === 'manual' ||
+          body.watchlistSort === 'symbol' ||
+          body.watchlistSort === 'price' ||
+          body.watchlistSort === 'changePercent'
+            ? body.watchlistSort
+            : existingWatchlist?.watchlistSort ?? 'manual';
+        const nextSortDir =
+          body.watchlistSortDir === 'asc' || body.watchlistSortDir === 'desc'
+            ? body.watchlistSortDir
+            : existingWatchlist?.watchlistSortDir ?? 'asc';
+        const nextCustomSymbols = mergeCustomSymbolsLists(
+          existingProfile.customSymbols,
+          body.customSymbols
+        );
+
+        const nextWatchlistFields = {
+          watchlists: body.watchlists,
+          activeWatchlistId: nextActiveWatchlistId,
+          showWatchlistChg: nextShowWatchlistChg,
+          watchlistSort: nextSort,
+          watchlistSortDir: nextSortDir,
+          watchlistsUpdatedAt: incomingTs,
+        };
+
+        const nextProfile = {
+          ...existingProfile,
+          storeState: {
+            ...existingStoreState,
+            ...nextWatchlistFields,
+          },
+          customSymbols: nextCustomSymbols,
+        };
+
+        const updatedAt = saveProfileData(userId, nextProfile);
+        broadcastWatchlistEvent(
+          userId,
+          {
+            ...nextWatchlistFields,
+            customSymbols: nextCustomSymbols,
+            senderId: clientId,
+            userId,
+          },
+          clientId
+        );
+
+        sendJson(res, 200, {
+          ok: true,
+          stale: false,
+          watchlistsUpdatedAt: incomingTs,
+          updatedAt,
+        });
+        return;
+      }
+
       if (pathname === '/api/profile' && method === 'GET') {
         const auth = getAuthenticatedSession(req);
         if (!auth) {
@@ -498,7 +761,65 @@ export function createAccountMiddleware() {
           sendJson(res, 400, { error: 'Profile data must be an object.' });
           return;
         }
-        const updatedAt = saveProfileData(auth.user.id, profileData);
+
+        const userId = auth.user.id;
+        const existingMeta = loadProfileMeta(userId);
+        const existingWl = extractWatchlistSyncFromProfile(existingMeta.data);
+        const incomingStoreState = isPlainObject(profileData.storeState)
+          ? profileData.storeState
+          : null;
+        const incomingWlTs =
+          typeof incomingStoreState?.watchlistsUpdatedAt === 'number' &&
+          Number.isFinite(incomingStoreState.watchlistsUpdatedAt)
+            ? incomingStoreState.watchlistsUpdatedAt
+            : 0;
+
+        let shouldBroadcastWatchlist = false;
+        let nextProfile = profileData;
+
+        if (existingWl && incomingStoreState && existingWl.watchlistsUpdatedAt > incomingWlTs) {
+          nextProfile = {
+            ...profileData,
+            storeState: {
+              ...incomingStoreState,
+              watchlists: existingWl.watchlists,
+              activeWatchlistId: existingWl.activeWatchlistId,
+              showWatchlistChg: existingWl.showWatchlistChg,
+              watchlistSort: existingWl.watchlistSort,
+              watchlistSortDir: existingWl.watchlistSortDir,
+              watchlistsUpdatedAt: existingWl.watchlistsUpdatedAt,
+            },
+            customSymbols: mergeCustomSymbolsLists(
+              profileData.customSymbols,
+              existingWl.customSymbols
+            ),
+          };
+        } else if (
+          incomingStoreState &&
+          Array.isArray(incomingStoreState.watchlists) &&
+          incomingStoreState.watchlists.length > 0 &&
+          (!existingWl || incomingWlTs > existingWl.watchlistsUpdatedAt)
+        ) {
+          shouldBroadcastWatchlist = true;
+        }
+
+        const updatedAt = saveProfileData(userId, nextProfile);
+
+        if (shouldBroadcastWatchlist) {
+          const broadcastWl = extractWatchlistSyncFromProfile(nextProfile);
+          if (broadcastWl) {
+            broadcastWatchlistEvent(
+              userId,
+              {
+                ...broadcastWl,
+                senderId: '',
+                userId,
+              },
+              ''
+            );
+          }
+        }
+
         sendJson(res, 200, { ok: true, updatedAt });
         return;
       }
