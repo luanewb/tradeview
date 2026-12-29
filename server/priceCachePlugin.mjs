@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const CACHE_DIR = path.resolve(process.cwd(), 'data', 'price-cache');
-const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
 const MAX_RAM_ENTRIES = 200;
-const MAX_CANDLES_PER_ENTRY = 1500;
+const MAX_CANDLES_PER_ENTRY = 10000;
 const MAX_DISK_FILES = 300;
 const PRUNE_TARGET_FILES = 250;
 const PRUNE_INTERVAL_MS = 60_000;

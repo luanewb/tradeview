@@ -72,7 +72,7 @@ import type {
   Interval,
 } from '../../types/trading';
 import { emitCrosshair, subscribeCrosshair } from '../../utils/crosshairBus';
-import { getSymbolCandles, setSymbolCandles } from '../../utils/activeCandlesRegistry';
+import { getSymbolCandles, setSymbolCandles, subscribeCandles } from '../../utils/activeCandlesRegistry';
 import {
   composeTradingViewSnapshot,
   type SnapshotIndicatorItem,
@@ -3199,6 +3199,65 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         cancelled = true;
       };
     }, [pane.symbol, pane.interval, pane.indicators, syncIndicatorsToChart]);
+
+    // Sync extended historical candles (e.g., from Strategy Tester "Load history") into this pane
+    useEffect(() => {
+      const symUpper = pane.symbol.toUpperCase();
+      return subscribeCandles((sym, tf) => {
+        if (sym !== symUpper) return;
+        const regCandles = getSymbolCandles(pane.symbol, tf)?.candles;
+        if (!regCandles || regCandles.length === 0) return;
+
+        if (tf === pane.interval) {
+          const cur = candlesRef.current;
+          if (cur.length === 0 || regCandles === cur) return;
+          const curFirstTime = cur[0].time;
+          if (regCandles[0].time >= curFirstTime) return;
+
+          const mergedMap = new Map<number, Candle>();
+          for (const c of regCandles) mergedMap.set(c.time, c);
+          for (const c of cur) mergedMap.set(c.time, c);
+          const merged = Array.from(mergedMap.values()).sort((a, b) => a.time - b.time);
+          const shift = merged.findIndex((c) => c.time === curFirstTime);
+          if (shift <= 0) return;
+
+          candlesRef.current = merged;
+          candleByTimeRef.current = new Map(merged.map((c) => [c.time, c]));
+
+          const activeChart = chartRef.current;
+          const curPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+          if (activeChart && curPane && mainSeriesRef.current) {
+            const prevRange = activeChart.timeScale().getVisibleLogicalRange();
+            mainSeriesRef.current.setData(mapCandlesForStyle(merged, curPane.style) as never);
+            syncIndicatorsToChart(activeChart, merged, curPane.indicators);
+            if (prevRange) {
+              activeChart.timeScale().setVisibleLogicalRange({
+                from: prevRange.from + shift,
+                to: prevRange.to + shift,
+              });
+            }
+          }
+          return;
+        }
+
+        const mtfKey = `${symUpper}:${tf}`;
+        const prevMtf = mtfCandlesRef.current.get(mtfKey);
+        if (
+          prevMtf &&
+          prevMtf !== regCandles &&
+          (regCandles.length > prevMtf.length || regCandles[0].time < prevMtf[0].time)
+        ) {
+          mtfCandlesRef.current.set(mtfKey, regCandles);
+          const activeChart = chartRef.current;
+          if (activeChart && candlesRef.current.length > 0) {
+            const curPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+            if (curPane) {
+              syncIndicatorsToChart(activeChart, candlesRef.current, curPane.indicators);
+            }
+          }
+        }
+      });
+    }, [pane.id, pane.symbol, pane.interval, syncIndicatorsToChart]);
 
     const applyRangeShortcut = (label: string, seconds: number | 'all') => {
       setActiveRange(label);

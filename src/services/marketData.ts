@@ -1127,7 +1127,7 @@ async function fetchYahooKlines(
 
 const PRICE_CACHE_API = '/api/price-cache';
 const MAX_KLINE_RAM_ENTRIES = 120;
-const MAX_KLINE_CACHE_BARS = 1500;
+const MAX_KLINE_CACHE_BARS = 10000;
 
 export interface CachedKlinesEntry {
   symbol: string;

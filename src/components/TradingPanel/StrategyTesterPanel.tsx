@@ -33,7 +33,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
-import { fetchKlines } from '../../services/binance';
+import { fetchKlines, mergeHistoricalKlinesToCache } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { Candle, IndicatorConfig, Interval } from '../../types/trading';
 import {
@@ -473,39 +473,124 @@ export const StrategyTesterPanel: React.FC = () => {
     }
   }, [report?.commissionPct, commOverride]);
 
+  useEffect(() => {
+    setHistoryNote(null);
+  }, [activePane.symbol, activePane.interval]);
+
   // Load more historical candles backward (up to 4 pages of 500)
   const handleLoadMoreHistory = async () => {
     if (loadingHistory || candles.length === 0) return;
+    const sym = activePane.symbol;
+    const symUpper = sym.toUpperCase();
+    const interval = activePane.interval;
+    const reqTfsSnapshot = Array.from(requestedTfsRef.current).filter((tf) => tf !== interval);
+    const isStillActive = () =>
+      activeSymUpperRef.current === symUpper && activeIntervalRef.current === interval;
+
     setLoadingHistory(true);
     setHistoryNote(null);
     try {
-      let merged = [...candles];
+      const initialCandles = getSymbolCandles(sym, interval)?.candles ?? candles;
+      let oldestTime = initialCandles[0]?.time;
+      if (!Number.isFinite(oldestTime)) return;
+
+      const existingTimes = new Set(initialCandles.map((c) => c.time));
+      const fetchedByTime = new Map<number, Candle>();
       let addedTotal = 0;
+
       for (let page = 0; page < 4; page++) {
-        const oldest = merged[0];
-        if (!oldest) break;
         const { candles: older } = await fetchKlines(
-          activePane.symbol,
-          activePane.interval,
+          sym,
+          interval,
           500,
-          oldest.time * 1000 - 1
+          oldestTime * 1000 - 1
         );
         if (!older || older.length === 0) break;
-        const existingTimes = new Set(merged.map((c) => c.time));
-        const fresh = older.filter((c) => !existingTimes.has(c.time) && c.time < oldest.time);
-        if (fresh.length === 0) break;
-        merged = [...fresh, ...merged].sort((a, b) => a.time - b.time);
-        addedTotal += fresh.length;
+        let pageAdded = 0;
+        let minOlderTime = oldestTime;
+        for (const c of older) {
+          if (c.time < oldestTime && !existingTimes.has(c.time) && !fetchedByTime.has(c.time)) {
+            fetchedByTime.set(c.time, c);
+            pageAdded += 1;
+          }
+          if (c.time < minOlderTime) minOlderTime = c.time;
+        }
+        if (pageAdded === 0) break;
+        addedTotal += pageAdded;
+        oldestTime = minOlderTime;
         if (older.length < 400) break;
       }
+
       if (addedTotal > 0) {
-        setSymbolCandles(activePane.symbol, merged, activePane.interval);
-        setHistoryNote(`+${addedTotal} bars`);
-      } else {
+        const latestCurrent = getSymbolCandles(sym, interval)?.candles ?? initialCandles;
+        const mergedMap = new Map<number, Candle>();
+        fetchedByTime.forEach((c, t) => mergedMap.set(t, c));
+        for (const c of latestCurrent) mergedMap.set(c.time, c);
+        const merged = Array.from(mergedMap.values()).sort((a, b) => a.time - b.time);
+
+        setSymbolCandles(sym, merged, interval);
+        mergeHistoricalKlinesToCache(sym, interval, merged);
+        if (isStillActive()) {
+          setHistoryNote(`+${addedTotal} bars`);
+        }
+
+        const targetStart = merged[0]?.time;
+        if (Number.isFinite(targetStart) && reqTfsSnapshot.length > 0) {
+          await Promise.all(
+            reqTfsSnapshot.map(async (tf) => {
+              const mtfInterval = tf as Interval;
+              const existingMtf = getSymbolCandles(sym, mtfInterval)?.candles ?? [];
+              let mtfOldest = existingMtf[0]?.time;
+              if (mtfOldest !== undefined && mtfOldest <= targetStart) return;
+              if (mtfOldest === undefined) return;
+
+              const mtfExistingTimes = new Set(existingMtf.map((c) => c.time));
+              const mtfFetched = new Map<number, Candle>();
+              let mtfAdded = 0;
+
+              for (let page = 0; page < 4; page++) {
+                if (mtfOldest <= targetStart) break;
+                const { candles: olderMtf } = await fetchKlines(
+                  sym,
+                  mtfInterval,
+                  500,
+                  mtfOldest * 1000 - 1
+                );
+                if (!olderMtf || olderMtf.length === 0) break;
+                let pageAdded = 0;
+                let minTime = mtfOldest;
+                for (const c of olderMtf) {
+                  if (c.time < mtfOldest && !mtfExistingTimes.has(c.time) && !mtfFetched.has(c.time)) {
+                    mtfFetched.set(c.time, c);
+                    pageAdded += 1;
+                  }
+                  if (c.time < minTime) minTime = c.time;
+                }
+                if (pageAdded === 0) break;
+                mtfAdded += pageAdded;
+                mtfOldest = minTime;
+                if (olderMtf.length < 400) break;
+              }
+
+              if (mtfAdded > 0) {
+                const latestMtf = getSymbolCandles(sym, mtfInterval)?.candles ?? existingMtf;
+                const mtfMap = new Map<number, Candle>();
+                mtfFetched.forEach((c, t) => mtfMap.set(t, c));
+                for (const c of latestMtf) mtfMap.set(c.time, c);
+                const mtfMerged = Array.from(mtfMap.values()).sort((a, b) => a.time - b.time);
+                setSymbolCandles(sym, mtfMerged, mtfInterval);
+                mergeHistoricalKlinesToCache(sym, mtfInterval, mtfMerged);
+              }
+            })
+          );
+        }
+      } else if (isStillActive()) {
         setHistoryNote('No older data');
       }
     } catch {
-      setHistoryNote('Load failed');
+      if (isStillActive()) {
+        setHistoryNote('Load failed');
+      }
     } finally {
       setLoadingHistory(false);
     }
