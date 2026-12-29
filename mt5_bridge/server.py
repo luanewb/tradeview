@@ -16,8 +16,10 @@ import uvicorn
 
 BRIDGE_HOST = os.getenv("MT5_BRIDGE_HOST", "127.0.0.1")
 BRIDGE_PORT = int(os.getenv("MT5_BRIDGE_PORT", "8765"))
+DEFAULT_MT5_TERMINAL_PATH = r"C:\Program Files\FTMO Global Markets MT5 Terminal\terminal64.exe"
+MT5_TERMINAL_PATH = (os.getenv("MT5_TERMINAL_PATH") or DEFAULT_MT5_TERMINAL_PATH).strip()
 
-app = FastAPI(title="TradeView MT5 Local Bridge", version="1.0.29")
+app = FastAPI(title="TradeView MT5 Local Bridge", version="1.0.30")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -97,6 +99,7 @@ _catalog_cache: dict[str, Any] = {
     "aliases": {},
     "server": None,
     "company": None,
+    "terminalPath": None,
 }
 OFFSET_STORE_PATH = Path(__file__).resolve().parent.parent / "data" / "mt5-broker-offsets.json"
 _persisted_offsets: dict[str, int] | None = None
@@ -240,6 +243,13 @@ def _rebuild_catalog_locked() -> None:
         _catalog_cache["aliases"] = aliases
         _catalog_cache["company"] = getattr(ti, "company", None) if ti else None
         _catalog_cache["server"] = getattr(ai, "server", None) if ai else None
+        _catalog_cache["terminalPath"] = getattr(ti, "path", None) if ti else None
+
+
+def _initialize_mt5_locked() -> bool:
+    if MT5_TERMINAL_PATH and Path(MT5_TERMINAL_PATH).exists():
+        return bool(mt5.initialize(path=MT5_TERMINAL_PATH))
+    return bool(mt5.initialize())
 
 
 def ensure_mt5(force_catalog: bool = False) -> bool:
@@ -247,7 +257,7 @@ def ensure_mt5(force_catalog: bool = False) -> bool:
         ti = mt5.terminal_info()
         need_rebuild = force_catalog or (time.time() - _catalog_cache["ts"] > 60.0)
         if ti is None:
-            if not mt5.initialize():
+            if not _initialize_mt5_locked():
                 return False
             need_rebuild = True
         if need_rebuild or not _catalog_cache["symbols"]:
@@ -505,6 +515,7 @@ def _health_snapshot() -> dict[str, Any]:
             "connected": False,
             "server": None,
             "company": None,
+            "terminalPath": None,
             "utcOffsetSec": 0,
             "symbolCount": 0,
         }
@@ -515,6 +526,7 @@ def _health_snapshot() -> dict[str, Any]:
             "connected": True,
             "server": _catalog_cache["server"],
             "company": _catalog_cache["company"],
+            "terminalPath": _catalog_cache.get("terminalPath"),
             "utcOffsetSec": offset,
             "symbolCount": len(_catalog_cache["symbols"]),
         }
@@ -623,7 +635,7 @@ def get_tickers(symbols: str = Query(default="")) -> dict[str, Any]:
 def _read_live_kline_sync(mt5_sym: str, tf: int, agg_sec: int) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     with mt5_lock:
         if mt5.terminal_info() is None:
-            if not mt5.initialize():
+            if not _initialize_mt5_locked():
                 return (None, None)
         utc_offset = get_broker_utc_offset_locked()
         candle_offset = _effective_candle_utc_offset(tf, utc_offset)
@@ -722,7 +734,7 @@ def _poll_tickers_sync(
     out: list[dict[str, Any]] = []
     with mt5_lock:
         if mt5.terminal_info() is None:
-            if not mt5.initialize():
+            if not _initialize_mt5_locked():
                 return []
         for canon, mt5_sym in resolved:
             cached = d1_cache.get(mt5_sym)

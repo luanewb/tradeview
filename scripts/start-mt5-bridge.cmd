@@ -14,6 +14,8 @@ if "%ERRORLEVEL%"=="0" (
   exit /b 0
 )
 
+if not defined MT5_TERMINAL_PATH set "MT5_TERMINAL_PATH=C:\Program Files\FTMO Global Markets MT5 Terminal\terminal64.exe"
+
 set "PYTHON_EXE=C:\Users\bills\AppData\Local\Programs\Python\Python313\python.exe"
 if not exist "%PYTHON_EXE%" set "PYTHON_EXE=python"
 

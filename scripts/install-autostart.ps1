@@ -28,7 +28,22 @@ function Get-TradeViewTunnelProcs {
         Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Token) })
 }
 
+$Mt5Path = 'C:\Program Files\FTMO Global Markets MT5 Terminal\terminal64.exe'
+
+function Get-FtmoMt5Procs {
+    param([string]$Path)
+    if (-not $Path) { return @() }
+    return @(Get-CimInstance Win32_Process -Filter "Name='terminal64.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -ieq $Path) })
+}
+
 $existing = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue
+$bridgeExisting = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue
+$bridgeNeeded = -not $bridgeExisting
+
+$mt5Exists = Test-Path -LiteralPath $Mt5Path
+$mt5Procs = if ($mt5Exists) { @(Get-FtmoMt5Procs -Path $Mt5Path) } else { @() }
+$mt5Needed = $mt5Exists -and ($mt5Procs.Count -eq 0)
 
 $hasToken = $false
 $token = ''
@@ -43,7 +58,13 @@ if ($hasToken) {
 }
 $tunnelNeeded = $hasToken -and ($cfProcs.Count -eq 0)
 
-if ((-not $existing) -or $tunnelNeeded) {
+if ((-not $existing) -or $bridgeNeeded -or $mt5Needed -or $tunnelNeeded) {
+    if ($mt5Needed) {
+        Write-Host "Starting FTMO Global Markets MT5 Terminal (minimized) ..."
+    }
+    if ($bridgeNeeded) {
+        Write-Host "Starting TradeView MT5 Bridge silently on http://127.0.0.1:8765 ..."
+    }
     if (-not $existing) {
         Write-Host "Starting TradeView server silently on http://localhost:5173 ..."
     }
@@ -88,6 +109,22 @@ if ((-not $existing) -or $tunnelNeeded) {
         Write-Host "Local URL: http://localhost:5173 (already listening, PID: $(($existing | Select-Object -ExpandProperty OwningProcess -Unique) -join ', '))"
     }
 
+    if ($bridgeNeeded) {
+        for ($i = 0; $i -lt 16; $i++) {
+            Start-Sleep -Milliseconds 500
+            $bridgeExisting = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue
+            if ($bridgeExisting) { break }
+        }
+    }
+
+    if ($mt5Needed) {
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Milliseconds 500
+            $mt5Procs = @(Get-FtmoMt5Procs -Path $Mt5Path)
+            if ($mt5Procs.Count -gt 0) { break }
+        }
+    }
+
     if ($tunnelNeeded) {
         for ($i = 0; $i -lt 16; $i++) {
             Start-Sleep -Milliseconds 500
@@ -97,6 +134,24 @@ if ((-not $existing) -or $tunnelNeeded) {
     }
 } else {
     Write-Host "Local URL: http://localhost:5173 (already listening, PID: $(($existing | Select-Object -ExpandProperty OwningProcess -Unique) -join ', '))"
+}
+
+if ($mt5Exists) {
+    if ($mt5Procs.Count -gt 0) {
+        $mt5Pids = ($mt5Procs | Select-Object -ExpandProperty ProcessId) -join ', '
+        Write-Host "MT5 FTMO: running (PID: $mt5Pids)"
+    } else {
+        Write-Warning "MT5 FTMO did not start yet. Check logs\mt5-terminal.log."
+    }
+} else {
+    Write-Warning "MT5 FTMO not found at: $Mt5Path"
+}
+
+if ($bridgeExisting) {
+    $bridgePids = ($bridgeExisting | Select-Object -ExpandProperty OwningProcess -Unique) -join ', '
+    Write-Host "MT5 Bridge: running on http://127.0.0.1:8765 (PID: $bridgePids)"
+} else {
+    Write-Warning "MT5 Bridge did not start yet. Check logs\mt5-bridge.log."
 }
 
 if ($hasToken) {

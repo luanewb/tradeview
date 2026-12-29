@@ -8,6 +8,7 @@ pushd "%PROJECT_DIR%" || exit /b 1
 
 if not exist "logs" mkdir "logs"
 
+start "" /B cmd /c "%SCRIPT_DIR%start-mt5.cmd"
 start "" /B cmd /c "%SCRIPT_DIR%start-mt5-bridge.cmd"
 start "" /B cmd /c "%SCRIPT_DIR%start-cloudflared.cmd"
 
