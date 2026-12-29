@@ -291,7 +291,7 @@ export const IndicatorSettingsModal: React.FC = () => {
     }
     if (isPine && effectivePineCode) {
       const candles = getSymbolCandles(pane.symbol, pane.interval)?.candles ?? [];
-      const reqTfs = extractRequestedTimeframes(effectivePineCode);
+      const reqTfs = extractRequestedTimeframes(effectivePineCode, pineInputs);
       const mtfCandles: Record<string, Candle[]> = {};
       for (const tf of reqTfs) {
         const cached = getSymbolCandles(pane.symbol, tf as Interval)?.candles;

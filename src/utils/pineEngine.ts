@@ -15,6 +15,7 @@ import {
   type RawStrategyTrade,
   type StrategyBacktestOptions,
   type StrategyBacktestReport,
+  type StrategyCommissionType,
   type StrategyQtyType,
 } from './strategyAnalytics';
 
@@ -296,6 +297,50 @@ function applyColorTransparency(color: string, transp: number): string {
     return `rgba(${rgbaMatch[1]}, ${rgbaMatch[2]}, ${rgbaMatch[3]}, ${alpha.toFixed(2)})`;
   }
   return c;
+}
+
+const DISPLAY_FLAGS: Record<string, number> = {
+  'display.none': 0,
+  'display.pane': 1,
+  'display.data_window': 2,
+  'display.price_scale': 4,
+  'display.status_line': 8,
+  'display.all': 15,
+};
+
+const DAYOFWEEK_CONSTANTS: Record<string, number> = {
+  'dayofweek.sunday': 1,
+  'dayofweek.monday': 2,
+  'dayofweek.tuesday': 3,
+  'dayofweek.wednesday': 4,
+  'dayofweek.thursday': 5,
+  'dayofweek.friday': 6,
+  'dayofweek.saturday': 7,
+};
+
+const DYNAMIC_STRATEGY_VARS = new Set([
+  'strategy.position_size',
+  'strategy.position_avg_price',
+  'strategy.equity',
+  'strategy.closedtrades',
+  'strategy.wintrades',
+  'strategy.losstrades',
+  'strategy.eventrades',
+  'strategy.netprofit',
+  'strategy.grossprofit',
+  'strategy.grossloss',
+  'strategy.openprofit',
+  'strategy.opentrades',
+]);
+
+function isDisplayHiddenFromPane(d: Val): boolean {
+  if (typeof d === 'number') {
+    return Number.isFinite(d) && (Math.trunc(d) & 1) === 0;
+  }
+  if (typeof d === 'string') {
+    return d === 'display.none' || (!d.includes('all') && !d.includes('pane'));
+  }
+  return false;
 }
 
 const PLOT_STYLE_MAP: Record<string, PinePlotOutput['style']> = {
@@ -1634,18 +1679,47 @@ function normalizePineTimeframeToInterval(tfRaw: string): { interval: string | n
   return { interval: null, seconds: parseIntervalInfo(s, []).seconds };
 }
 
-export function extractRequestedTimeframes(code: string): string[] {
+export function extractRequestedTimeframes(
+  code: string,
+  inputOverrides?: Record<string, string | number | boolean>
+): string[] {
   const result = new Set<string>();
   try {
     const lines = buildLogicalLines(code);
     const { stmts } = parseStatements(lines, 0, 0);
+    const tfVarMap = new Map<string, string>();
+    for (const s of stmts) {
+      if (s.kind !== 'assign') continue;
+      const override = inputOverrides?.[s.target];
+      if (typeof override === 'string' && override.trim()) {
+        tfVarMap.set(s.target, override.trim());
+        continue;
+      }
+      if (s.expr.kind === 'str' && s.expr.val.trim()) {
+        tfVarMap.set(s.target, s.expr.val.trim());
+      } else if (
+        s.expr.kind === 'call' &&
+        (s.expr.name === 'input.timeframe' || s.expr.name === 'input.string')
+      ) {
+        const defExpr = s.expr.namedArgs.defval ?? s.expr.posArgs[0];
+        if (defExpr && defExpr.kind === 'str' && defExpr.val.trim()) {
+          tfVarMap.set(s.target, defExpr.val.trim());
+        }
+      }
+    }
     const scanExpr = (e: Expr | undefined) => {
       if (!e) return;
       if (e.kind === 'call') {
         if (e.name === 'request.security' || e.name === 'security') {
           const tfExpr = e.namedArgs.timeframe ?? e.posArgs[1];
-          if (tfExpr && tfExpr.kind === 'str' && tfExpr.val.trim()) {
-            const norm = normalizePineTimeframeToInterval(tfExpr.val);
+          const tfRaw =
+            tfExpr?.kind === 'str'
+              ? tfExpr.val
+              : tfExpr?.kind === 'ident'
+              ? tfVarMap.get(tfExpr.name)
+              : undefined;
+          if (tfRaw && tfRaw.trim()) {
+            const norm = normalizePineTimeframeToInterval(tfRaw);
             if (norm.interval) result.add(norm.interval);
           }
         }
@@ -1800,6 +1874,99 @@ const WEEKDAY_TO_PINE_DAY: Record<string, number> = {
   Fri: 6,
   Sat: 7,
 };
+
+interface PineDateParts {
+  year: number;
+  month: number;
+  dayofmonth: number;
+  dayofweek: number;
+  hour: number;
+  minute: number;
+  second: number;
+}
+
+function makePineDatePartsExtractor(tzRaw: string): (ms: number) => PineDateParts {
+  const tz = tzRaw.trim();
+  if (!tz || tz.toUpperCase() === 'UTC' || tz.toUpperCase() === 'GMT' || tz.toUpperCase() === 'Z') {
+    return (ms: number) => {
+      const d = new Date(ms);
+      return {
+        year: d.getUTCFullYear(),
+        month: d.getUTCMonth() + 1,
+        dayofmonth: d.getUTCDate(),
+        dayofweek: d.getUTCDay() + 1,
+        hour: d.getUTCHours(),
+        minute: d.getUTCMinutes(),
+        second: d.getUTCSeconds(),
+      };
+    };
+  }
+  const fixedMatch = tz.toUpperCase().match(/^(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$/);
+  if (fixedMatch) {
+    const sign = fixedMatch[1] === '-' ? -1 : 1;
+    const offsetMs =
+      sign * ((parseInt(fixedMatch[2], 10) || 0) * 60 + (parseInt(fixedMatch[3] ?? '0', 10) || 0)) * 60 * 1000;
+    return (ms: number) => {
+      const d = new Date(ms + offsetMs);
+      return {
+        year: d.getUTCFullYear(),
+        month: d.getUTCMonth() + 1,
+        dayofmonth: d.getUTCDate(),
+        dayofweek: d.getUTCDay() + 1,
+        hour: d.getUTCHours(),
+        minute: d.getUTCMinutes(),
+        second: d.getUTCSeconds(),
+      };
+    };
+  }
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    return (ms: number) => {
+      const parts = fmt.formatToParts(new Date(ms));
+      let year = 1970;
+      let month = 1;
+      let dayofmonth = 1;
+      let wd = '';
+      let hour = 0;
+      let minute = 0;
+      let second = 0;
+      for (const p of parts) {
+        if (p.type === 'year') year = parseInt(p.value, 10) || year;
+        else if (p.type === 'month') month = parseInt(p.value, 10) || month;
+        else if (p.type === 'day') dayofmonth = parseInt(p.value, 10) || dayofmonth;
+        else if (p.type === 'weekday') wd = p.value;
+        else if (p.type === 'hour') hour = (parseInt(p.value, 10) || 0) % 24;
+        else if (p.type === 'minute') minute = parseInt(p.value, 10) || 0;
+        else if (p.type === 'second') second = parseInt(p.value, 10) || 0;
+      }
+      const dayofweek = WEEKDAY_TO_PINE_DAY[wd] ?? new Date(ms).getUTCDay() + 1;
+      return { year, month, dayofmonth, dayofweek, hour, minute, second };
+    };
+  } catch {
+    return (ms: number) => {
+      const d = new Date(ms);
+      return {
+        year: d.getUTCFullYear(),
+        month: d.getUTCMonth() + 1,
+        dayofmonth: d.getUTCDate(),
+        dayofweek: d.getUTCDay() + 1,
+        hour: d.getUTCHours(),
+        minute: d.getUTCMinutes(),
+        second: d.getUTCSeconds(),
+      };
+    };
+  }
+}
 
 function makePineTimezoneExtractor(tzRaw: string): (ms: number) => { pineDay: number; curMin: number } {
   const tz = tzRaw.trim();
@@ -2719,12 +2886,30 @@ export function executePineScript(
       strategyOverrides?.commissionPct !== undefined && Number.isFinite(strategyOverrides.commissionPct)
         ? Math.max(0, strategyOverrides.commissionPct)
         : 0;
+    let stratCommissionType: StrategyCommissionType = 'percent';
+    let stratCommissionValue = stratCommissionPct;
     let stratCurrency = strategyOverrides?.currency || 'USDT';
     let stratEquity = stratInitialCapital;
+    let stratWinTrades = 0;
+    let stratLossTrades = 0;
+    let stratEvenTrades = 0;
+    let stratNetProfit = 0;
+    let stratGrossProfit = 0;
+    let stratGrossLoss = 0;
+    let currentStratBarIdx = -1;
     const barEquityArr = new Array<number>(N).fill(stratInitialCapital);
     let stratPos: (RawOpenPosition & { id: string }) | null = null;
     const stratPosSizeArr = new Array<number>(N).fill(0);
     const stratPosAvgPriceArr = new Array<number>(N).fill(NaN);
+    const stratClosedTradesArr = new Array<number>(N).fill(0);
+    const stratWinTradesArr = new Array<number>(N).fill(0);
+    const stratLossTradesArr = new Array<number>(N).fill(0);
+    const stratEvenTradesArr = new Array<number>(N).fill(0);
+    const stratNetProfitArr = new Array<number>(N).fill(0);
+    const stratGrossProfitArr = new Array<number>(N).fill(0);
+    const stratGrossLossArr = new Array<number>(N).fill(0);
+    const stratOpenProfitArr = new Array<number>(N).fill(0);
+    const stratOpenTradesArr = new Array<number>(N).fill(0);
     let inStrategyBarLoop = false;
     let stratPendingExit: {
       fromEntry?: string;
@@ -2734,13 +2919,38 @@ export function executePineScript(
       placedBar: number;
     } | null = null;
     const stratSeenMarkers = new Set<string>();
+    const datePartsCache = new Map<string, (ms: number) => PineDateParts>();
+    const getDatePartsExtractor = (tz: string) => {
+      const key = tz.trim() || 'UTC';
+      let ext = datePartsCache.get(key);
+      if (!ext) {
+        ext = makePineDatePartsExtractor(key);
+        datePartsCache.set(key, ext);
+      }
+      return ext;
+    };
+    const barssinceState = new Map<string, number>();
 
-    const openStratPos = (i: number, dir: 1 | -1, id: string, entryPrice: number) => {
+    const calcOrderCommission = (price: number, qty: number): number => {
+      const absQty = Math.abs(qty);
+      if (stratCommissionType === 'cash_per_contract') return absQty * stratCommissionValue;
+      if (stratCommissionType === 'cash_per_order') return stratCommissionValue;
+      return price * absQty * (stratCommissionValue / 100);
+    };
+
+    const getLiveUnrealized = (i: number): number => {
+      if (!stratPos) return 0;
+      return (closes[i] - stratPos.entryPrice) * stratPos.qty * stratPos.dir - stratPos.entryCommission;
+    };
+
+    const openStratPos = (i: number, dir: 1 | -1, id: string, entryPrice: number, explicitQty?: number) => {
       if (strategyOverrides?.fromTime !== undefined && times[i] < strategyOverrides.fromTime) return;
       if (strategyOverrides?.toTime !== undefined && times[i] > strategyOverrides.toTime) return;
       if (!Number.isFinite(entryPrice) || entryPrice <= 0) return;
       let qty = 0;
-      if (stratDefaultQtyType === 'percent_of_equity') {
+      if (explicitQty !== undefined && Number.isFinite(explicitQty) && explicitQty > 0) {
+        qty = explicitQty;
+      } else if (stratDefaultQtyType === 'percent_of_equity') {
         qty = stratEquity > 0 ? (stratEquity * (stratDefaultQtyValue / 100)) / entryPrice : 0;
       } else if (stratDefaultQtyType === 'cash') {
         qty = stratDefaultQtyValue / entryPrice;
@@ -2748,7 +2958,7 @@ export function executePineScript(
         qty = stratDefaultQtyValue;
       }
       if (!Number.isFinite(qty) || qty <= 0) return;
-      const entryCommission = entryPrice * qty * (stratCommissionPct / 100);
+      const entryCommission = calcOrderCommission(entryPrice, qty);
       stratPos = {
         dir,
         entryBar: i,
@@ -2767,10 +2977,20 @@ export function executePineScript(
     const closeStratPos = (i: number, exitPrice: number, exitSignal: string) => {
       if (!stratPos) return;
       const grossPnl = (exitPrice - stratPos.entryPrice) * stratPos.qty * stratPos.dir;
-      const exitCommission = exitPrice * stratPos.qty * (stratCommissionPct / 100);
+      const exitCommission = calcOrderCommission(exitPrice, stratPos.qty);
       const totalCommission = stratPos.entryCommission + exitCommission;
       const netPnl = grossPnl - totalCommission;
       stratEquity += netPnl;
+      stratNetProfit += netPnl;
+      if (netPnl > 1e-8) {
+        stratWinTrades++;
+        stratGrossProfit += netPnl;
+      } else if (netPnl < -1e-8) {
+        stratLossTrades++;
+        stratGrossLoss += Math.abs(netPnl);
+      } else {
+        stratEvenTrades++;
+      }
       const runup =
         stratPos.dir === 1
           ? Math.max(0, (stratPos.maxHigh - stratPos.entryPrice) * stratPos.qty)
@@ -2817,17 +3037,63 @@ export function executePineScript(
 
     // Resolve constant identifiers (color.*, plot.style_*, strategy.*, etc.)
     const resolveIdent = (name: string, barIdx: number | null): Val => {
-      if (name === 'strategy.position_size') {
-        if (barIdx !== null) {
-          return inStrategyBarLoop ? (stratPos ? stratPos.dir * stratPos.qty : 0) : (stratPosSizeArr[barIdx] ?? 0);
+      if (name === 'strategy.initial_capital') return stratInitialCapital;
+      if (DYNAMIC_STRATEGY_VARS.has(name)) {
+        const isLive = inStrategyBarLoop && barIdx !== null && barIdx === currentStratBarIdx;
+        if (name === 'strategy.position_size') {
+          return barIdx === null ? stratPosSizeArr : isLive ? (stratPos ? stratPos.dir * stratPos.qty : 0) : (stratPosSizeArr[barIdx] ?? 0);
         }
-        return stratPosSizeArr;
+        if (name === 'strategy.position_avg_price') {
+          return barIdx === null ? stratPosAvgPriceArr : isLive ? (stratPos ? stratPos.entryPrice : NaN) : (stratPosAvgPriceArr[barIdx] ?? NaN);
+        }
+        if (name === 'strategy.equity') {
+          return barIdx === null ? barEquityArr : isLive ? stratEquity + getLiveUnrealized(barIdx) : (barEquityArr[barIdx] ?? stratInitialCapital);
+        }
+        if (name === 'strategy.closedtrades') {
+          return barIdx === null ? stratClosedTradesArr : isLive ? stratRawTrades.length : (stratClosedTradesArr[barIdx] ?? 0);
+        }
+        if (name === 'strategy.wintrades') {
+          return barIdx === null ? stratWinTradesArr : isLive ? stratWinTrades : (stratWinTradesArr[barIdx] ?? 0);
+        }
+        if (name === 'strategy.losstrades') {
+          return barIdx === null ? stratLossTradesArr : isLive ? stratLossTrades : (stratLossTradesArr[barIdx] ?? 0);
+        }
+        if (name === 'strategy.eventrades') {
+          return barIdx === null ? stratEvenTradesArr : isLive ? stratEvenTrades : (stratEvenTradesArr[barIdx] ?? 0);
+        }
+        if (name === 'strategy.netprofit') {
+          return barIdx === null ? stratNetProfitArr : isLive ? stratNetProfit : (stratNetProfitArr[barIdx] ?? 0);
+        }
+        if (name === 'strategy.grossprofit') {
+          return barIdx === null ? stratGrossProfitArr : isLive ? stratGrossProfit : (stratGrossProfitArr[barIdx] ?? 0);
+        }
+        if (name === 'strategy.grossloss') {
+          return barIdx === null ? stratGrossLossArr : isLive ? stratGrossLoss : (stratGrossLossArr[barIdx] ?? 0);
+        }
+        if (name === 'strategy.openprofit') {
+          return barIdx === null ? stratOpenProfitArr : isLive ? getLiveUnrealized(barIdx) : (stratOpenProfitArr[barIdx] ?? 0);
+        }
+        if (name === 'strategy.opentrades') {
+          return barIdx === null ? stratOpenTradesArr : isLive ? (stratPos ? 1 : 0) : (stratOpenTradesArr[barIdx] ?? 0);
+        }
       }
-      if (name === 'strategy.position_avg_price') {
+      if (name in DAYOFWEEK_CONSTANTS) return DAYOFWEEK_CONSTANTS[name];
+      if (name in DISPLAY_FLAGS) return DISPLAY_FLAGS[name];
+      if (
+        name === 'year' ||
+        name === 'month' ||
+        name === 'dayofmonth' ||
+        name === 'dayofweek' ||
+        name === 'hour' ||
+        name === 'minute' ||
+        name === 'second'
+      ) {
+        const ext = getDatePartsExtractor('UTC');
         if (barIdx !== null) {
-          return inStrategyBarLoop ? (stratPos ? stratPos.entryPrice : NaN) : (stratPosAvgPriceArr[barIdx] ?? NaN);
+          const ms = timesMs[barIdx];
+          return Number.isFinite(ms) ? ext(ms)[name] : NaN;
         }
-        return stratPosAvgPriceArr;
+        return timesMs.map((ms) => (Number.isFinite(ms) ? ext(ms)[name] : NaN));
       }
       if (name in env) {
         const v = env[name];
@@ -2984,9 +3250,18 @@ export function executePineScript(
                 ? 1000
                 : 1;
           }
+          if (call.namedArgs.commission_type !== undefined && strategyOverrides?.commissionPct === undefined) {
+            const ct = String(ev(call.namedArgs.commission_type) ?? '');
+            if (ct.includes('cash_per_contract')) stratCommissionType = 'cash_per_contract';
+            else if (ct.includes('cash_per_order')) stratCommissionType = 'cash_per_order';
+            else stratCommissionType = 'percent';
+          }
           if (call.namedArgs.commission_value !== undefined && strategyOverrides?.commissionPct === undefined) {
             const cv = toNum(ev(call.namedArgs.commission_value));
-            if (Number.isFinite(cv) && cv >= 0) stratCommissionPct = cv;
+            if (Number.isFinite(cv) && cv >= 0) {
+              stratCommissionValue = cv;
+              stratCommissionPct = stratCommissionType === 'percent' ? cv : 0;
+            }
           }
           if (call.namedArgs.currency !== undefined && strategyOverrides?.currency === undefined) {
             const curRaw = String(ev(call.namedArgs.currency) ?? '').replace(/^currency\./, '');
@@ -3098,6 +3373,32 @@ export function executePineScript(
         return isNaVal(x);
       }
 
+      // Date/time component functions: year/month/dayofmonth/dayofweek/hour/minute/second(time[, timezone])
+      if (
+        name === 'hour' ||
+        name === 'minute' ||
+        name === 'second' ||
+        name === 'dayofweek' ||
+        name === 'year' ||
+        name === 'month' ||
+        name === 'dayofmonth'
+      ) {
+        const hasTimeArg = call.posArgs.length >= 1 || 'time' in call.namedArgs;
+        const tVal = hasTimeArg ? arg(0, 'time') : barIdx !== null ? timesMs[barIdx] : timesMs;
+        const tzRaw = call.posArgs.length >= 2 || 'timezone' in call.namedArgs ? arg(1, 'timezone') : 'UTC';
+        const tzScalar = isArraySeries(tzRaw) ? tzRaw[barIdx ?? tzRaw.length - 1] : tzRaw;
+        const tzStr = tzScalar === null || tzScalar === undefined ? 'UTC' : String(tzScalar);
+        const extract = getDatePartsExtractor(tzStr);
+        if (barIdx === null && isArraySeries(tVal)) {
+          return tVal.map((item) => {
+            const ms = toNum(item);
+            return Number.isFinite(ms) ? extract(ms)[name] : NaN;
+          });
+        }
+        const ms = toNum(isArraySeries(tVal) ? tVal[barIdx ?? tVal.length - 1] : tVal);
+        return Number.isFinite(ms) ? extract(ms)[name] : NaN;
+      }
+
       // time(timeframe, session, timezone) & time_close(...)
       if (name === 'time' || name === 'time_close') {
         const isClose = name === 'time_close';
@@ -3207,11 +3508,28 @@ export function executePineScript(
             if (!Number.isFinite(v)) return 'NaN';
             if (fmt === 'format.percent') return `${(v * 100).toFixed(2)}%`;
             if (fmt) {
-              const dotMatch = fmt.match(/\.(#+|0+)/);
-              if (dotMatch) {
-                const dec = dotMatch[1].length;
-                const s = v.toFixed(dec);
-                return dotMatch[1].startsWith('#') ? s.replace(/\.?0+$/, '') : s;
+              const useComma = fmt.includes(',');
+              const hasPattern = fmt.includes('#') || fmt.includes('0');
+              if (hasPattern) {
+                const absV = Math.abs(v);
+                const dotMatch = fmt.match(/\.(#+|0+)/);
+                let body: string;
+                if (dotMatch) {
+                  const dec = dotMatch[1].length;
+                  const s = absV.toFixed(dec);
+                  body = dotMatch[1].startsWith('#') ? s.replace(/\.?0+$/, '') : s;
+                } else {
+                  body = String(Math.round(absV));
+                }
+                const parts = body.split('.');
+                let intPart = parts[0] || '0';
+                const fracPart = parts[1];
+                if (useComma) {
+                  intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+                }
+                const formatted = fracPart ? `${intPart}.${fracPart}` : intPart;
+                const isZero = /^0(?:\.0+)?$/.test(body);
+                return v < 0 && !isZero ? `-${formatted}` : formatted;
               }
             }
             return String(v);
@@ -3441,6 +3759,17 @@ export function executePineScript(
             if (isHigh ? v > cv : v < cv) return NaN;
           }
           return cv;
+        }
+
+        // Stateful per-bar barssince
+        if (barIdx !== null && fn === 'barssince') {
+          const cond = toBool(evalExpr(call.posArgs[0], barIdx));
+          if (cond) {
+            barssinceState.set(taCacheKey, barIdx);
+            return 0;
+          }
+          const last = barssinceState.get(taCacheKey);
+          return last !== undefined && last <= barIdx ? barIdx - last : NaN;
         }
 
         // Stateful per-bar valuewhen
@@ -3921,9 +4250,9 @@ export function executePineScript(
         plotHandles.set(handleId, rawPoints);
 
         const dispExpr = call.namedArgs.display;
-        const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 'display.all';
-        if (dispRaw === 'display.none') return handleId;
-        if (isArraySeries(dispRaw) && dispRaw.every((d) => d === 'display.none')) return handleId;
+        const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 15;
+        if (isDisplayHiddenFromPane(dispRaw)) return handleId;
+        if (isArraySeries(dispRaw) && dispRaw.every((d) => isDisplayHiddenFromPane(d))) return handleId;
 
         const cExpr = call.namedArgs.color ?? call.posArgs[2];
         const cRaw = cExpr ? evalExpr(cExpr, null) : '#2962FF';
@@ -3954,7 +4283,7 @@ export function executePineScript(
         for (let i = 0; i < N; i++) {
           const tIdx = i + off;
           if (tIdx < 0 || tIdx >= N) continue;
-          if (dispArr[i] === 'display.none') continue;
+          if (isDisplayHiddenFromPane(dispArr[i])) continue;
           if (!Number.isFinite(vals[i])) continue;
           const barColor = cArr[i];
           if (isTransparentColor(barColor)) continue;
@@ -4000,9 +4329,9 @@ export function executePineScript(
       // Output: fill(hline1|plot1, hline2|plot2, ...)
       if (name === 'fill') {
         const dispExpr = call.namedArgs.display;
-        const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 'display.all';
-        if (dispRaw === 'display.none') return null;
-        if (isArraySeries(dispRaw) && dispRaw.every((d) => d === 'display.none')) return null;
+        const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 15;
+        if (isDisplayHiddenFromPane(dispRaw)) return null;
+        if (isArraySeries(dispRaw) && dispRaw.every((d) => isDisplayHiddenFromPane(d))) return null;
 
         const h1 = String(evalExpr(call.posArgs[0] ?? call.namedArgs.hline1 ?? call.namedArgs.plot1, null) ?? '');
         const h2 = String(evalExpr(call.posArgs[1] ?? call.namedArgs.hline2 ?? call.namedArgs.plot2, null) ?? '');
@@ -4082,9 +4411,9 @@ export function executePineScript(
       // Output: plotshape(...) / plotchar(...)
       if (name === 'plotshape' || name === 'plotchar') {
         const dispExpr = call.namedArgs.display;
-        const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 'display.all';
-        if (dispRaw === 'display.none') return null;
-        if (isArraySeries(dispRaw) && dispRaw.every((d) => d === 'display.none')) return null;
+        const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 15;
+        if (isDisplayHiddenFromPane(dispRaw)) return null;
+        if (isArraySeries(dispRaw) && dispRaw.every((d) => isDisplayHiddenFromPane(d))) return null;
 
         const condArr = asBoolArray(evalExpr(call.posArgs[0] ?? call.namedArgs.series, null), N);
         const shapeRaw = String(evalExpr(call.namedArgs.style ?? call.posArgs[2], null) ?? (name === 'plotchar' ? 'shape.circle' : 'shape.triangleup'));
@@ -4163,6 +4492,7 @@ export function executePineScript(
         const id = String(arg(0, 'id') ?? 'Entry');
         const dirRaw = String(arg(1, 'direction') ?? 'long');
         const dir: 1 | -1 = dirRaw === 'short' ? -1 : 1;
+        const qtyExpr = call.namedArgs.qty ?? call.posArgs[2];
         const commentRaw = call.namedArgs.comment !== undefined ? ev(call.namedArgs.comment) : undefined;
         const commentStr = typeof commentRaw === 'string' && commentRaw ? commentRaw : id;
         const whenExpr = call.namedArgs.when;
@@ -4196,7 +4526,9 @@ export function executePineScript(
                 marketPositionSize: 0,
               });
             }
-            openStratPos(i, dir, id, closes[i]);
+            const rawQty = qtyExpr ? toNum(evalExpr(qtyExpr, i)) : NaN;
+            const explicitQty = Number.isFinite(rawQty) && rawQty > 0 ? rawQty : undefined;
+            openStratPos(i, dir, id, closes[i], explicitQty);
             if (stratPos) {
               const curPos = stratPos;
               tradeMarkers.push({
@@ -4339,6 +4671,28 @@ export function executePineScript(
           };
         }
         return null;
+      }
+
+      // strategy.closedtrades.* trade accessor functions
+      if (name.startsWith('strategy.closedtrades.')) {
+        const cfn = name.slice('strategy.closedtrades.'.length);
+        const rawIdx = arg(0, 'trade_num');
+        const idx = Math.trunc(toNum(isArraySeries(rawIdx) ? rawIdx[barIdx ?? rawIdx.length - 1] : rawIdx));
+        const tr = idx >= 0 && idx < stratRawTrades.length ? stratRawTrades[idx] : undefined;
+        if (cfn === 'profit') return tr ? tr.pnl : NaN;
+        if (cfn === 'commission') return tr ? tr.commission : NaN;
+        if (cfn === 'entry_price') return tr ? tr.entryPrice : NaN;
+        if (cfn === 'exit_price') return tr ? tr.exitPrice : NaN;
+        if (cfn === 'size') return tr ? tr.dir * tr.qty : NaN;
+        if (cfn === 'entry_bar_index') return tr ? tr.entryBar : NaN;
+        if (cfn === 'exit_bar_index') return tr ? tr.exitBar : NaN;
+        if (cfn === 'entry_time') return tr ? (tr.entryTime < 1e12 ? tr.entryTime * 1000 : tr.entryTime) : NaN;
+        if (cfn === 'exit_time') return tr ? (tr.exitTime < 1e12 ? tr.exitTime * 1000 : tr.exitTime) : NaN;
+        if (cfn === 'entry_id') return tr ? tr.entrySignal : '';
+        if (cfn === 'exit_id') return tr ? tr.exitSignal : '';
+        if (cfn === 'max_runup') return tr ? tr.runup : NaN;
+        if (cfn === 'max_drawdown') return tr ? tr.drawdown : NaN;
+        return NaN;
       }
 
       // table.* support (builds overlay table rendered on chart)
@@ -4545,9 +4899,9 @@ export function executePineScript(
       // Output: bgcolor(color, offset, editable, show_last, title, display)
       if (name === 'bgcolor') {
         const dispExpr = call.namedArgs.display;
-        const dispRaw = dispExpr ? evalExpr(dispExpr, barIdx) : 'display.all';
-        if (dispRaw === 'display.none') return null;
-        if (isArraySeries(dispRaw) && dispRaw.every((d) => d === 'display.none')) return null;
+        const dispRaw = dispExpr ? evalExpr(dispExpr, barIdx) : 15;
+        if (isDisplayHiddenFromPane(dispRaw)) return null;
+        if (isArraySeries(dispRaw) && dispRaw.every((d) => isDisplayHiddenFromPane(d))) return null;
 
         const colorExpr = call.namedArgs.color ?? call.posArgs[0];
         if (!colorExpr) return null;
@@ -4580,7 +4934,7 @@ export function executePineScript(
           const cRaw = evalExpr(colorExpr, null);
           const dispArr = isArraySeries(dispRaw) ? dispRaw : null;
           for (let i = 0; i < curN; i++) {
-            if (dispArr && dispArr[i] === 'display.none') continue;
+            if (dispArr && isDisplayHiddenFromPane(dispArr[i])) continue;
             const c = isArraySeries(cRaw) ? cRaw[i] : cRaw;
             const tIdx = i + off;
             if (!isTransparentColor(c) && tIdx >= 0 && tIdx < curN) {
@@ -5224,10 +5578,70 @@ export function executePineScript(
       }
     };
 
+    const exprHasStrategyOrderCalls = (e: Expr): boolean => {
+      switch (e.kind) {
+        case 'unary':
+          return exprHasStrategyOrderCalls(e.arg);
+        case 'binary':
+          return exprHasStrategyOrderCalls(e.left) || exprHasStrategyOrderCalls(e.right);
+        case 'ternary':
+          return exprHasStrategyOrderCalls(e.cond) || exprHasStrategyOrderCalls(e.thenE) || exprHasStrategyOrderCalls(e.elseE);
+        case 'index':
+          return exprHasStrategyOrderCalls(e.target) || exprHasStrategyOrderCalls(e.offset);
+        case 'array':
+          return e.items.some(exprHasStrategyOrderCalls);
+        case 'call':
+          return (
+            e.name === 'strategy.entry' ||
+            e.name === 'strategy.close' ||
+            e.name === 'strategy.close_all' ||
+            e.name === 'strategy.exit' ||
+            e.posArgs.some(exprHasStrategyOrderCalls) ||
+            Object.values(e.namedArgs).some(exprHasStrategyOrderCalls)
+          );
+        case 'methodCall':
+          return (
+            exprHasStrategyOrderCalls(e.target) ||
+            e.posArgs.some(exprHasStrategyOrderCalls) ||
+            Object.values(e.namedArgs).some(exprHasStrategyOrderCalls)
+          );
+        default:
+          return false;
+      }
+    };
+
+    const stmtHasStrategyOrderCalls = (list: Stmt[]): boolean => {
+      for (const s of list) {
+        if (s.kind === 'assign' || s.kind === 'tupleAssign' || s.kind === 'expr') {
+          if (exprHasStrategyOrderCalls(s.expr)) return true;
+        } else if (s.kind === 'assignBlock') {
+          if (stmtHasStrategyOrderCalls([s.block])) return true;
+        } else if (s.kind === 'if') {
+          for (const br of s.branches) {
+            if (br.cond && exprHasStrategyOrderCalls(br.cond)) return true;
+            if (stmtHasStrategyOrderCalls(br.body)) return true;
+          }
+        } else if (s.kind === 'switch') {
+          if (s.subject && exprHasStrategyOrderCalls(s.subject)) return true;
+          for (const c of s.cases) {
+            if (c.match && exprHasStrategyOrderCalls(c.match)) return true;
+            if (stmtHasStrategyOrderCalls(c.body)) return true;
+          }
+        } else if (s.kind === 'forRange') {
+          if (exprHasStrategyOrderCalls(s.fromExpr) || exprHasStrategyOrderCalls(s.toExpr) || (s.stepExpr && exprHasStrategyOrderCalls(s.stepExpr))) return true;
+          if (stmtHasStrategyOrderCalls(s.body)) return true;
+        } else if (s.kind === 'forIn') {
+          if (exprHasStrategyOrderCalls(s.iterExpr)) return true;
+          if (stmtHasStrategyOrderCalls(s.body)) return true;
+        }
+      }
+      return false;
+    };
+
     const exprHasStrategyOps = (e: Expr): boolean => {
       switch (e.kind) {
         case 'ident':
-          return e.name === 'strategy.position_size' || e.name === 'strategy.position_avg_price';
+          return DYNAMIC_STRATEGY_VARS.has(e.name);
         case 'unary':
           return exprHasStrategyOps(e.arg);
         case 'binary':
@@ -5244,6 +5658,8 @@ export function executePineScript(
             e.name === 'strategy.close' ||
             e.name === 'strategy.close_all' ||
             e.name === 'strategy.exit' ||
+            e.name.startsWith('strategy.closedtrades.') ||
+            e.name.startsWith('strategy.opentrades.') ||
             e.posArgs.some(exprHasStrategyOps) ||
             Object.values(e.namedArgs).some(exprHasStrategyOps)
           );
@@ -5669,7 +6085,7 @@ export function executePineScript(
           continue;
         }
 
-        if (isStatefulStmt(s)) {
+        if (isStatefulStmt(s) || stmtHasStrategyOrderCalls([s])) {
           const block: Stmt[] = [];
           const activeNames = new Set<string>();
           while (idx < list.length) {
@@ -5685,26 +6101,38 @@ export function executePineScript(
             ) {
               break;
             }
-            const isSt = isStatefulStmt(cur);
+            const isSt = isStatefulStmt(cur) || stmtHasStrategyOps([cur]);
             const readsActive = stmtReadsAny(cur, activeNames);
             if (!isSt && !readsActive) break;
             if (!isSt && readsActive) {
               const target = cur.kind === 'assign' ? cur.target : null;
+              const depSet = new Set<string>(target ? [target] : []);
               let neededInLoop = false;
               for (let k = idx + 1; k < list.length; k++) {
                 const fut = list[k];
-                if (fut.kind === 'expr' && fut.expr.kind === 'call' && fut.expr.name === 'plot') break;
-                if (isStatefulStmt(fut) && target && stmtReadsAny(fut, new Set([target]))) {
-                  neededInLoop = true;
+                if (fut.kind === 'funcDef') break;
+                if (
+                  fut.kind === 'expr' &&
+                  fut.expr.kind === 'call' &&
+                  (fut.expr.name === 'plot' ||
+                    fut.expr.name === 'plotshape' ||
+                    fut.expr.name === 'plotchar' ||
+                    fut.expr.name === 'hline')
+                ) {
                   break;
+                }
+                if (depSet.size > 0 && stmtReadsAny(fut, depSet)) {
+                  if (isStatefulStmt(fut) || stmtHasStrategyOps([fut])) {
+                    neededInLoop = true;
+                    break;
+                  }
+                  if (fut.kind === 'assign') depSet.add(fut.target);
                 }
               }
               if (!neededInLoop) break;
             }
             block.push(cur);
-            if (cur.kind === 'assign' && (cur.isVar || cur.isReassign || mutatedNames.has(cur.target))) {
-              activeNames.add(cur.target);
-            } else if (cur.kind === 'assign' && readsActive) {
+            if (cur.kind === 'assign') {
               activeNames.add(cur.target);
             }
             idx++;
@@ -5717,15 +6145,16 @@ export function executePineScript(
               env[nm] = new Array<Val>(N).fill(initVal);
             }
           });
-          const hasStrat = stmtHasStrategyOps(block);
-          if (hasStrat) inStrategyBarLoop = true;
+          const hasStratOrders = stmtHasStrategyOrderCalls(block);
+          if (hasStratOrders) inStrategyBarLoop = true;
           try {
             for (let i = 0; i < N; i++) {
-              if (hasStrat && stratPos) {
+              if (hasStratOrders) currentStratBarIdx = i;
+              if (hasStratOrders && stratPos) {
                 if (highs[i] > stratPos.maxHigh) stratPos.maxHigh = highs[i];
                 if (lows[i] < stratPos.minLow) stratPos.minLow = lows[i];
               }
-              if (hasStrat && stratPos && stratPendingExit && stratPendingExit.placedBar < i) {
+              if (hasStratOrders && stratPos && stratPendingExit && stratPendingExit.placedBar < i) {
                 const pe = stratPendingExit;
                 if (!pe.fromEntry || pe.fromEntry === stratPos.id) {
                   let exitPrice: number | null = null;
@@ -5772,17 +6201,27 @@ export function executePineScript(
                 }
               }
               for (const bs of block) execStmtBar(bs, i);
-              if (hasStrat) {
+              if (hasStratOrders) {
+                const unrealized = getLiveUnrealized(i);
                 stratPosSizeArr[i] = stratPos ? stratPos.dir * stratPos.qty : 0;
                 stratPosAvgPriceArr[i] = stratPos ? stratPos.entryPrice : NaN;
-                const unrealized = stratPos
-                  ? (closes[i] - stratPos.entryPrice) * stratPos.qty * stratPos.dir - stratPos.entryCommission
-                  : 0;
                 barEquityArr[i] = stratEquity + unrealized;
+                stratClosedTradesArr[i] = stratRawTrades.length;
+                stratWinTradesArr[i] = stratWinTrades;
+                stratLossTradesArr[i] = stratLossTrades;
+                stratEvenTradesArr[i] = stratEvenTrades;
+                stratNetProfitArr[i] = stratNetProfit;
+                stratGrossProfitArr[i] = stratGrossProfit;
+                stratGrossLossArr[i] = stratGrossLoss;
+                stratOpenProfitArr[i] = unrealized;
+                stratOpenTradesArr[i] = stratPos ? 1 : 0;
               }
             }
           } finally {
-            if (hasStrat) inStrategyBarLoop = false;
+            if (hasStratOrders) {
+              inStrategyBarLoop = false;
+              currentStratBarIdx = -1;
+            }
           }
           continue;
         }
@@ -5980,6 +6419,8 @@ export function executePineScript(
         ? buildStrategyReport(stratRawTrades, stratPos, candles, barEquityArr, {
             initialCapital: stratInitialCapital,
             commissionPct: stratCommissionPct,
+            commissionType: stratCommissionType,
+            commissionValue: stratCommissionValue,
             currency: stratCurrency,
           })
         : undefined;

@@ -2224,7 +2224,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           // ---- Custom / Community Pine Script (with real fills & precision!) ----
           else if (ind.type === 'PINE' && ind.pineCode) {
             const symUpper = symbolRef.current.toUpperCase();
-            const reqTfs = extractRequestedTimeframes(ind.pineCode);
+            const reqTfs = extractRequestedTimeframes(ind.pineCode, ind.pineInputs);
             const mtfCandles: Record<string, Candle[]> = {};
             for (const tf of reqTfs) {
               const cached =
@@ -3154,7 +3154,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       const neededTfs = new Set<string>();
       for (const ind of pane.indicators) {
         if (!ind.visible || ind.type !== 'PINE' || !ind.pineCode) continue;
-        for (const tf of extractRequestedTimeframes(ind.pineCode)) {
+        for (const tf of extractRequestedTimeframes(ind.pineCode, ind.pineInputs)) {
           if (tf !== pane.interval) neededTfs.add(tf);
         }
       }
@@ -3164,7 +3164,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       for (const tf of neededTfs) {
         const key = `${symUpper}:${tf}`;
         const existing = getSymbolCandles(sym, tf as Interval)?.candles;
-        if (existing && existing.length >= 120) {
+        if (existing && existing.length >= 250) {
           if (mtfCandlesRef.current.get(key) !== existing) {
             mtfCandlesRef.current.set(key, existing);
             loadedFromRegistry = true;
@@ -3173,7 +3173,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
         if (mtfFetchedRef.current.has(key)) continue;
         mtfFetchedRef.current.add(key);
-        fetchKlines(sym, tf as Interval, 300)
+        fetchKlines(sym, tf as Interval, 500)
           .then((res) => {
             if (cancelled || symbolRef.current !== sym) return;
             if (res.candles && res.candles.length > 0) {

@@ -7,6 +7,7 @@ import {
 } from './indicators';
 
 export type StrategyQtyType = 'percent_of_equity' | 'fixed' | 'cash';
+export type StrategyCommissionType = 'percent' | 'cash_per_contract' | 'cash_per_order';
 
 export interface StrategyBacktestOptions {
   initialCapital?: number;
@@ -174,6 +175,8 @@ export interface StrategyBacktestReport {
   initialCapital: number;
   currency: string;
   commissionPct: number;
+  commissionType?: StrategyCommissionType;
+  commissionValue?: number;
   startTime: number;
   endTime: number;
   barCount: number;
@@ -346,7 +349,10 @@ export function buildStrategyReport(
   openPos: RawOpenPosition | null,
   candles: Candle[],
   barEquityArr: number[],
-  options: Required<Pick<StrategyBacktestOptions, 'initialCapital' | 'commissionPct' | 'currency'>>
+  options: Required<Pick<StrategyBacktestOptions, 'initialCapital' | 'commissionPct' | 'currency'>> & {
+    commissionType?: StrategyCommissionType;
+    commissionValue?: number;
+  }
 ): StrategyBacktestReport {
   const initialCapital =
     Number.isFinite(options.initialCapital) && options.initialCapital > 0
@@ -646,6 +652,8 @@ export function buildStrategyReport(
     initialCapital,
     currency,
     commissionPct,
+    commissionType: options.commissionType ?? 'percent',
+    commissionValue: options.commissionValue ?? commissionPct,
     startTime,
     endTime,
     barCount: n,

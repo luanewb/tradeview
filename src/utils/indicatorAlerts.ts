@@ -9,6 +9,7 @@ import type {
   PriceAlert,
 } from '../types/trading';
 import { formatAlertInterval, getAlertConditionMeta } from './alerts';
+import { getSymbolCandles } from './activeCandlesRegistry';
 import {
   applyIndicatorSource,
   calculateSmoothingOnPoints,
@@ -63,6 +64,7 @@ import {
 } from './indicators';
 import {
   executePineScript,
+  extractRequestedTimeframes,
   parsePineHeader,
   type PineAlertCallOutput,
   type PineAlertConditionMeta,
@@ -229,7 +231,7 @@ function buildBuiltinStrategyEvents(
 export function computeIndicatorEvaluation(
   ind: IndicatorConfig,
   candles: Candle[],
-  context?: { symbol?: string; interval?: string }
+  context?: { symbol?: string; interval?: string; mtfCandles?: Record<string, Candle[]> }
 ): IndicatorEvaluation {
   const plots: AlertPlotOption[] = [];
   const plotMaps = new Map<string, Map<number, number>>();
@@ -252,7 +254,19 @@ export function computeIndicatorEvaluation(
   };
 
   if (ind.type === 'PINE' && ind.pineCode) {
-    const res = executePineScript(ind.pineCode, candles, ind.pineInputs, undefined, context);
+    let execContext = context;
+    if (context?.symbol && !context.mtfCandles) {
+      const reqTfs = extractRequestedTimeframes(ind.pineCode, ind.pineInputs);
+      const mtfCandles: Record<string, Candle[]> = {};
+      for (const tf of reqTfs) {
+        const cached = getSymbolCandles(context.symbol, tf as Interval)?.candles;
+        if (cached && cached.length > 0) mtfCandles[tf] = cached;
+      }
+      if (Object.keys(mtfCandles).length > 0) {
+        execContext = { ...context, mtfCandles };
+      }
+    }
+    const res = executePineScript(ind.pineCode, candles, ind.pineInputs, undefined, execContext);
     if (res.ok) {
       res.plots.forEach((pl, idx) => {
         pushPlot(`plot_${idx}`, pl.title || `Plot ${idx + 1}`, pl.data);

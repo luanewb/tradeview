@@ -35,13 +35,17 @@ import {
 import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { fetchKlines } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { Candle, IndicatorConfig } from '../../types/trading';
+import type { Candle, IndicatorConfig, Interval } from '../../types/trading';
 import {
   getSymbolCandles,
   setSymbolCandles,
   subscribeCandles,
 } from '../../utils/activeCandlesRegistry';
-import { executePineScript, parsePineHeader } from '../../utils/pineEngine';
+import {
+  executePineScript,
+  extractRequestedTimeframes,
+  parsePineHeader,
+} from '../../utils/pineEngine';
 import { AlertClockIcon } from '../icons/TvIcons';
 import {
   buildBuiltinStrategyReport,
@@ -312,14 +316,67 @@ export const StrategyTesterPanel: React.FC = () => {
     return getSymbolCandles(activePane.symbol, activePane.interval)?.candles ?? [];
   }, [activePane.symbol, activePane.interval, candleVersion]);
 
+  const mtfFetchedRef = useRef<Set<string>>(new Set());
+
+  // Prefetch multi-timeframe candles requested by the active Pine strategy (request.security)
+  useEffect(() => {
+    if (!selectedStrat?.isPine || !selectedStrat.ind.pineCode) return;
+    let cancelled = false;
+    const sym = activePane.symbol;
+    const symUpper = sym.toUpperCase();
+    const reqTfs = extractRequestedTimeframes(
+      selectedStrat.ind.pineCode,
+      selectedStrat.ind.pineInputs
+    );
+    for (const tf of reqTfs) {
+      if (tf === activePane.interval) continue;
+      const existing = getSymbolCandles(sym, tf as Interval)?.candles;
+      if (existing && existing.length >= 250) continue;
+      const key = `${symUpper}:${tf}`;
+      if (mtfFetchedRef.current.has(key)) continue;
+      mtfFetchedRef.current.add(key);
+      fetchKlines(sym, tf as Interval, 500)
+        .then((res) => {
+          if (cancelled) return;
+          if (res.candles && res.candles.length > 0) {
+            setSymbolCandles(sym, res.candles, tf as Interval);
+          } else {
+            mtfFetchedRef.current.delete(key);
+          }
+        })
+        .catch(() => {
+          mtfFetchedRef.current.delete(key);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activePane.symbol,
+    activePane.interval,
+    selectedStrat?.isPine,
+    selectedStrat?.ind.pineCode,
+    selectedStrat?.ind.pineInputs,
+  ]);
+
   // Execute backtest
   const backtestResult = useMemo<{ report: StrategyBacktestReport | null; error?: string }>(() => {
+    void candleVersion;
     if (!selectedStrat || candles.length === 0) return { report: null };
     const overrides = {
       ...(capitalOverride !== undefined ? { initialCapital: capitalOverride } : {}),
       ...(commOverride !== undefined ? { commissionPct: commOverride } : {}),
     };
     if (selectedStrat.isPine && selectedStrat.ind.pineCode) {
+      const reqTfs = extractRequestedTimeframes(
+        selectedStrat.ind.pineCode,
+        selectedStrat.ind.pineInputs
+      );
+      const mtfCandles: Record<string, Candle[]> = {};
+      for (const tf of reqTfs) {
+        const cached = getSymbolCandles(activePane.symbol, tf as Interval)?.candles;
+        if (cached && cached.length > 0) mtfCandles[tf] = cached;
+      }
       const res = executePineScript(
         selectedStrat.ind.pineCode,
         candles,
@@ -328,6 +385,7 @@ export const StrategyTesterPanel: React.FC = () => {
         {
           symbol: activePane.symbol,
           interval: activePane.interval,
+          mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
         }
       );
       if (!res.ok) return { report: null, error: res.error };
@@ -335,7 +393,7 @@ export const StrategyTesterPanel: React.FC = () => {
     }
     const report = buildBuiltinStrategyReport(selectedStrat.ind, candles, overrides);
     return { report };
-  }, [selectedStrat, candles, capitalOverride, commOverride]);
+  }, [selectedStrat, candles, capitalOverride, commOverride, activePane.symbol, activePane.interval, candleVersion]);
 
   const report = backtestResult.report;
 
@@ -1245,7 +1303,13 @@ export const StrategyTesterPanel: React.FC = () => {
             data-testid="strategy-comm-btn"
           >
             <Percent size={11} style={{ color: 'var(--tv-text-secondary)' }} />
-            <span className="tabular-nums">{(report?.commissionPct ?? 0).toFixed(2)}%</span>
+            <span className="tabular-nums">
+              {commOverride === undefined && report?.commissionType === 'cash_per_contract'
+                ? `$${report.commissionValue ?? 0}/ct`
+                : commOverride === undefined && report?.commissionType === 'cash_per_order'
+                ? `$${report.commissionValue ?? 0}/ord`
+                : `${(report?.commissionPct ?? 0).toFixed(2)}%`}
+            </span>
             <ChevronDown size={11} />
           </button>
           <ToolbarPopover
