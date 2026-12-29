@@ -24,8 +24,6 @@ export const QuickOrderPanel: React.FC = () => {
     refreshBinanceAccount,
     setApiSettingsModalOpen,
     pushNotification,
-    setBottomPanelOpen,
-    setBottomPanelTab,
     placeOrder,
   } = useTradeStore();
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
@@ -83,6 +81,7 @@ export const QuickOrderPanel: React.FC = () => {
         price: effectivePrice,
         takeProfit: tp ? Number(tp) : undefined,
         stopLoss: sl ? Number(sl) : undefined,
+        openBottomPanel: false,
       });
       setTp('');
       setSl('');
@@ -131,8 +130,6 @@ export const QuickOrderPanel: React.FC = () => {
       }
       setTp('');
       setSl('');
-      setBottomPanelOpen(true);
-      setBottomPanelTab(type === 'market' ? 'positions' : 'orders');
       void refreshBinanceAccount(resolved.binanceSymbol);
     } catch (err) {
       pushNotification(

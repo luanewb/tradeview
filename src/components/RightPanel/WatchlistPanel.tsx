@@ -1261,6 +1261,7 @@ export const WatchlistPanel: React.FC = () => {
                 type: 'market',
                 qty: activeTicker.price >= 10000 ? 0.01 : activeTicker.price >= 100 ? 0.1 : 1,
                 price: activeTicker.price,
+                openBottomPanel: false,
               });
             }}
           >
@@ -1277,6 +1278,7 @@ export const WatchlistPanel: React.FC = () => {
                 type: 'market',
                 qty: activeTicker.price >= 10000 ? 0.01 : activeTicker.price >= 100 ? 0.1 : 1,
                 price: activeTicker.price,
+                openBottomPanel: false,
               });
             }}
           >

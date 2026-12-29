@@ -420,8 +420,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       refreshBinanceAccount,
       setApiSettingsModalOpen,
       pushNotification,
-      setBottomPanelOpen,
-      setBottomPanelTab,
       setDemoMode,
       showFtmoEvents,
       toggleShowFtmoEvents,
@@ -453,8 +451,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         refreshBinanceAccount: s.refreshBinanceAccount,
         setApiSettingsModalOpen: s.setApiSettingsModalOpen,
         pushNotification: s.pushNotification,
-        setBottomPanelOpen: s.setBottomPanelOpen,
-        setBottomPanelTab: s.setBottomPanelTab,
         setDemoMode: s.setDemoMode,
         showFtmoEvents: s.showFtmoEvents,
         toggleShowFtmoEvents: s.toggleShowFtmoEvents,
@@ -3772,6 +3768,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     type: 'market',
                     qty,
                     price: livePrice,
+                    openBottomPanel: false,
                   });
                   return;
                 }
@@ -3807,8 +3804,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                       `${res.quantity} @ ${formatPrice(res.price)}`,
                       'order'
                     );
-                    setBottomPanelOpen(true);
-                    setBottomPanelTab('positions');
                     void refreshBinanceAccount(resolved.binanceSymbol);
                   })
                   .catch((err) => {
