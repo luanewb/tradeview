@@ -29,7 +29,8 @@ function isValidRightPanelTab(raw: unknown): raw is RightPanelTab {
     raw === 'watchlist' ||
     raw === 'alerts' ||
     raw === 'order' ||
-    raw === 'objects'
+    raw === 'objects' ||
+    raw === 'movers'
   );
 }
 

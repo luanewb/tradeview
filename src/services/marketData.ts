@@ -2802,6 +2802,199 @@ export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> 
   return [...spot, ...fapi, ...dapi, ...mt5Tickers, ...yahoo, ...tdFxcm];
 }
 
+export type BinanceScreenerMarket = 'spot' | 'futures';
+
+export interface BinanceScreenerItem {
+  symbol: string;
+  providerSymbol: string;
+  baseAsset: string;
+  quoteAsset: string;
+  market: BinanceScreenerMarket;
+  price: number;
+  priceChange: number;
+  priceChangePercent: number;
+  highPrice: number;
+  lowPrice: number;
+  volume: number;
+  quoteVolume: number;
+}
+
+export interface BinanceScreenerResult {
+  market: BinanceScreenerMarket;
+  items: BinanceScreenerItem[];
+  updatedAt: number;
+}
+
+const SCREENER_CACHE_TTL_MS = 10_000;
+const screenerCache: Record<BinanceScreenerMarket, { ts: number; items: BinanceScreenerItem[] }> = {
+  spot: { ts: 0, items: [] },
+  futures: { ts: 0, items: [] },
+};
+const screenerInflight: Partial<Record<BinanceScreenerMarket, Promise<BinanceScreenerResult>>> = {};
+
+export async function fetchBinance24hScreener(
+  market: BinanceScreenerMarket,
+  force = false
+): Promise<BinanceScreenerResult> {
+  const now = Date.now();
+  const cached = screenerCache[market];
+  if (!force && cached.items.length > 0 && now - cached.ts < SCREENER_CACHE_TTL_MS) {
+    return {
+      market,
+      items: cached.items,
+      updatedAt: cached.ts,
+    };
+  }
+
+  const existing = screenerInflight[market];
+  if (existing) {
+    return existing;
+  }
+
+  const task = (async (): Promise<BinanceScreenerResult> => {
+    if (market === 'spot') {
+      const catalogReady = loadedSpot && cachedSpotSymbols && cachedSpotSymbols.length > 0;
+      const catalogPromise = catalogReady ? Promise.resolve() : fetchExchangeSymbols().catch(() => {});
+      const tickerPromise =
+        !force && spotAllCache.map.size > 0 && Date.now() - spotAllCache.ts < SCREENER_CACHE_TTL_MS
+          ? Promise.resolve(Array.from(spotAllCache.map.values()))
+          : fetchSpotWithFallback('/api/v3/ticker/24hr', 12000).then(async (res) => {
+              const all = (await res.json()) as Binance24hRaw[];
+              spotAllCache.map = new Map(all.map((x) => [x.symbol.toUpperCase(), x]));
+              spotAllCache.ts = Date.now();
+              return all;
+            });
+
+      const [, rawList] = await Promise.all([catalogPromise, tickerPromise]);
+
+      const spotLookup = new Map<string, SymbolInfo>();
+      if (cachedSpotSymbols && cachedSpotSymbols.length > 0) {
+        for (const info of cachedSpotSymbols) {
+          spotLookup.set(info.providerSymbol.toUpperCase(), info);
+        }
+      }
+
+      const items: BinanceScreenerItem[] = [];
+      for (const raw of rawList) {
+        if (!raw || !raw.symbol) continue;
+        const provUpper = raw.symbol.toUpperCase();
+        const catalogInfo = spotLookup.get(provUpper);
+        if (spotLookup.size > 0 && !catalogInfo) continue;
+
+        const price = Number(raw.lastPrice);
+        const quoteVolume = Number(raw.quoteVolume);
+        if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(quoteVolume) || quoteVolume <= 0) {
+          continue;
+        }
+
+        const info = catalogInfo ?? getSymbolInfo(provUpper);
+        const priceChange = Number(raw.priceChange);
+        const priceChangePercent = Number(raw.priceChangePercent);
+        const highPrice = Number(raw.highPrice);
+        const lowPrice = Number(raw.lowPrice);
+        const volume = Number(raw.volume);
+
+        items.push({
+          symbol: info.symbol,
+          providerSymbol: provUpper,
+          baseAsset: info.baseAsset,
+          quoteAsset: info.quoteAsset,
+          market: 'spot',
+          price,
+          priceChange: Number.isFinite(priceChange) ? priceChange : 0,
+          priceChangePercent: Number.isFinite(priceChangePercent) ? priceChangePercent : 0,
+          highPrice: Number.isFinite(highPrice) ? highPrice : price,
+          lowPrice: Number.isFinite(lowPrice) ? lowPrice : price,
+          volume: Number.isFinite(volume) ? volume : 0,
+          quoteVolume,
+        });
+      }
+
+      const updatedAt = Date.now();
+      screenerCache.spot = { ts: updatedAt, items };
+      return { market: 'spot', items, updatedAt };
+    }
+
+    // Binance USD-M Futures Perpetual
+    const catalogReady = loadedFapi && cachedFapiSymbols && cachedFapiSymbols.length > 0;
+    const catalogPromise = catalogReady ? Promise.resolve() : fetchExchangeSymbols().catch(() => {});
+    const tickerPromise =
+      !force && fapiAllCache.map.size > 0 && Date.now() - fapiAllCache.ts < SCREENER_CACHE_TTL_MS
+        ? Promise.resolve(Array.from(fapiAllCache.map.values()))
+        : fetchJsonWithFallback<Binance24hRaw[]>(
+            FAPI_REST_BASES,
+            '/fapi/v1/ticker/24hr',
+            12000,
+            'fapi'
+          ).then((all) => {
+            fapiAllCache.map = new Map(all.map((x) => [x.symbol.toUpperCase(), x]));
+            fapiAllCache.ts = Date.now();
+            return all;
+          });
+
+    const [, rawList] = await Promise.all([catalogPromise, tickerPromise]);
+
+    const fapiLookup = new Map<string, SymbolInfo>();
+    if (cachedFapiSymbols && cachedFapiSymbols.length > 0) {
+      for (const info of cachedFapiSymbols) {
+        if (info.contractType === 'PERPETUAL') {
+          fapiLookup.set(info.providerSymbol.toUpperCase(), info);
+        }
+      }
+    }
+
+    const items: BinanceScreenerItem[] = [];
+    for (const raw of rawList) {
+      if (!raw || !raw.symbol) continue;
+      const provUpper = raw.symbol.toUpperCase();
+      if (fapiLookup.size > 0) {
+        if (!fapiLookup.has(provUpper)) continue;
+      } else if (/_\d{6}$/.test(provUpper)) {
+        continue;
+      }
+
+      const price = Number(raw.lastPrice);
+      const quoteVolume = Number(raw.quoteVolume);
+      if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(quoteVolume) || quoteVolume <= 0) {
+        continue;
+      }
+
+      const catalogInfo = fapiLookup.get(provUpper);
+      const canonical = catalogInfo?.symbol ?? `${provUpper}.P`;
+      const info = catalogInfo ?? getSymbolInfo(canonical);
+      const priceChange = Number(raw.priceChange);
+      const priceChangePercent = Number(raw.priceChangePercent);
+      const highPrice = Number(raw.highPrice);
+      const lowPrice = Number(raw.lowPrice);
+      const volume = Number(raw.volume);
+
+      items.push({
+        symbol: canonical,
+        providerSymbol: provUpper,
+        baseAsset: info.baseAsset,
+        quoteAsset: info.quoteAsset,
+        market: 'futures',
+        price,
+        priceChange: Number.isFinite(priceChange) ? priceChange : 0,
+        priceChangePercent: Number.isFinite(priceChangePercent) ? priceChangePercent : 0,
+        highPrice: Number.isFinite(highPrice) ? highPrice : price,
+        lowPrice: Number.isFinite(lowPrice) ? lowPrice : price,
+        volume: Number.isFinite(volume) ? volume : 0,
+        quoteVolume,
+      });
+    }
+
+    const updatedAt = Date.now();
+    screenerCache.futures = { ts: updatedAt, items };
+    return { market: 'futures', items, updatedAt };
+  })().finally(() => {
+    delete screenerInflight[market];
+  });
+
+  screenerInflight[market] = task;
+  return task;
+}
+
 // ---------- WebSocket & Polling Realtime Managers ----------
 type KlineCallback = (candle: Candle, isClosed: boolean, isDemo?: boolean) => void;
 

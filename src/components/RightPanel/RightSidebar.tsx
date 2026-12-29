@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useTradeStore } from '../../store/useTradeStore';
 import { AlertsPanel } from './AlertsPanel';
+import { BinanceMoversPanel } from './BinanceMoversPanel';
 import { ObjectTreePanel } from './ObjectTreePanel';
 import { QuickOrderPanel } from './QuickOrderPanel';
 import { WatchlistPanel } from './WatchlistPanel';
@@ -63,6 +64,7 @@ export const RightSidebar: React.FC = () => {
         {rightPanelTab === 'alerts' && <AlertsPanel />}
         {rightPanelTab === 'order' && <QuickOrderPanel />}
         {rightPanelTab === 'objects' && <ObjectTreePanel />}
+        {rightPanelTab === 'movers' && <BinanceMoversPanel />}
       </aside>
     </>
   );

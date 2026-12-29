@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useTradeStore } from '../../store/useTradeStore';
 import {
   AlertClockIcon,
+  BinanceMoversIcon,
   ObjectTreeIcon,
   OrderTicketIcon,
   WatchlistRailIcon,
@@ -78,6 +79,17 @@ export const RightIconRail: React.FC = () => {
           data-testid="rail-objects"
         >
           <ObjectTreeIcon size={28} />
+        </button>
+      </div>
+
+      <div className="flex h-[44px] w-[44px] items-center justify-center">
+        <button
+          className={btnCls(rightPanelTab === 'movers')}
+          onClick={() => setRightPanelTab('movers')}
+          title="Binance 24h Gainers & Volume"
+          data-testid="rail-movers"
+        >
+          <BinanceMoversIcon size={28} />
         </button>
       </div>
     </aside>

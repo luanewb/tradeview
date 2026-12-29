@@ -1,8 +1,12 @@
 export {
   ensureMt5CatalogLoaded,
   fetch24hTickers,
+  fetchBinance24hScreener,
   fetchExchangeSymbols,
   fetchKlines,
+  type BinanceScreenerItem,
+  type BinanceScreenerMarket,
+  type BinanceScreenerResult,
   generateDemoCandles,
   getBinanceRateLimitInfo,
   getCachedExchangeSymbols,

@@ -683,7 +683,7 @@ export interface SymbolInfo {
   contractType?: string;
 }
 
-export type RightPanelTab = 'watchlist' | 'alerts' | 'order' | 'objects' | null;
+export type RightPanelTab = 'watchlist' | 'alerts' | 'order' | 'objects' | 'movers' | null;
 export type BottomPanelTab = 'positions' | 'orders' | 'history' | 'alerts' | 'strategy' | 'pine' | 'autotrade';
 
 export type AutoTradeDirection = 'both' | 'long_only' | 'short_only';

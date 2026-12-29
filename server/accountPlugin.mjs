@@ -512,7 +512,8 @@ function isValidRightPanelTab(raw) {
     raw === 'watchlist' ||
     raw === 'alerts' ||
     raw === 'order' ||
-    raw === 'objects'
+    raw === 'objects' ||
+    raw === 'movers'
   );
 }
 

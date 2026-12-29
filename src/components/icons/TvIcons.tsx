@@ -356,6 +356,14 @@ export const ObjectTreeIcon: React.FC<IconProps> = ({ size = 28, className }) =>
   </svg>
 );
 
+export const BinanceMoversIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6 15.5l4.8-4.5 3.7 3.2L22 7" />
+    <path d="M17.5 7H22v4.5" />
+    <path d="M7.5 22v-3.5M12 22v-5M16.5 22v-3M21 22v-6.5" />
+  </svg>
+);
+
 export const OrderTicketIcon: React.FC<IconProps> = ({ size = 28, className }) => (
   <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
     <path d="M9.5 11.8l4.5-4.8 4.5 4.8M14 7v10.5" />
