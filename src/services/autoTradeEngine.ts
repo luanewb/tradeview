@@ -8,6 +8,7 @@ import type {
   StrategyAutoTradeBot,
   TradingBroker,
 } from '../types/trading';
+import { getSymbolCandles } from '../utils/activeCandlesRegistry';
 import { computeIndicatorEvaluation } from '../utils/indicatorAlerts';
 import { formatPrice } from '../utils/indicators';
 import type { PineStrategyEvent } from '../utils/pineEngine';
@@ -561,9 +562,12 @@ export async function evaluateAndExecuteAutoTradeBots(
     if (evalBar.time < minBarTime) continue;
     if (bot.timing === 'on_bar_close' && bot.lastProcessedBarTime === evalBar.time) continue;
 
+    const lastBarConfirmed =
+      getSymbolCandles(upperSym, interval)?.lastBarConfirmed ?? isBarClose;
     const evalRes = computeIndicatorEvaluation(bot.indicatorSnapshot, candles, {
       symbol: upperSym,
       interval,
+      lastBarConfirmed,
     });
     const barEvents = evalRes.strategyEvents.filter((e) => e.time === evalBar.time);
     if (barEvents.length === 0) continue;

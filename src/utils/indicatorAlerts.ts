@@ -231,7 +231,12 @@ function buildBuiltinStrategyEvents(
 export function computeIndicatorEvaluation(
   ind: IndicatorConfig,
   candles: Candle[],
-  context?: { symbol?: string; interval?: string; mtfCandles?: Record<string, Candle[]> }
+  context?: {
+    symbol?: string;
+    interval?: string;
+    mtfCandles?: Record<string, Candle[]>;
+    lastBarConfirmed?: boolean;
+  }
 ): IndicatorEvaluation {
   const plots: AlertPlotOption[] = [];
   const plotMaps = new Map<string, Map<number, number>>();
@@ -244,6 +249,14 @@ export function computeIndicatorEvaluation(
     return { plots, plotMaps, strategyEvents, alertConditions, alertCalls, patternEvents };
   }
 
+  let effectiveContext = context;
+  if (context?.symbol && context?.interval && context.lastBarConfirmed === undefined) {
+    const confirmed = getSymbolCandles(context.symbol, context.interval as Interval)?.lastBarConfirmed;
+    if (confirmed !== undefined) {
+      effectiveContext = { ...context, lastBarConfirmed: confirmed };
+    }
+  }
+
   const pushPlot = (
     key: string,
     label: string,
@@ -254,16 +267,16 @@ export function computeIndicatorEvaluation(
   };
 
   if (ind.type === 'PINE' && ind.pineCode) {
-    let execContext = context;
-    if (context?.symbol && !context.mtfCandles) {
+    let execContext = effectiveContext;
+    if (effectiveContext?.symbol && !effectiveContext.mtfCandles) {
       const reqTfs = extractRequestedTimeframes(ind.pineCode, ind.pineInputs);
       const mtfCandles: Record<string, Candle[]> = {};
       for (const tf of reqTfs) {
-        const cached = getSymbolCandles(context.symbol, tf as Interval)?.candles;
+        const cached = getSymbolCandles(effectiveContext.symbol, tf as Interval)?.candles;
         if (cached && cached.length > 0) mtfCandles[tf] = cached;
       }
       if (Object.keys(mtfCandles).length > 0) {
-        execContext = { ...context, mtfCandles };
+        execContext = { ...effectiveContext, mtfCandles };
       }
     }
     const res = executePineScript(ind.pineCode, candles, ind.pineInputs, undefined, execContext);
@@ -486,7 +499,7 @@ export function computeIndicatorEvaluation(
         candles,
         ind.pineInputs,
         undefined,
-        context
+        effectiveContext
       );
       if (res.ok) {
         res.plots.forEach((pl, idx) => {

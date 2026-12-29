@@ -2886,6 +2886,58 @@ function stableSerialize(obj: unknown): string {
   return out;
 }
 
+function buildPineCacheKey(
+  code: string,
+  inputOverrides?: Record<string, number | boolean | string>,
+  strategyOverrides?: StrategyBacktestOptions,
+  context?: PineExecutionContext
+): string {
+  const usesTheme = code.includes('chart.bg_color') || code.includes('chart.fg_color');
+  const normTheme = usesTheme ? (context?.theme ?? 'dark') : '';
+  const lastBarConfirmed = context?.lastBarConfirmed !== false;
+  return `${code}\0${stableSerialize(inputOverrides)}\0${stableSerialize(strategyOverrides)}\0${context?.symbol ?? ''}\0${context?.interval ?? ''}\0${normTheme}\0${lastBarConfirmed ? '1' : '0'}`;
+}
+
+export function primePineExecCache(
+  code: string,
+  candles: Candle[],
+  inputOverrides: Record<string, number | boolean | string> | undefined,
+  strategyOverrides: StrategyBacktestOptions | undefined,
+  context: PineExecutionContext | undefined,
+  result: PineExecutionResult
+): void {
+  if (!result.ok) return;
+  const cLen = candles.length;
+  const firstC = cLen > 0 ? candles[0] : undefined;
+  const lastC = cLen > 0 ? candles[cLen - 1] : undefined;
+  const key = buildPineCacheKey(code, inputOverrides, strategyOverrides, context);
+  const mtfSnapshot = buildMtfSnapshot(context?.mtfCandles);
+
+  for (let ci = pineExecCache.length - 1; ci >= 0; ci--) {
+    if (pineExecCache[ci].key === key) {
+      pineExecCache.splice(ci, 1);
+    }
+  }
+
+  pineExecCache.push({
+    key,
+    candlesRef: candles,
+    candlesLen: cLen,
+    firstTime: firstC ? firstC.time : 0,
+    lastTime: lastC ? lastC.time : 0,
+    lastOpen: lastC ? lastC.open : 0,
+    lastHigh: lastC ? lastC.high : 0,
+    lastLow: lastC ? lastC.low : 0,
+    lastClose: lastC ? lastC.close : 0,
+    lastVolume: lastC ? lastC.volume : 0,
+    mtfSnapshot,
+    result,
+  });
+  if (pineExecCache.length > MAX_PINE_EXEC_CACHE) {
+    pineExecCache.shift();
+  }
+}
+
 export function executePineScript(
   code: string,
   candles: Candle[],
@@ -2905,7 +2957,7 @@ export function executePineScript(
   const lVol = lastC ? lastC.volume : 0;
   const lastBarConfirmed = context?.lastBarConfirmed !== false;
   const mtfSnapshot = buildMtfSnapshot(context?.mtfCandles);
-  const cacheKey = `${code}\0${stableSerialize(inputOverrides)}\0${stableSerialize(strategyOverrides)}\0${context?.symbol ?? ''}\0${context?.interval ?? ''}\0${context?.theme ?? ''}\0${lastBarConfirmed ? '1' : '0'}`;
+  const cacheKey = buildPineCacheKey(code, inputOverrides, strategyOverrides, context);
 
   for (let ci = pineExecCache.length - 1; ci >= 0; ci--) {
     const entry = pineExecCache[ci];

@@ -1,2 +1,2 @@
-export const APP_VERSION = '1.0.99';
+export const APP_VERSION = '1.1.00';
 export const APP_NAME = 'TradeView';

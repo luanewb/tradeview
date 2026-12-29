@@ -142,12 +142,19 @@ import {
   executePineScript,
   extractRequestedTimeframes,
   parsePineHeader,
+  primePineExecCache,
   type PineBoxOutput,
+  type PineExecutionResult,
   type PineLabelOutput,
   type PineLineFillOutput,
   type PineLineOutput,
   type PineTableOutput,
 } from '../../utils/pineEngine';
+import {
+  clearPineWorkerPane,
+  runPineScriptsInWorker,
+  type PineWorkerScriptTask,
+} from '../../utils/pineWorkerClient';
 import {
   applyHexOpacity,
   applyIndicatorSource,
@@ -253,6 +260,60 @@ interface IndicatorValueTrack {
   isVolumeFormat?: boolean;
   sparse?: boolean;
   hasValueAtLastBar?: boolean;
+}
+
+interface LiveSeriesSlot {
+  series: ISeriesApi<SeriesType>;
+  pIdx: number;
+  plotType: 'line' | 'stepline' | 'area' | 'columns' | 'histogram' | 'circles';
+  lineBreak: boolean;
+  lineBreakPrimitive?: LineBreakPrimitive;
+  lastTime: number;
+  lastLen: number;
+  hasValueAtLastBar: boolean;
+  lvv: boolean;
+  color: string;
+  prec: number;
+  isVolumeFormat?: boolean;
+}
+
+interface LiveIndicatorEntry {
+  indType: IndicatorConfig['type'];
+  slots: Map<string, LiveSeriesSlot>;
+  fillPrimitive: IndicatorFillsPrimitive | null;
+  hlinesCount: number;
+  paneIndex: number;
+}
+
+function buildLineBreakSegments(
+  clean: { time: Time; value: number; color?: string }[],
+  candleIndexByTime: Map<number, number>
+): { time: number; value: number; color?: string }[][] {
+  const segments: { time: number; value: number; color?: string }[][] = [];
+  let curSeg: { time: number; value: number; color?: string }[] = [];
+  let prevIdx: number | null = null;
+  for (const pt of clean) {
+    const ptTime = Number(pt.time);
+    const idx = candleIndexByTime.get(ptTime);
+    if (idx !== undefined && prevIdx !== null && idx - prevIdx > 1) {
+      if (curSeg.length > 0) segments.push(curSeg);
+      curSeg = [];
+    }
+    curSeg.push({ time: ptTime, value: pt.value, color: pt.color });
+    prevIdx = idx ?? null;
+  }
+  if (curSeg.length > 0) segments.push(curSeg);
+  return segments;
+}
+
+function computeMainMarkersSignature(markers: SeriesMarker<Time>[]): string {
+  if (markers.length === 0) return '';
+  let sig = `${markers.length}|`;
+  for (let i = 0; i < markers.length; i += 1) {
+    const m = markers[i];
+    sig += `${String(m.time)}:${m.position}:${m.shape}:${m.color}:${m.text ?? ''},`;
+  }
+  return sig;
 }
 
 function sanitizeLineData(points: LinePoint[]): { time: Time; value: number; color?: string }[] {
@@ -664,6 +725,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const liveUnconfirmedBarTimeRef = useRef<number>(0);
     const indicatorTrackSigRef = useRef<string>('');
     const pineTablesSigRef = useRef<string>('');
+    const liveIndicatorStateRef = useRef<Map<string, LiveIndicatorEntry>>(new Map());
+    const lastMainMarkersSigRef = useRef<string>('');
+    const hoveredCandleTimeRef = useRef<number | null>(null);
+    const liveSyncJobSeqRef = useRef<number>(0);
+    const lastWorkerDurMsRef = useRef<number>(0);
+    const lastCandleReactStateTsRef = useRef<number>(0);
     const paneIntervalRef = useRef<Interval>(pane.interval);
     paneIntervalRef.current = pane.interval;
     const paneLogScaleRef = useRef(pane.logScale);
@@ -1572,9 +1639,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         chart: IChartApi,
         candles: Candle[],
         indicators: IndicatorConfig[],
-        opts?: { preserveLayout?: boolean }
+        opts?: { preserveLayout?: boolean; precomputedPine?: Map<string, PineExecutionResult> }
       ) => {
         const preserveLayout = Boolean(opts?.preserveLayout);
+        const precomputedPine = opts?.precomputedPine;
         let prevStretchFactors: number[] | null = null;
         let prevAuto = true;
         let prevPriceRange: { from: number; to: number } | null = null;
@@ -1639,6 +1707,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           pineDrawingsRef.current = null;
         }
         indicatorValuesRef.current.clear();
+        liveIndicatorStateRef.current.clear();
 
         // Clear old indicator price lines on main series
         const mainSeries = mainSeriesRef.current;
@@ -1698,6 +1767,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const subPaneMapping: { indicatorId: string; paneIndex: number }[] = [];
         const collectedTables: { indicatorId: string; table: PineTableOutput }[] = [];
 
+        let curLiveEntry: LiveIndicatorEntry | null = null;
+
         const attachFills = (
           series: ISeriesApi<SeriesType> | null,
           fills: IndicatorPrimitiveFill[]
@@ -1707,6 +1778,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           try {
             series.attachPrimitive(prim);
             fillPrimitivesRef.current.push({ series, primitive: prim });
+            if (curLiveEntry) curLiveEntry.fillPrimitive = prim;
           } catch {
             // ignore
           }
@@ -1763,6 +1835,16 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
           const created: ISeriesApi<SeriesType>[] = [];
           const valTracks: IndicatorValueTrack[] = [];
+          curLiveEntry =
+            ind.type !== 'VOLUME'
+              ? {
+                  indType: ind.type,
+                  slots: new Map(),
+                  fillPrimitive: null,
+                  hlinesCount: 0,
+                  paneIndex: 0,
+                }
+              : null;
           const samplePrice = candles[candles.length - 1]?.close ?? 100;
           const defaultPricePrec = getPricePrecision(samplePrice, symbolRef.current);
           const customPrec =
@@ -1830,6 +1912,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               : makePriceFormat(prec);
 
             let s: ISeriesApi<SeriesType>;
+            let lastTime = 0;
+            let lastLen = 0;
+            let hasValAtLast = true;
             if (pType === 'histogram' || pType === 'columns') {
               const hs = chart.addSeries(
                 HistogramSeries,
@@ -1849,6 +1934,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 clean.push({ time: p.time as Time, value: p.value, color: p.color || color });
               }
               hs.setData(clean);
+              lastLen = clean.length;
+              lastTime = clean.length > 0 ? Number(clean[clean.length - 1].time) : 0;
               s = hs;
             } else if (pType === 'area') {
               const as = chart.addSeries(
@@ -1864,14 +1951,20 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 },
                 pIdx
               );
-              as.setData(sanitizeLineData(pts).map(({ time, value }) => ({ time, value })));
+              const cleanArea = sanitizeLineData(pts).map(({ time, value }) => ({ time, value }));
+              as.setData(cleanArea);
+              lastLen = cleanArea.length;
+              lastTime = cleanArea.length > 0 ? Number(cleanArea[cleanArea.length - 1].time) : 0;
               s = as;
             } else {
               const clean = sanitizeLineData(pts);
+              lastLen = clean.length;
+              lastTime = clean.length > 0 ? Number(clean[clean.length - 1].time) : 0;
               if (lineBreak && clean.length > 0 && (pType === 'line' || pType === 'stepline')) {
                 const lastBarTime = candles[candles.length - 1]?.time;
                 const hasValueAtLastBar =
                   lastBarTime !== undefined && Number(clean[clean.length - 1].time) === lastBarTime;
+                hasValAtLast = hasValueAtLastBar;
                 const lns = chart.addSeries(
                   LineSeries,
                   {
@@ -1891,20 +1984,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 lns.setData(clean);
 
                 // Split into contiguous segments by candle index so `na` gaps never connect
-                const segments: { time: number; value: number; color?: string }[][] = [];
-                let curSeg: { time: number; value: number; color?: string }[] = [];
-                let prevIdx: number | null = null;
-                for (const pt of clean) {
-                  const ptTime = Number(pt.time);
-                  const idx = candleIndexByTime.get(ptTime);
-                  if (idx !== undefined && prevIdx !== null && idx - prevIdx > 1) {
-                    if (curSeg.length > 0) segments.push(curSeg);
-                    curSeg = [];
-                  }
-                  curSeg.push({ time: ptTime, value: pt.value, color: pt.color });
-                  prevIdx = idx ?? null;
-                }
-                if (curSeg.length > 0) segments.push(curSeg);
+                const segments = buildLineBreakSegments(clean, candleIndexByTime);
 
                 const prim = new LineBreakPrimitive(
                   segments,
@@ -1918,6 +1998,23 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   lineBreakPrimitivesRef.current.push({ series: lns, primitive: prim });
                 } catch {
                   // ignore
+                }
+                if (curLiveEntry) {
+                  curLiveEntry.paneIndex = pIdx;
+                  curLiveEntry.slots.set(slotKey, {
+                    series: lns,
+                    pIdx,
+                    plotType: pType,
+                    lineBreak: true,
+                    lineBreakPrimitive: prim,
+                    lastTime,
+                    lastLen,
+                    hasValueAtLastBar,
+                    lvv,
+                    color,
+                    prec,
+                    isVolumeFormat,
+                  });
                 }
                 trackValues(slotKey, pts, color, prec, { sparse: true, hasValueAtLastBar, isVolumeFormat });
                 return lns;
@@ -1942,6 +2039,22 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               );
               lns.setData(clean);
               s = lns;
+            }
+            if (curLiveEntry) {
+              curLiveEntry.paneIndex = pIdx;
+              curLiveEntry.slots.set(slotKey, {
+                series: s,
+                pIdx,
+                plotType: pType,
+                lineBreak: false,
+                lastTime,
+                lastLen,
+                hasValueAtLastBar: hasValAtLast,
+                lvv,
+                color,
+                prec,
+                isVolumeFormat,
+              });
             }
             trackValues(slotKey, pts, color, prec, { isVolumeFormat });
             return s;
@@ -1980,6 +2093,22 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               clean.push({ time: p.time as Time, value: p.value, color: overrideColor ?? p.color });
             }
             s.setData(clean);
+            if (curLiveEntry) {
+              curLiveEntry.paneIndex = pIdx;
+              curLiveEntry.slots.set(slotKey, {
+                series: s,
+                pIdx,
+                plotType: 'histogram',
+                lineBreak: false,
+                lastTime: clean.length > 0 ? Number(clean[clean.length - 1].time) : 0,
+                lastLen: clean.length,
+                hasValueAtLastBar: true,
+                lvv: opts?.lastValueVisible ?? showScaleBadge(pIdx),
+                color: overrideColor ?? opts?.legendColor ?? '',
+                prec: opts?.prec ?? 2,
+                isVolumeFormat: opts?.priceFormat?.type === 'volume',
+              });
+            }
             if (opts?.legendColor && clean.length > 0) {
               trackValues(slotKey, clean.map((c) => ({ time: Number(c.time), value: c.value })), overrideColor ?? opts.legendColor, opts.prec ?? 2);
             }
@@ -2124,16 +2253,19 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             }
           } else if (ind.type === 'VOL_24H') {
             const pIdx = nextOscPane++;
-            const res = executePineScript(
-              BUILTIN_24H_VOLUME_PINE_CODE,
-              candles,
-              ind.pineInputs,
-              undefined,
-              {
-                symbol: symbolRef.current,
-                interval: paneIntervalRef.current,
-              }
-            );
+            const res =
+              precomputedPine?.get(ind.id) ??
+              executePineScript(
+                BUILTIN_24H_VOLUME_PINE_CODE,
+                candles,
+                ind.pineInputs,
+                undefined,
+                {
+                  symbol: symbolRef.current,
+                  interval: paneIntervalRef.current,
+                  lastBarConfirmed,
+                }
+              );
             if (res.ok) {
               let firstSeries: ISeriesApi<SeriesType> | null = null;
               res.plots.forEach((pl, pi) => {
@@ -2440,21 +2572,27 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             const hasTestBounds =
               testBounds !== undefined &&
               (testBounds.fromTime !== undefined || testBounds.toTime !== undefined);
-            const res = executePineScript(
-              ind.pineCode,
-              candles,
-              ind.pineInputs,
-              hasTestBounds ? testBounds : undefined,
-              {
-                symbol: symbolRef.current,
-                interval: paneIntervalRef.current,
-                mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
-                theme: themeRef.current,
-                lastBarConfirmed,
-              }
-            );
+            const res =
+              precomputedPine?.get(ind.id) ??
+              executePineScript(
+                ind.pineCode,
+                candles,
+                ind.pineInputs,
+                hasTestBounds ? testBounds : undefined,
+                {
+                  symbol: symbolRef.current,
+                  interval: paneIntervalRef.current,
+                  mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
+                  theme: themeRef.current,
+                  lastBarConfirmed,
+                }
+              );
             if (!res.ok) continue;
             const pIdx = res.overlay ? 0 : nextOscPane++;
+            if (curLiveEntry) {
+              curLiveEntry.paneIndex = pIdx;
+              curLiveEntry.hlinesCount = res.hlines.length;
+            }
             const pinePrec = customPrec ?? res.precision ?? (pIdx > 0 ? 2 : defaultPricePrec);
             const isVolFmt = res.format === 'volume';
             let firstSeries: ISeriesApi<SeriesType> | null = null;
@@ -2591,11 +2729,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
           if (valTracks.length > 0) indicatorValuesRef.current.set(ind.id, valTracks);
           indicatorSeriesRef.current.set(ind.id, created);
+          if (curLiveEntry) liveIndicatorStateRef.current.set(ind.id, curLiveEntry);
         }
 
         // Apply collected overlay markers
         if (mainSeries) {
           mainMarkers.sort((a, b) => Number(a.time) - Number(b.time));
+          lastMainMarkersSigRef.current = computeMainMarkersSignature(mainMarkers);
           if (mainMarkers.length > 0) {
             if (!markersPluginRef.current) {
               markersPluginRef.current = createSeriesMarkers(mainSeries, mainMarkers);
@@ -2732,13 +2872,836 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
         window.requestAnimationFrame(() => {
           measurePane0();
-          paintOhlcDom(lastCandleRef.current);
+          if (hoveredCandleTimeRef.current === null || hoveredCandleTimeRef.current === lastBarTime) {
+            paintOhlcDom(lastCandleRef.current);
+          }
           if (shouldMaximize) {
             window.requestAnimationFrame(measurePane0);
           }
         });
       },
       [measurePane0, paintOhlcDom, pane.id, resolveLastBarConfirmed]
+    );
+
+    // Patch existing indicator series & primitives in-place (zero add/remove series, zero reflow)
+    const patchIndicatorsLive = useCallback(
+      (
+        _chart: IChartApi,
+        candles: Candle[],
+        indicators: IndicatorConfig[],
+        precomputedPine: Map<string, PineExecutionResult>
+      ): boolean => {
+        if (candles.length === 0 || !mainSeriesRef.current) return false;
+        const lastBarConfirmed = resolveLastBarConfirmed(
+          candles,
+          paneIntervalRef.current,
+          activeExchangeRef.current
+        );
+        const lastBarTime = candles[candles.length - 1]?.time;
+        const candleIndexByTime = new Map<number, number>();
+        for (let ci = 0; ci < candles.length; ci += 1) {
+          candleIndexByTime.set(candles[ci].time, ci);
+        }
+
+        interface SlotPatchPlan {
+          slot: LiveSeriesSlot;
+          slotKey: string;
+          rawPts: LinePoint[];
+          indId: string;
+          indOffset?: number;
+          colorOverride?: string;
+        }
+        interface IndicatorPatchPlan {
+          entry: LiveIndicatorEntry;
+          slotPlans: SlotPatchPlan[];
+          fills: IndicatorPrimitiveFill[];
+        }
+
+        const plans: IndicatorPatchPlan[] = [];
+        const mainMarkers: SeriesMarker<Time>[] = [];
+        const overlayShapes: OverlayShapeSeries[] = [];
+        const overlayTradeGroups: OverlayTradeGroup[] = [];
+        const collectedPineLines: PineLineOutput[] = [];
+        const collectedPineLabels: PineLabelOutput[] = [];
+        const collectedPineBoxes: PineBoxOutput[] = [];
+        const collectedPineLinefills: PineLineFillOutput[] = [];
+        const collectedTables: { indicatorId: string; table: PineTableOutput }[] = [];
+        let matchedIndCount = 0;
+
+        for (const ind of indicators) {
+          if (
+            !ind.visible ||
+            ind.type === 'VOLUME' ||
+            !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current)
+          ) {
+            continue;
+          }
+          if (ind.type === 'VRVP' || ind.type === 'ICHIMOKU') return false;
+          const entry = liveIndicatorStateRef.current.get(ind.id);
+          if (!entry || entry.indType !== ind.type) return false;
+          matchedIndCount += 1;
+
+          const srcCandles = applyIndicatorSource(candles, ind.source);
+          const slotPlans: SlotPatchPlan[] = [];
+          const fills: IndicatorPrimitiveFill[] = [];
+          const expectedSlotKeys = new Set<string>();
+
+          const queueSlot = (
+            slotKey: string,
+            rawPts: LinePoint[],
+            colorOverride?: string
+          ): boolean => {
+            const sc = ind.plotStyles?.[slotKey];
+            if (sc?.visible === false) return true;
+            const pts = ind.offset ? applyLineOffset(rawPts, ind.offset, candles) : rawPts;
+            if (pts.length === 0) return true;
+            const slot = entry.slots.get(slotKey);
+            if (!slot) return false;
+            expectedSlotKeys.add(slotKey);
+            slotPlans.push({
+              slot,
+              slotKey,
+              rawPts: pts,
+              indId: ind.id,
+              indOffset: ind.offset,
+              colorOverride,
+            });
+            return true;
+          };
+
+          const queueHistSlot = (
+            slotKey: string,
+            pts: { time: number; value: number; color: string }[]
+          ): boolean => {
+            const sc = ind.plotStyles?.[slotKey];
+            if (sc?.visible === false) return true;
+            const slot = entry.slots.get(slotKey);
+            if (!slot) return false;
+            const overrideColor = sc?.color ? applyHexOpacity(sc.color, sc.opacity) : undefined;
+            expectedSlotKeys.add(slotKey);
+            slotPlans.push({
+              slot,
+              slotKey,
+              rawPts: pts,
+              indId: ind.id,
+              colorOverride: overrideColor,
+            });
+            return true;
+          };
+
+          const queueSmoothing = (basePts: LinePoint[]): boolean => {
+            if (
+              !supportsIndicatorSmoothing(ind.type) ||
+              !ind.smoothing ||
+              ind.smoothing.type === 'None'
+            ) {
+              return true;
+            }
+            const sm = calculateSmoothingOnPoints(basePts, ind.smoothing);
+            if (!queueSlot('smoothingMA', sm.ma)) return false;
+            if (sm.bbUpper && sm.bbLower) {
+              if (!queueSlot('smoothBBUpper', sm.bbUpper)) return false;
+              if (!queueSlot('smoothBBLower', sm.bbLower)) return false;
+              fills.push({
+                kind: 'plot',
+                data1: sm.bbUpper,
+                data2: sm.bbLower,
+                color: 'rgba(8, 153, 129, 0.10)',
+              });
+            }
+            return true;
+          };
+
+          if (
+            ind.type === 'SMA' ||
+            ind.type === 'EMA' ||
+            ind.type === 'WMA' ||
+            ind.type === 'HMA' ||
+            ind.type === 'ALMA' ||
+            ind.type === 'DEMA' ||
+            ind.type === 'TEMA' ||
+            ind.type === 'VWMA' ||
+            ind.type === 'VWAP'
+          ) {
+            const pts =
+              ind.type === 'SMA'
+                ? calculateSMA(srcCandles, ind.params.period ?? 20)
+                : ind.type === 'EMA'
+                ? calculateEMA(srcCandles, ind.params.period ?? 21)
+                : ind.type === 'WMA'
+                ? calculateWMA(srcCandles, ind.params.period ?? 20)
+                : ind.type === 'HMA'
+                ? calculateHMA(srcCandles, ind.params.period ?? 16)
+                : ind.type === 'ALMA'
+                ? calculateALMA(
+                    srcCandles,
+                    ind.params.period ?? 9,
+                    ind.params.offset ?? 0.85,
+                    ind.params.sigma ?? 6
+                  )
+                : ind.type === 'DEMA'
+                ? calculateDEMA(srcCandles, ind.params.period ?? 20)
+                : ind.type === 'TEMA'
+                ? calculateTEMA(srcCandles, ind.params.period ?? 20)
+                : ind.type === 'VWMA'
+                ? calculateVWMA(srcCandles, ind.params.period ?? 20)
+                : calculateVWAP(srcCandles);
+            if (!queueSlot('main', pts) || !queueSmoothing(pts)) return false;
+          } else if (ind.type === 'BB') {
+            const bb = calculateBollingerBands(
+              srcCandles,
+              ind.params.period ?? 20,
+              ind.params.stdDev ?? 2
+            );
+            if (
+              !queueSlot('upper', bb.upper) ||
+              !queueSlot('middle', bb.middle) ||
+              !queueSlot('lower', bb.lower)
+            ) {
+              return false;
+            }
+            if (entry.slots.size > 0) {
+              fills.push({
+                kind: 'plot',
+                data1: bb.upper,
+                data2: bb.lower,
+                color: 'rgba(41, 98, 255, 0.08)',
+              });
+            }
+          } else if (ind.type === 'KC') {
+            const kc = calculateKeltnerChannels(
+              srcCandles,
+              ind.params.period ?? 20,
+              ind.params.mult ?? 2,
+              ind.params.atrPeriod ?? 10
+            );
+            if (
+              !queueSlot('upper', kc.upper) ||
+              !queueSlot('middle', kc.middle) ||
+              !queueSlot('lower', kc.lower)
+            ) {
+              return false;
+            }
+            if (entry.slots.size > 0) {
+              fills.push({
+                kind: 'plot',
+                data1: kc.upper,
+                data2: kc.lower,
+                color: 'rgba(33, 150, 243, 0.08)',
+              });
+            }
+          } else if (ind.type === 'DC') {
+            const dc = calculateDonchianChannels(candles, ind.params.period ?? 20);
+            if (
+              !queueSlot('upper', dc.upper) ||
+              !queueSlot('middle', dc.middle) ||
+              !queueSlot('lower', dc.lower)
+            ) {
+              return false;
+            }
+            if (entry.slots.size > 0) {
+              fills.push({
+                kind: 'plot',
+                data1: dc.upper,
+                data2: dc.lower,
+                color: 'rgba(8, 153, 129, 0.06)',
+              });
+            }
+          } else if (ind.type === 'ENV') {
+            const env = calculateEnvelopes(
+              srcCandles,
+              ind.params.period ?? 20,
+              ind.params.percent ?? 2.5
+            );
+            if (
+              !queueSlot('upper', env.upper) ||
+              !queueSlot('middle', env.middle) ||
+              !queueSlot('lower', env.lower)
+            ) {
+              return false;
+            }
+            if (entry.slots.size > 0) {
+              fills.push({
+                kind: 'plot',
+                data1: env.upper,
+                data2: env.lower,
+                color: 'rgba(41, 98, 255, 0.06)',
+              });
+            }
+          } else if (ind.type === 'PSAR') {
+            const pts = calculateParabolicSAR(
+              candles,
+              ind.params.start ?? 0.02,
+              ind.params.increment ?? 0.02,
+              ind.params.max ?? 0.2
+            );
+            if (!queueSlot('main', pts)) return false;
+          } else if (ind.type === 'SUPERTREND') {
+            const st = calculateSuperTrend(
+              candles,
+              ind.params.atrPeriod ?? 10,
+              ind.params.mult ?? 3
+            );
+            if (!queueSlot('main', st.line)) return false;
+          } else if (ind.type === 'PIVOTS') {
+            const pv = calculatePivotPoints(candles);
+            if (
+              !queueSlot('p', pv.p) ||
+              !queueSlot('r1', pv.r1) ||
+              !queueSlot('r2', pv.r2) ||
+              !queueSlot('s1', pv.s1) ||
+              !queueSlot('s2', pv.s2)
+            ) {
+              return false;
+            }
+          } else if (ind.type === 'ATH_ATL') {
+            const hl = calculateRollingHighLow(candles, ind.params.period ?? 50);
+            if (
+              !queueSlot('high', hl.high) ||
+              !queueSlot('mid', hl.mid) ||
+              !queueSlot('low', hl.low)
+            ) {
+              return false;
+            }
+          } else if (ind.type === 'LINREG') {
+            const lr = calculateLinearRegression(
+              srcCandles,
+              ind.params.period ?? 50,
+              ind.params.mult ?? 2
+            );
+            if (
+              !queueSlot('middle', lr.middle) ||
+              !queueSlot('upper', lr.upper) ||
+              !queueSlot('lower', lr.lower)
+            ) {
+              return false;
+            }
+            if (entry.slots.size > 0) {
+              fills.push({
+                kind: 'plot',
+                data1: lr.upper,
+                data2: lr.lower,
+                color: 'rgba(41, 98, 255, 0.06)',
+              });
+            }
+          } else if (ind.type === 'VOL_24H') {
+            const res = precomputedPine.get(ind.id);
+            if (!res || !res.ok) return false;
+            for (let pi = 0; pi < res.plots.length; pi += 1) {
+              const pl = res.plots[pi];
+              if (pl.data.length === 0) continue;
+              if (!queueSlot(`plot_${pi}`, pl.data)) return false;
+            }
+          } else if (ind.type === 'RSI') {
+            const pts = calculateRSI(srcCandles, ind.params.period ?? 14);
+            if (!queueSlot('main', pts) || !queueSmoothing(pts)) return false;
+            if (entry.slots.has('main')) {
+              const midPts = pts.map((p) => ({ time: p.time, value: 50 }));
+              fills.push(
+                { kind: 'hline', price1: 70, price2: 30, color: 'rgba(126, 87, 194, 0.10)' },
+                {
+                  kind: 'gradient',
+                  data1: pts,
+                  data2: midPts,
+                  topValue: 100,
+                  bottomValue: 70,
+                  topColor: 'rgba(8, 153, 129, 0.65)',
+                  bottomColor: 'rgba(8, 153, 129, 0.00)',
+                },
+                {
+                  kind: 'gradient',
+                  data1: pts,
+                  data2: midPts,
+                  topValue: 30,
+                  bottomValue: 0,
+                  topColor: 'rgba(242, 54, 69, 0.00)',
+                  bottomColor: 'rgba(242, 54, 69, 0.65)',
+                }
+              );
+            }
+          } else if (ind.type === 'MACD') {
+            const macdData = calculateMACD(
+              srcCandles,
+              ind.params.fast ?? 12,
+              ind.params.slow ?? 26,
+              ind.params.signal ?? 9
+            );
+            if (
+              !queueHistSlot('histogram', macdData.histogram) ||
+              !queueSlot('macd', macdData.macd) ||
+              !queueSlot('signal', macdData.signal)
+            ) {
+              return false;
+            }
+          } else if (ind.type === 'STOCH' || ind.type === 'STOCH_RSI') {
+            const st =
+              ind.type === 'STOCH'
+                ? calculateStochastic(
+                    candles,
+                    ind.params.kPeriod ?? 14,
+                    ind.params.smoothK ?? 1,
+                    ind.params.dPeriod ?? 3
+                  )
+                : calculateStochRSI(
+                    candles,
+                    ind.params.rsiPeriod ?? 14,
+                    ind.params.stochPeriod ?? 14,
+                    ind.params.kSmooth ?? 3,
+                    ind.params.dSmooth ?? 3
+                  );
+            if (!queueSlot('k', st.k) || !queueSlot('d', st.d)) return false;
+            if (entry.slots.has('k')) {
+              fills.push({ kind: 'hline', price1: 80, price2: 20, color: 'rgba(41, 98, 255, 0.08)' });
+            }
+          } else if (ind.type === 'ATR') {
+            if (!queueSlot('main', calculateATR(candles, ind.params.period ?? 14))) return false;
+          } else if (ind.type === 'ADX') {
+            const adx = calculateADX(candles, ind.params.period ?? 14);
+            if (
+              !queueSlot('adx', adx.adx) ||
+              !queueSlot('plusDI', adx.plusDI) ||
+              !queueSlot('minusDI', adx.minusDI)
+            ) {
+              return false;
+            }
+          } else if (ind.type === 'CCI') {
+            if (!queueSlot('main', calculateCCI(candles, ind.params.period ?? 20))) return false;
+            if (entry.slots.has('main')) {
+              fills.push({ kind: 'hline', price1: 100, price2: -100, color: 'rgba(41, 98, 255, 0.08)' });
+            }
+          } else if (ind.type === 'MFI') {
+            if (!queueSlot('main', calculateMFI(candles, ind.params.period ?? 14))) return false;
+            if (entry.slots.has('main')) {
+              fills.push({ kind: 'hline', price1: 80, price2: 20, color: 'rgba(126, 87, 194, 0.09)' });
+            }
+          } else if (ind.type === 'OBV' || ind.type === 'ADL') {
+            const pts = ind.type === 'OBV' ? calculateOBV(candles) : calculateADL(candles);
+            if (!queueSlot('main', pts)) return false;
+          } else if (ind.type === 'CMF' || ind.type === 'AO') {
+            const pts =
+              ind.type === 'CMF'
+                ? calculateCMF(candles, ind.params.period ?? 20)
+                : calculateAwesomeOscillator(candles);
+            if (!queueHistSlot('main', pts)) return false;
+          } else if (ind.type === 'WILLR') {
+            if (!queueSlot('main', calculateWilliamsR(candles, ind.params.period ?? 14))) {
+              return false;
+            }
+            if (entry.slots.has('main')) {
+              fills.push({ kind: 'hline', price1: -20, price2: -80, color: 'rgba(41, 98, 255, 0.08)' });
+            }
+          } else if (ind.type === 'ROC' || ind.type === 'MOM') {
+            const pts =
+              ind.type === 'ROC'
+                ? calculateROC(srcCandles, ind.params.period ?? 9)
+                : calculateMomentum(srcCandles, ind.params.period ?? 10);
+            if (!queueSlot('main', pts)) return false;
+          } else if (ind.type === 'TSI') {
+            const tsi = calculateTSI(
+              srcCandles,
+              ind.params.long ?? 25,
+              ind.params.short ?? 13,
+              ind.params.signal ?? 13
+            );
+            if (!queueSlot('tsi', tsi.tsi) || !queueSlot('signal', tsi.signal)) return false;
+          } else if (ind.type === 'BB_PCT_B' || ind.type === 'BBW') {
+            const pts =
+              ind.type === 'BB_PCT_B'
+                ? calculateBollingerPctB(
+                    srcCandles,
+                    ind.params.period ?? 20,
+                    ind.params.stdDev ?? 2
+                  )
+                : calculateBollingerWidth(
+                    srcCandles,
+                    ind.params.period ?? 20,
+                    ind.params.stdDev ?? 2
+                  );
+            if (!queueSlot('main', pts)) return false;
+          } else if (
+            ind.type === 'STRAT_MA_CROSS' ||
+            ind.type === 'STRAT_RSI' ||
+            ind.type === 'STRAT_SUPERTREND' ||
+            ind.type === 'STRAT_BB'
+          ) {
+            const out =
+              ind.type === 'STRAT_MA_CROSS'
+                ? calculateStrategyMACross(candles, ind.params.fast ?? 9, ind.params.slow ?? 21)
+                : ind.type === 'STRAT_RSI'
+                ? calculateStrategyRSI(
+                    candles,
+                    ind.params.period ?? 14,
+                    ind.params.oversold ?? 30,
+                    ind.params.overbought ?? 70
+                  )
+                : ind.type === 'STRAT_SUPERTREND'
+                ? calculateStrategySuperTrend(
+                    candles,
+                    ind.params.atrPeriod ?? 10,
+                    ind.params.mult ?? 3
+                  )
+                : calculateStrategyBB(candles, ind.params.period ?? 20, ind.params.stdDev ?? 2);
+            if (out.lines) {
+              for (let li = 0; li < out.lines.length; li += 1) {
+                if (!queueSlot(li === 0 ? 'main' : `line_${li}`, out.lines[li].data)) return false;
+              }
+            }
+            if (ind.graphicObjects?.tradesOnChart !== false) {
+              const showLabels = ind.graphicObjects?.signalLabels !== false;
+              const testBounds = resolveStrategyTestingBounds(
+                useTradeStore.getState().strategyTestingPeriod,
+                candles
+              );
+              for (const m of out.markers) {
+                if (testBounds.fromTime !== undefined && m.time < testBounds.fromTime) continue;
+                if (testBounds.toTime !== undefined && m.time > testBounds.toTime) continue;
+                if (!lastBarConfirmed && lastBarTime !== undefined && m.time === lastBarTime) continue;
+                mainMarkers.push({
+                  ...m,
+                  text: showLabels ? m.text : undefined,
+                  time: m.time as Time,
+                });
+              }
+            }
+          } else if (
+            ind.type === 'PAT_ALL' ||
+            ind.type === 'PAT_ENGULFING' ||
+            ind.type === 'PAT_DOJI' ||
+            ind.type === 'PAT_HAMMER' ||
+            ind.type === 'PAT_STAR'
+          ) {
+            const mode =
+              ind.type === 'PAT_ENGULFING'
+                ? 'engulfing'
+                : ind.type === 'PAT_DOJI'
+                ? 'doji'
+                : ind.type === 'PAT_HAMMER'
+                ? 'hammer'
+                : ind.type === 'PAT_STAR'
+                ? 'star'
+                : 'all';
+            for (const m of detectCandlestickPatterns(candles, mode)) {
+              mainMarkers.push({ ...m, time: m.time as Time });
+            }
+          } else if (ind.type === 'PINE' && ind.pineCode) {
+            const res = precomputedPine.get(ind.id);
+            if (!res || !res.ok) return false;
+            const expectedPaneZero = res.overlay;
+            if ((entry.paneIndex === 0) !== expectedPaneZero) return false;
+            if (res.hlines.length !== entry.hlinesCount) return false;
+            if (!expectedPaneZero && res.markers.length > 0) return false;
+
+            for (let pi = 0; pi < res.plots.length; pi += 1) {
+              const pl = res.plots[pi];
+              if (pl.data.length === 0) continue;
+              if (!queueSlot(`plot_${pi}`, pl.data)) return false;
+            }
+
+            const hasHlineTarget = expectedPaneZero ? Boolean(mainSeriesRef.current) : entry.slots.size > 0;
+            if (hasHlineTarget) {
+              res.fills.forEach((f, fi) => {
+                const fc = ind.plotStyles?.[`fill_${fi}`];
+                if (fc?.visible === false) return;
+                if (f.kind === 'hline' || f.kind === 'plot') {
+                  const col = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.color;
+                  fills.push({ ...f, color: col });
+                } else {
+                  const topCol = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.topColor;
+                  const botCol = fc?.color ? applyHexOpacity(fc.color, 0) : f.bottomColor;
+                  fills.push({ ...f, topColor: topCol, bottomColor: botCol });
+                }
+              });
+              for (const bg of res.bgcolors) {
+                if (bg.bars.length > 0) {
+                  fills.push({
+                    kind: 'bgcolor',
+                    bars: bg.bars,
+                    title: bg.title,
+                  });
+                }
+              }
+            }
+
+            if (expectedPaneZero) {
+              res.shapes.forEach((sh, si) => {
+                const sc = ind.plotStyles?.[`shape_${si}`];
+                if (sc?.visible === false) return;
+                const overrideColor = sc?.color ? applyHexOpacity(sc.color, sc.opacity) : undefined;
+                overlayShapes.push({
+                  style: sh.style,
+                  location: sc?.location ?? sh.location,
+                  color: overrideColor ?? sh.color,
+                  textColor: sh.textColor,
+                  text: sh.text,
+                  points: overrideColor
+                    ? sh.points.map((pt) => ({ time: pt.time, color: overrideColor }))
+                    : sh.points,
+                });
+              });
+              if (
+                res.isStrategy &&
+                res.tradeMarkers.length > 0 &&
+                ind.graphicObjects?.tradesOnChart !== false
+              ) {
+                overlayTradeGroups.push({
+                  markers: res.tradeMarkers,
+                  showSignalLabels: ind.graphicObjects?.signalLabels !== false,
+                  showQuantity: ind.graphicObjects?.quantity === true,
+                });
+              }
+              if (res.lines.length > 0) collectedPineLines.push(...res.lines);
+              if (res.labels.length > 0) collectedPineLabels.push(...res.labels);
+              if (res.boxes.length > 0) collectedPineBoxes.push(...res.boxes);
+              if (res.linefills.length > 0) collectedPineLinefills.push(...res.linefills);
+            }
+
+            if (ind.graphicObjects?.tables !== false && res.tables && res.tables.length > 0) {
+              for (const tbl of res.tables) {
+                collectedTables.push({ indicatorId: ind.id, table: tbl });
+              }
+            }
+          } else {
+            return false;
+          }
+
+          if (expectedSlotKeys.size !== entry.slots.size) return false;
+          for (const k of expectedSlotKeys) {
+            if (!entry.slots.has(k)) return false;
+          }
+          if ((fills.length > 0) !== Boolean(entry.fillPrimitive)) return false;
+
+          plans.push({ entry, slotPlans, fills });
+        }
+
+        if (matchedIndCount !== liveIndicatorStateRef.current.size) return false;
+        const needOverlay = overlayShapes.length > 0 || overlayTradeGroups.length > 0;
+        if (Boolean(strategyOverlayRef.current) !== needOverlay) return false;
+        const needDrawings =
+          collectedPineLines.length > 0 ||
+          collectedPineLabels.length > 0 ||
+          collectedPineBoxes.length > 0 ||
+          collectedPineLinefills.length > 0;
+        if (Boolean(pineDrawingsRef.current) !== needDrawings) return false;
+
+        // Phase 2: All structural invariants verified — mutate in-place
+        for (const plan of plans) {
+          for (const sp of plan.slotPlans) {
+            const { slot, slotKey, rawPts, indId, colorOverride } = sp;
+            const domKey = `${indId}:${slotKey}`;
+            const tracks = indicatorValuesRef.current.get(indId);
+            const track = tracks?.find((t) => t.domKey === domKey);
+
+            if (slot.plotType === 'histogram' || slot.plotType === 'columns') {
+              const clean: { time: Time; value: number; color: string }[] = [];
+              let lastT = -Infinity;
+              for (const p of rawPts) {
+                if (!Number.isFinite(p.time) || !Number.isFinite(p.value) || p.time <= lastT) continue;
+                lastT = p.time;
+                clean.push({
+                  time: p.time as Time,
+                  value: p.value,
+                  color: colorOverride ?? p.color ?? slot.color,
+                });
+              }
+              const len = clean.length;
+              const newLastTime = len > 0 ? Number(clean[len - 1].time) : 0;
+              try {
+                if (len === slot.lastLen && len > 0 && newLastTime === slot.lastTime) {
+                  slot.series.update(clean[len - 1] as never);
+                } else if (
+                  len === slot.lastLen + 1 &&
+                  slot.lastLen > 0 &&
+                  Number(clean[len - 2].time) === slot.lastTime
+                ) {
+                  slot.series.update(clean[len - 2] as never);
+                  slot.series.update(clean[len - 1] as never);
+                } else {
+                  slot.series.setData(clean as never);
+                }
+              } catch {
+                slot.series.setData(clean as never);
+              }
+              slot.lastLen = len;
+              slot.lastTime = newLastTime;
+              if (track && len > 0) {
+                const start = Math.max(0, len - 2);
+                for (let k = start; k < len; k += 1) {
+                  track.byTime.set(Number(clean[k].time), clean[k].value);
+                }
+                track.lastValue = clean[len - 1].value;
+              }
+            } else if (slot.plotType === 'area') {
+              const clean = sanitizeLineData(rawPts).map(({ time, value }) => ({ time, value }));
+              const len = clean.length;
+              const newLastTime = len > 0 ? Number(clean[len - 1].time) : 0;
+              try {
+                if (len === slot.lastLen && len > 0 && newLastTime === slot.lastTime) {
+                  slot.series.update(clean[len - 1] as never);
+                } else if (
+                  len === slot.lastLen + 1 &&
+                  slot.lastLen > 0 &&
+                  Number(clean[len - 2].time) === slot.lastTime
+                ) {
+                  slot.series.update(clean[len - 2] as never);
+                  slot.series.update(clean[len - 1] as never);
+                } else {
+                  slot.series.setData(clean as never);
+                }
+              } catch {
+                slot.series.setData(clean as never);
+              }
+              slot.lastLen = len;
+              slot.lastTime = newLastTime;
+              if (track && len > 0) {
+                const start = Math.max(0, len - 2);
+                for (let k = start; k < len; k += 1) {
+                  track.byTime.set(Number(clean[k].time), clean[k].value);
+                }
+                track.lastValue = clean[len - 1].value;
+              }
+            } else {
+              const clean = sanitizeLineData(rawPts);
+              const len = clean.length;
+              const newLastTime = len > 0 ? Number(clean[len - 1].time) : 0;
+              if (slot.lineBreak) {
+                const hasValAtLast = lastBarTime !== undefined && len > 0 && newLastTime === lastBarTime;
+                try {
+                  if (len === slot.lastLen && len > 0 && newLastTime === slot.lastTime) {
+                    slot.series.update(clean[len - 1] as never);
+                  } else {
+                    slot.series.setData(clean as never);
+                  }
+                } catch {
+                  slot.series.setData(clean as never);
+                }
+                if (hasValAtLast !== slot.hasValueAtLastBar) {
+                  slot.hasValueAtLastBar = hasValAtLast;
+                  try {
+                    slot.series.applyOptions({ lastValueVisible: slot.lvv && hasValAtLast });
+                  } catch {
+                    // ignore
+                  }
+                }
+                slot.lineBreakPrimitive?.updateSegments(
+                  buildLineBreakSegments(clean, candleIndexByTime)
+                );
+                slot.lastLen = len;
+                slot.lastTime = newLastTime;
+                if (track) {
+                  if (!hasValAtLast && lastBarTime !== undefined) {
+                    track.byTime.delete(lastBarTime);
+                  }
+                  if (len > 0) {
+                    const start = Math.max(0, len - 2);
+                    for (let k = start; k < len; k += 1) {
+                      track.byTime.set(Number(clean[k].time), clean[k].value);
+                    }
+                    track.lastValue = clean[len - 1].value;
+                  }
+                  track.hasValueAtLastBar = hasValAtLast;
+                }
+              } else {
+                try {
+                  if (len === slot.lastLen && len > 0 && newLastTime === slot.lastTime) {
+                    slot.series.update(clean[len - 1] as never);
+                  } else if (
+                    len === slot.lastLen + 1 &&
+                    slot.lastLen > 0 &&
+                    Number(clean[len - 2].time) === slot.lastTime
+                  ) {
+                    slot.series.update(clean[len - 2] as never);
+                    slot.series.update(clean[len - 1] as never);
+                  } else {
+                    slot.series.setData(clean as never);
+                  }
+                } catch {
+                  slot.series.setData(clean as never);
+                }
+                slot.lastLen = len;
+                slot.lastTime = newLastTime;
+                if (track && len > 0) {
+                  const start = Math.max(0, len - 2);
+                  for (let k = start; k < len; k += 1) {
+                    track.byTime.set(Number(clean[k].time), clean[k].value);
+                  }
+                  track.lastValue = clean[len - 1].value;
+                }
+              }
+            }
+          }
+          if (plan.fills.length > 0 && plan.entry.fillPrimitive) {
+            plan.entry.fillPrimitive.updateFills(plan.fills);
+          }
+        }
+
+        if (needOverlay && strategyOverlayRef.current) {
+          strategyOverlayRef.current.primitive.updateData({
+            candlesByTime: candleByTimeRef.current,
+            shapes: overlayShapes,
+            tradeGroups: overlayTradeGroups,
+            theme: useTradeStore.getState().theme,
+          });
+        }
+        if (needDrawings && pineDrawingsRef.current) {
+          pineDrawingsRef.current.primitive.updateData({
+            candles,
+            lines: collectedPineLines,
+            labels: collectedPineLabels,
+            boxes: collectedPineBoxes,
+            linefills: collectedPineLinefills,
+          });
+        }
+
+        mainMarkers.sort((a, b) => Number(a.time) - Number(b.time));
+        const nextMarkersSig = computeMainMarkersSignature(mainMarkers);
+        if (nextMarkersSig !== lastMainMarkersSigRef.current) {
+          lastMainMarkersSigRef.current = nextMarkersSig;
+          if (mainMarkers.length > 0) {
+            if (!markersPluginRef.current) {
+              markersPluginRef.current = createSeriesMarkers(mainSeriesRef.current, mainMarkers);
+            } else {
+              markersPluginRef.current.setMarkers(mainMarkers);
+            }
+          } else if (markersPluginRef.current) {
+            markersPluginRef.current.setMarkers([]);
+          }
+        }
+
+        let nextTablesSig = '';
+        for (let ti = 0; ti < collectedTables.length; ti += 1) {
+          const entry = collectedTables[ti];
+          const tbl = entry.table;
+          nextTablesSig += `${entry.indicatorId}|${tbl.id}|${tbl.position}|${tbl.rows}x${tbl.columns};`;
+          for (let ci = 0; ci < tbl.cells.length; ci += 1) {
+            const cell = tbl.cells[ci];
+            nextTablesSig += `${cell.row}:${cell.col}=${cell.text}|${cell.textColor ?? ''}|${cell.bgcolor ?? ''},`;
+          }
+        }
+        if (pineTablesSigRef.current !== nextTablesSig) {
+          pineTablesSigRef.current = nextTablesSig;
+          setPineTables(collectedTables);
+        }
+
+        let nextTrackSig = '';
+        indicatorValuesRef.current.forEach((tracks, indId) => {
+          nextTrackSig += `${indId}:`;
+          for (let ti = 0; ti < tracks.length; ti += 1) {
+            const tr = tracks[ti];
+            nextTrackSig += `${tr.domKey}|${tr.sparse ? 1 : 0}|${tr.hasValueAtLastBar ? 1 : 0},`;
+          }
+          nextTrackSig += ';';
+        });
+        if (indicatorTrackSigRef.current !== nextTrackSig) {
+          indicatorTrackSigRef.current = nextTrackSig;
+          setIndicatorMetaVersion((v) => v + 1);
+        }
+
+        if (hoveredCandleTimeRef.current === null || hoveredCandleTimeRef.current === lastBarTime) {
+          paintOhlcDom(lastCandleRef.current);
+        }
+        return true;
+      },
+      [paintOhlcDom, resolveLastBarConfirmed]
     );
 
     // Initialize chart instance once
@@ -2850,6 +3813,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         if (isSyncingCrosshairRef.current) return;
         const t = param.time as number | undefined;
         if (!t || !param.point) {
+          hoveredCandleTimeRef.current = null;
           scheduleOhlcPaint(lastCandleRef.current);
           const st = useTradeStore.getState();
           if (st.layout !== '1' && st.syncCrosshair) {
@@ -2857,6 +3821,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
           return;
         }
+        hoveredCandleTimeRef.current = t;
         const match = candleByTimeRef.current.get(t);
         if (match) scheduleOhlcPaint(match);
         const st = useTradeStore.getState();
@@ -2910,6 +3875,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         lineBreakPrimitivesRef.current = [];
         strategyOverlayRef.current = null;
         indicatorValuesRef.current.clear();
+        liveIndicatorStateRef.current.clear();
+        lastMainMarkersSigRef.current = '';
         indicatorPriceLinesRef.current = [];
         markersPluginRef.current = null;
         subMarkersPluginsRef.current = [];
@@ -3059,8 +4026,153 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         if (!curPane || !hasLiveNonVolumeIndicators(curPane.indicators)) return;
         pendingIndSync = false;
         lastIndSyncAt = Date.now();
-        syncIndicatorsToChart(chartRef.current, candlesRef.current, curPane.indicators, {
-          preserveLayout: true,
+
+        const candlesSnap = candlesRef.current;
+        const lastBarConfirmed = resolveLastBarConfirmed(
+          candlesSnap,
+          paneIntervalRef.current,
+          activeExchangeRef.current
+        );
+        const symUpper = symbolRef.current.toUpperCase();
+        const pineTasks: PineWorkerScriptTask[] = [];
+        const mtfCandles: Record<string, Candle[]> = {};
+        const testingPeriod = useTradeStore.getState().strategyTestingPeriod;
+
+        for (const ind of curPane.indicators) {
+          if (
+            !ind.visible ||
+            !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current)
+          ) {
+            continue;
+          }
+          if (ind.type === 'VOL_24H') {
+            pineTasks.push({
+              indicatorId: ind.id,
+              code: BUILTIN_24H_VOLUME_PINE_CODE,
+              inputOverrides: ind.pineInputs,
+            });
+          } else if (ind.type === 'PINE' && ind.pineCode) {
+            const reqTfs = extractRequestedTimeframes(ind.pineCode, ind.pineInputs);
+            for (const tf of reqTfs) {
+              if (mtfCandles[tf]) continue;
+              const cached =
+                mtfCandlesRef.current.get(`${symUpper}:${tf}`) ??
+                getSymbolCandles(symbolRef.current, tf as Interval)?.candles;
+              if (cached && cached.length > 0) mtfCandles[tf] = cached;
+            }
+            const isPineStrat = parsePineHeader(ind.pineCode).isStrategy;
+            const testBounds = isPineStrat
+              ? resolveStrategyTestingBounds(testingPeriod, candlesSnap)
+              : undefined;
+            const hasTestBounds =
+              testBounds !== undefined &&
+              (testBounds.fromTime !== undefined || testBounds.toTime !== undefined);
+            pineTasks.push({
+              indicatorId: ind.id,
+              code: ind.pineCode,
+              inputOverrides: ind.pineInputs,
+              strategyOverrides: hasTestBounds ? testBounds : undefined,
+            });
+          }
+        }
+
+        if (pineTasks.length === 0) {
+          const patched = patchIndicatorsLive(
+            chartRef.current,
+            candlesSnap,
+            curPane.indicators,
+            new Map()
+          );
+          if (!patched) {
+            syncIndicatorsToChart(chartRef.current, candlesSnap, curPane.indicators, {
+              preserveLayout: true,
+            });
+          }
+          return;
+        }
+
+        const jobSeq = ++liveSyncJobSeqRef.current;
+        const snapLen = candlesSnap.length;
+        const snapFirst = candlesSnap[0]?.time ?? 0;
+        const snapLast = candlesSnap[snapLen - 1];
+        const snapSym = symbolRef.current;
+        const snapIv = paneIntervalRef.current;
+        const snapTheme = themeRef.current;
+        const hasMtf = Object.keys(mtfCandles).length > 0;
+
+        void runPineScriptsInWorker({
+          paneId: pane.id,
+          symbol: snapSym,
+          interval: snapIv,
+          theme: snapTheme,
+          lastBarConfirmed,
+          candles: candlesSnap,
+          mtfCandles: hasMtf ? mtfCandles : undefined,
+          scripts: pineTasks,
+        }).then((workerOut) => {
+          if (
+            cancelled ||
+            !workerOut ||
+            jobSeq !== liveSyncJobSeqRef.current ||
+            !chartRef.current ||
+            isDemoRef.current ||
+            candlesRef.current.length === 0
+          ) {
+            return;
+          }
+          lastWorkerDurMsRef.current = workerOut.durationMs;
+
+          const curArr = candlesRef.current;
+          const curLast = curArr[curArr.length - 1];
+          const sameSnap =
+            curArr.length === snapLen &&
+            (curArr[0]?.time ?? 0) === snapFirst &&
+            snapLast !== undefined &&
+            curLast !== undefined &&
+            curLast.time === snapLast.time &&
+            curLast.open === snapLast.open &&
+            curLast.high === snapLast.high &&
+            curLast.low === snapLast.low &&
+            curLast.close === snapLast.close &&
+            curLast.volume === snapLast.volume;
+
+          if (sameSnap) {
+            const ctx = {
+              symbol: snapSym,
+              interval: snapIv,
+              mtfCandles: hasMtf ? mtfCandles : undefined,
+              theme: snapTheme,
+              lastBarConfirmed,
+            };
+            for (const task of pineTasks) {
+              const res = workerOut.results.get(task.indicatorId);
+              if (res?.ok) {
+                primePineExecCache(
+                  task.code,
+                  curArr,
+                  task.inputOverrides,
+                  task.strategyOverrides,
+                  ctx,
+                  res
+                );
+              }
+            }
+          }
+
+          const latestPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+          if (!latestPane || !hasLiveNonVolumeIndicators(latestPane.indicators)) return;
+          const patched = patchIndicatorsLive(
+            chartRef.current,
+            curArr,
+            latestPane.indicators,
+            workerOut.results
+          );
+          if (!patched) {
+            syncIndicatorsToChart(chartRef.current, curArr, latestPane.indicators, {
+              preserveLayout: true,
+              precomputedPine: sameSnap ? workerOut.results : undefined,
+            });
+          }
         });
       };
 
@@ -3078,14 +4190,18 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }, BAR_CLOSE_COALESCE_MS);
           return;
         }
+        const liveSyncMs = Math.max(
+          LIVE_IND_SYNC_MS,
+          Math.min(2000, Math.round(lastWorkerDurMsRef.current * 2))
+        );
         const elapsed = Date.now() - lastIndSyncAt;
-        if (elapsed >= LIVE_IND_SYNC_MS && indSyncTimer === null) {
+        if (elapsed >= liveSyncMs && indSyncTimer === null) {
           runLiveIndicatorSync();
         } else if (indSyncTimer === null) {
           indSyncTimer = window.setTimeout(() => {
             indSyncTimer = null;
             runLiveIndicatorSync();
-          }, Math.max(50, LIVE_IND_SYNC_MS - elapsed));
+          }, Math.max(50, liveSyncMs - elapsed));
         }
       };
 
@@ -3225,9 +4341,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               candles.length > prevLen ||
               (lastBarChanged && hasLiveNonVolumeIndicators(curPane.indicators))
             ) {
-              syncIndicatorsToChart(activeChart, candles, curPane.indicators, {
-                preserveLayout: true,
-              });
+              scheduleLiveIndicatorSync(candles.length > prevLen);
             }
             return;
           }
@@ -3438,10 +4552,34 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             pane.interval,
             resolveLastBarConfirmed(arr, pane.interval, activeExchangeRef.current)
           );
-          setLastCandle(liveCandle);
-          paintOhlcDom(liveCandle);
+          if (hoveredCandleTimeRef.current === null || hoveredCandleTimeRef.current === liveCandle.time) {
+            paintOhlcDom(liveCandle);
+          }
 
-          const curPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+          const stNow = useTradeStore.getState();
+          const curPane = stNow.panes.find((p) => p.id === pane.id);
+          const nowTs = Date.now();
+          const isNarrowViewport =
+            typeof window !== 'undefined' && window.innerWidth < 768;
+          const bareSym = pane.symbol.replace(/\.P$/i, '').toUpperCase();
+          const hasOpenPos =
+            stNow.positions.some((p) => p.symbol === pane.symbol) ||
+            (stNow.tradingBroker === 'binance' &&
+              Boolean(
+                stNow.binanceAccount?.positions?.some((p) => {
+                  const ps = p.symbol.toUpperCase();
+                  return ps === pane.symbol.toUpperCase() || ps === bareSym;
+                })
+              ));
+          if (
+            isBarClose ||
+            ((stNow.showBuySellButtons || isNarrowViewport || hasOpenPos) &&
+              nowTs - lastCandleReactStateTsRef.current >= 250)
+          ) {
+            lastCandleReactStateTsRef.current = nowTs;
+            setLastCandle(liveCandle);
+          }
+
           const curStyle = curPane?.style ?? pane.style;
           const mapped = mapSingleBarForStyle(arr, liveCandle, curStyle);
           try {
@@ -3496,6 +4634,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
       return () => {
         cancelled = true;
+        liveSyncJobSeqRef.current += 1;
+        clearPineWorkerPane(pane.id);
         if (loadingTimer !== null) window.clearTimeout(loadingTimer);
         if (wsTimer !== null) window.clearTimeout(wsTimer);
         if (indSyncTimer !== null) window.clearTimeout(indSyncTimer);
@@ -4083,7 +5223,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         {/* Main Chart Container */}
         <div
           className="relative min-h-0 flex-1 overflow-hidden"
-          onMouseLeave={() => scheduleOhlcPaint(lastCandleRef.current)}
+          onMouseLeave={() => {
+            hoveredCandleTimeRef.current = null;
+            scheduleOhlcPaint(lastCandleRef.current);
+          }}
           onPointerDown={() => {
             isPointerDownInChartRef.current = true;
           }}
