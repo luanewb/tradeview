@@ -21,6 +21,7 @@ import type {
   AlertStatusFilter,
   PineScriptItem,
   PriceAlert,
+  RightPanelTab,
   SymbolInfo,
   TelegramConfig,
   WatchlistList,
@@ -106,6 +107,24 @@ export interface IndicatorPatchResponse {
   indicatorsUpdatedAt?: number;
   updatedAt?: number;
   indicatorSync?: IndicatorSyncData;
+}
+
+export interface RightPanelSyncData {
+  rightPanelTab: RightPanelTab;
+  rightSidebarWidth: number;
+  rightPanelUpdatedAt: number;
+}
+
+export interface RightPanelPatchRequest extends RightPanelSyncData {
+  clientId: string;
+}
+
+export interface RightPanelPatchResponse {
+  ok: boolean;
+  stale?: boolean;
+  rightPanelUpdatedAt?: number;
+  updatedAt?: number;
+  rightPanelSync?: RightPanelSyncData;
 }
 
 interface SessionResponse {
@@ -332,6 +351,31 @@ export function beaconPatchAccountIndicators(
       type: 'application/json',
     });
     return navigator.sendBeacon('/api/profile/indicators', blob);
+  } catch {
+    return false;
+  }
+}
+
+export function patchAccountRightPanel(
+  payload: RightPanelPatchRequest
+): Promise<RightPanelPatchResponse> {
+  return requestJson<RightPanelPatchResponse>('/api/profile/right-panel', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function beaconPatchAccountRightPanel(
+  payload: RightPanelPatchRequest
+): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
+    return false;
+  }
+  try {
+    const blob = new Blob([JSON.stringify(payload)], {
+      type: 'application/json',
+    });
+    return navigator.sendBeacon('/api/profile/right-panel', blob);
   } catch {
     return false;
   }

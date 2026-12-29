@@ -506,6 +506,66 @@ function extractIndicatorSyncFromProfile(profileData) {
   };
 }
 
+function isValidRightPanelTab(raw) {
+  return (
+    raw === null ||
+    raw === 'watchlist' ||
+    raw === 'alerts' ||
+    raw === 'order' ||
+    raw === 'objects'
+  );
+}
+
+function normalizeRightPanelTab(raw, fallback = 'watchlist') {
+  return isValidRightPanelTab(raw) ? raw : fallback;
+}
+
+function normalizeRightSidebarWidth(raw, fallback = 315) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(260, Math.min(480, Math.round(raw)));
+  }
+  return fallback;
+}
+
+function extractRightPanelSyncFromProfile(profileData) {
+  if (!isPlainObject(profileData) || !isPlainObject(profileData.storeState)) return null;
+  const st = profileData.storeState;
+  if (
+    !('rightPanelTab' in st) &&
+    typeof st.rightSidebarWidth !== 'number' &&
+    typeof st.rightPanelUpdatedAt !== 'number'
+  ) {
+    return null;
+  }
+  const rightPanelUpdatedAt =
+    typeof st.rightPanelUpdatedAt === 'number' && Number.isFinite(st.rightPanelUpdatedAt)
+      ? st.rightPanelUpdatedAt
+      : 0;
+  return {
+    rightPanelTab: normalizeRightPanelTab(st.rightPanelTab, 'watchlist'),
+    rightSidebarWidth: normalizeRightSidebarWidth(st.rightSidebarWidth, 315),
+    rightPanelUpdatedAt,
+  };
+}
+
+function broadcastRightPanelEvent(userId, payload, excludeClientId) {
+  const clients = sseClientsByUser.get(userId);
+  if (!clients || clients.size === 0) return;
+  const frame = `event: rightPanel\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of Array.from(clients)) {
+    if (excludeClientId && client.clientId === excludeClientId) continue;
+    try {
+      if (client.res.destroyed || client.res.writableEnded) {
+        removeSseClient(userId, client);
+        continue;
+      }
+      client.res.write(frame);
+    } catch {
+      removeSseClient(userId, client);
+    }
+  }
+}
+
 function broadcastIndicatorEvent(userId, payload, excludeClientId) {
   const clients = sseClientsByUser.get(userId);
   if (!clients || clients.size === 0) return;
@@ -787,6 +847,7 @@ export function createAccountMiddleware() {
         const watchlistSync = extractWatchlistSyncFromProfile(meta.data);
         const alertSync = extractAlertSyncFromProfile(meta.data);
         const indicatorSync = extractIndicatorSyncFromProfile(meta.data);
+        const rightPanelSync = extractRightPanelSyncFromProfile(meta.data);
 
         const client = {
           res,
@@ -821,7 +882,7 @@ export function createAccountMiddleware() {
         res.on('close', cleanup);
 
         res.write(
-          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync, alertSync, indicatorSync })}\n\n`
+          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync, alertSync, indicatorSync, rightPanelSync })}\n\n`
         );
         return;
       }
@@ -1113,6 +1174,82 @@ export function createAccountMiddleware() {
         return;
       }
 
+      if (
+        pathname === '/api/profile/right-panel' &&
+        (method === 'PATCH' || method === 'POST' || method === 'PUT')
+      ) {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!isValidRightPanelTab(body.rightPanelTab)) {
+          sendJson(res, 400, { error: 'Invalid rightPanelTab value.' });
+          return;
+        }
+
+        const incomingTs =
+          typeof body.rightPanelUpdatedAt === 'number' &&
+          Number.isFinite(body.rightPanelUpdatedAt)
+            ? body.rightPanelUpdatedAt
+            : Date.now();
+        const clientId = typeof body.clientId === 'string' ? body.clientId : '';
+
+        const userId = auth.user.id;
+        const meta = loadProfileMeta(userId);
+        const existingRightPanel = extractRightPanelSyncFromProfile(meta.data);
+        if (existingRightPanel && existingRightPanel.rightPanelUpdatedAt > incomingTs) {
+          sendJson(res, 200, {
+            ok: true,
+            stale: true,
+            rightPanelUpdatedAt: existingRightPanel.rightPanelUpdatedAt,
+            rightPanelSync: existingRightPanel,
+          });
+          return;
+        }
+
+        const existingProfile = isPlainObject(meta.data) ? meta.data : {};
+        const existingStoreState = isPlainObject(existingProfile.storeState)
+          ? existingProfile.storeState
+          : {};
+        const nextRightPanelFields = {
+          rightPanelTab: body.rightPanelTab,
+          rightSidebarWidth: normalizeRightSidebarWidth(
+            body.rightSidebarWidth,
+            existingRightPanel?.rightSidebarWidth ?? 315
+          ),
+          rightPanelUpdatedAt: incomingTs,
+        };
+
+        const nextProfile = {
+          ...existingProfile,
+          storeState: {
+            ...existingStoreState,
+            ...nextRightPanelFields,
+          },
+        };
+
+        const updatedAt = saveProfileData(userId, nextProfile);
+        broadcastRightPanelEvent(
+          userId,
+          {
+            ...nextRightPanelFields,
+            senderId: clientId,
+            userId,
+          },
+          clientId
+        );
+
+        sendJson(res, 200, {
+          ok: true,
+          stale: false,
+          rightPanelUpdatedAt: incomingTs,
+          updatedAt,
+        });
+        return;
+      }
+
       if (pathname === '/api/profile' && method === 'GET') {
         const auth = getAuthenticatedSession(req);
         if (!auth) {
@@ -1145,6 +1282,7 @@ export function createAccountMiddleware() {
         const existingWl = extractWatchlistSyncFromProfile(existingMeta.data);
         const existingAlert = extractAlertSyncFromProfile(existingMeta.data);
         const existingInd = extractIndicatorSyncFromProfile(existingMeta.data);
+        const existingRightPanel = extractRightPanelSyncFromProfile(existingMeta.data);
         const incomingStoreState = isPlainObject(profileData.storeState)
           ? profileData.storeState
           : null;
@@ -1163,10 +1301,16 @@ export function createAccountMiddleware() {
           Number.isFinite(incomingStoreState.indicatorsUpdatedAt)
             ? incomingStoreState.indicatorsUpdatedAt
             : 0;
+        const incomingRightPanelTs =
+          typeof incomingStoreState?.rightPanelUpdatedAt === 'number' &&
+          Number.isFinite(incomingStoreState.rightPanelUpdatedAt)
+            ? incomingStoreState.rightPanelUpdatedAt
+            : 0;
 
         let shouldBroadcastWatchlist = false;
         let shouldBroadcastAlerts = false;
         let shouldBroadcastIndicators = false;
+        let shouldBroadcastRightPanel = false;
         let nextProfile = profileData;
         let nextStoreState = incomingStoreState ? { ...incomingStoreState } : null;
 
@@ -1237,6 +1381,28 @@ export function createAccountMiddleware() {
           shouldBroadcastIndicators = true;
         }
 
+        if (
+          existingRightPanel &&
+          nextStoreState &&
+          existingRightPanel.rightPanelUpdatedAt > incomingRightPanelTs
+        ) {
+          nextStoreState.rightPanelTab = existingRightPanel.rightPanelTab;
+          nextStoreState.rightSidebarWidth = existingRightPanel.rightSidebarWidth;
+          nextStoreState.rightPanelUpdatedAt = existingRightPanel.rightPanelUpdatedAt;
+          nextProfile = {
+            ...nextProfile,
+            storeState: nextStoreState,
+          };
+        } else if (
+          nextStoreState &&
+          (isValidRightPanelTab(nextStoreState.rightPanelTab) ||
+            typeof nextStoreState.rightSidebarWidth === 'number') &&
+          (!existingRightPanel ||
+            incomingRightPanelTs > existingRightPanel.rightPanelUpdatedAt)
+        ) {
+          shouldBroadcastRightPanel = true;
+        }
+
         const updatedAt = saveProfileData(userId, nextProfile);
 
         if (shouldBroadcastWatchlist) {
@@ -1276,6 +1442,21 @@ export function createAccountMiddleware() {
               userId,
               {
                 ...broadcastInd,
+                senderId: '',
+                userId,
+              },
+              ''
+            );
+          }
+        }
+
+        if (shouldBroadcastRightPanel) {
+          const broadcastRp = extractRightPanelSyncFromProfile(nextProfile);
+          if (broadcastRp) {
+            broadcastRightPanelEvent(
+              userId,
+              {
+                ...broadcastRp,
                 senderId: '',
                 userId,
               },

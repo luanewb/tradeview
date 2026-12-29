@@ -16,6 +16,7 @@ import {
   runWithRemoteSnapshotGuard,
   type AlertSyncData,
   type IndicatorSyncData,
+  type RightPanelSyncData,
   type WatchlistSyncData,
 } from '../services/accountSync';
 import { getLayoutIdFromUrl, syncLayoutIdInUrl } from '../utils/layoutShare';
@@ -144,6 +145,36 @@ let suppressPersistWrite = false;
 const WATCHLIST_SYNC_STORAGE_KEY = 'tradeview-watchlist-sync-v1';
 const ALERT_SYNC_STORAGE_KEY = 'tradeview-alert-sync-v1';
 const INDICATOR_SYNC_STORAGE_KEY = 'tradeview-indicator-sync-v1';
+const RIGHT_PANEL_SYNC_STORAGE_KEY = 'tradeview-right-panel-sync-v1';
+
+function nextRightPanelUpdatedAt(current: number): number {
+  const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
+  return Math.max(Date.now(), safe + 1);
+}
+
+function isValidRightPanelTab(raw: unknown): raw is RightPanelTab {
+  return (
+    raw === null ||
+    raw === 'watchlist' ||
+    raw === 'alerts' ||
+    raw === 'order' ||
+    raw === 'objects'
+  );
+}
+
+function normalizeRightPanelTab(
+  raw: unknown,
+  fallback: RightPanelTab = 'watchlist'
+): RightPanelTab {
+  return isValidRightPanelTab(raw) ? raw : fallback;
+}
+
+function normalizeRightSidebarWidth(raw: unknown, fallback = 315): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(260, Math.min(480, Math.round(raw)));
+  }
+  return fallback;
+}
 
 function nextWatchlistUpdatedAt(current: number): number {
   const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
@@ -721,6 +752,7 @@ interface TradeStore {
   rightPanelTab: RightPanelTab;
   alertsPanelTab: AlertsPanelTab;
   rightSidebarWidth: number;
+  rightPanelUpdatedAt: number;
   bottomPanelOpen: boolean;
   bottomPanelTab: BottomPanelTab;
   bottomPanelHeight: number;
@@ -1029,6 +1061,10 @@ interface TradeStore {
     incoming: Partial<IndicatorSyncData>,
     options?: { force?: boolean }
   ) => boolean;
+  syncRightPanelFromRemote: (
+    incoming: Partial<RightPanelSyncData>,
+    options?: { force?: boolean }
+  ) => boolean;
   setTelegramConfig: (patch: Partial<TelegramConfig>) => void;
   evaluateIndicatorAlertsForCandles: (
     symbol: string,
@@ -1097,6 +1133,7 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     syncCrosshair: state.syncCrosshair,
     rightPanelTab: state.rightPanelTab,
     rightSidebarWidth: state.rightSidebarWidth,
+    rightPanelUpdatedAt: state.rightPanelUpdatedAt,
     bottomPanelOpen: state.bottomPanelOpen,
     bottomPanelTab: state.bottomPanelTab,
     bottomPanelHeight: state.bottomPanelHeight,
@@ -1165,6 +1202,41 @@ function normalizePersistedSnapshot(
 
   if (merged.theme !== 'light' && merged.theme !== 'dark') {
     merged.theme = 'dark';
+  }
+
+  merged.rightPanelTab = normalizeRightPanelTab(persisted.rightPanelTab, 'watchlist');
+  merged.rightSidebarWidth = normalizeRightSidebarWidth(persisted.rightSidebarWidth, 315);
+  merged.rightPanelUpdatedAt =
+    typeof persisted.rightPanelUpdatedAt === 'number' &&
+    Number.isFinite(persisted.rightPanelUpdatedAt) &&
+    persisted.rightPanelUpdatedAt >= 0
+      ? persisted.rightPanelUpdatedAt
+      : 0;
+
+  if (!options.fromAccountSnapshot && typeof localStorage !== 'undefined') {
+    try {
+      const rawRightPanelSync = localStorage.getItem(RIGHT_PANEL_SYNC_STORAGE_KEY);
+      if (rawRightPanelSync) {
+        const packet = JSON.parse(rawRightPanelSync) as Partial<RightPanelSyncData>;
+        if (
+          packet &&
+          typeof packet === 'object' &&
+          isValidRightPanelTab(packet.rightPanelTab) &&
+          typeof packet.rightPanelUpdatedAt === 'number' &&
+          Number.isFinite(packet.rightPanelUpdatedAt) &&
+          packet.rightPanelUpdatedAt > merged.rightPanelUpdatedAt
+        ) {
+          merged.rightPanelTab = packet.rightPanelTab;
+          merged.rightSidebarWidth = normalizeRightSidebarWidth(
+            packet.rightSidebarWidth,
+            merged.rightSidebarWidth
+          );
+          merged.rightPanelUpdatedAt = packet.rightPanelUpdatedAt;
+        }
+      }
+    } catch {
+      // Ignore malformed right panel sync cache
+    }
   }
 
   // Migrate legacy v1.0.0 watchlist: string[] -> watchlists: WatchlistList[]
@@ -1507,6 +1579,7 @@ export const useTradeStore = create<TradeStore>()(
       rightPanelTab: 'watchlist',
       alertsPanelTab: 'alerts',
       rightSidebarWidth: 315,
+      rightPanelUpdatedAt: 0,
       bottomPanelOpen: false,
       bottomPanelTab: 'positions',
       bottomPanelHeight: 220,
@@ -1622,11 +1695,16 @@ export const useTradeStore = create<TradeStore>()(
       setRightPanelTab: (tab) =>
         set((s) => {
           const next = s.rightPanelTab === tab ? null : tab;
+          if (next === s.rightPanelTab) {
+            return s;
+          }
+          const updatedAt = nextRightPanelUpdatedAt(s.rightPanelUpdatedAt);
           if (next === 'alerts') {
             const unreadIds = s.alertLogs.filter((l) => !l.read).map((l) => l.id);
             if (unreadIds.length > 0) {
               return {
                 rightPanelTab: 'alerts',
+                rightPanelUpdatedAt: updatedAt,
                 alertsPanelTab: 'log',
                 highlightedAlertLogIds: unreadIds,
                 alertLogs: s.alertLogs.map((l) => (l.read ? l : { ...l, read: true })),
@@ -1636,13 +1714,15 @@ export const useTradeStore = create<TradeStore>()(
             if (s.alertsPanelTab === 'log') {
               return {
                 rightPanelTab: 'alerts',
+                rightPanelUpdatedAt: updatedAt,
                 highlightedAlertLogIds: [],
               };
             }
-            return { rightPanelTab: 'alerts' };
+            return { rightPanelTab: 'alerts', rightPanelUpdatedAt: updatedAt };
           }
           return {
             rightPanelTab: next,
+            rightPanelUpdatedAt: updatedAt,
             highlightedAlertLogIds: [],
           };
         }),
@@ -1669,7 +1749,16 @@ export const useTradeStore = create<TradeStore>()(
           };
         }),
       setRightSidebarWidth: (width) =>
-        set({ rightSidebarWidth: Math.max(260, Math.min(480, Math.round(width))) }),
+        set((s) => {
+          const next = normalizeRightSidebarWidth(width, s.rightSidebarWidth);
+          if (next === s.rightSidebarWidth) {
+            return s;
+          }
+          return {
+            rightSidebarWidth: next,
+            rightPanelUpdatedAt: nextRightPanelUpdatedAt(s.rightPanelUpdatedAt),
+          };
+        }),
       setBottomPanelOpen: (bottomPanelOpen) => set({ bottomPanelOpen }),
       setBottomPanelTab: (bottomPanelTab) =>
         set((s) => ({
@@ -2576,6 +2665,52 @@ export const useTradeStore = create<TradeStore>()(
               pineScripts: nextPineScripts,
               indicatorsUpdatedAt: incomingTs,
               ...(activeStillExists ? {} : { activePineScriptId: null }),
+            });
+          });
+        } finally {
+          suppressPersistWrite = false;
+        }
+        return true;
+      },
+      syncRightPanelFromRemote: (incoming, options) => {
+        if (!incoming || !isValidRightPanelTab(incoming.rightPanelTab)) {
+          return false;
+        }
+        const state = get();
+        const incomingTs =
+          typeof incoming.rightPanelUpdatedAt === 'number' &&
+          Number.isFinite(incoming.rightPanelUpdatedAt)
+            ? incoming.rightPanelUpdatedAt
+            : 0;
+        if (!options?.force && incomingTs <= state.rightPanelUpdatedAt) {
+          return false;
+        }
+
+        const nextTab = incoming.rightPanelTab;
+        const nextWidth = normalizeRightSidebarWidth(
+          incoming.rightSidebarWidth,
+          state.rightSidebarWidth
+        );
+        const nextTs = options?.force
+          ? Math.max(incomingTs, state.rightPanelUpdatedAt)
+          : incomingTs;
+
+        if (
+          nextTab === state.rightPanelTab &&
+          nextWidth === state.rightSidebarWidth &&
+          nextTs === state.rightPanelUpdatedAt
+        ) {
+          return false;
+        }
+
+        suppressPersistWrite = true;
+        try {
+          runWithRemoteSnapshotGuard(() => {
+            set({
+              rightPanelTab: nextTab,
+              rightSidebarWidth: nextWidth,
+              rightPanelUpdatedAt: nextTs,
+              ...(nextTab !== 'alerts' ? { highlightedAlertLogIds: [] } : {}),
             });
           });
         } finally {
@@ -5079,6 +5214,7 @@ export const useTradeStore = create<TradeStore>()(
           rightPanelTab: 'watchlist',
           alertsPanelTab: 'alerts',
           rightSidebarWidth: 315,
+          rightPanelUpdatedAt: 0,
           bottomPanelOpen: false,
           bottomPanelTab: 'positions',
           bottomPanelHeight: 220,

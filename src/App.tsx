@@ -50,6 +50,11 @@ import {
 } from './services/indicatorSync';
 import { startProfileEventStream } from './services/profileEvents';
 import {
+  flushPendingRightPanelPatch,
+  publishLocalRightPanelChange,
+  startRightPanelSync,
+} from './services/rightPanelSync';
+import {
   flushPendingWatchlistPatch,
   publishLocalWatchlistChange,
   startWatchlistSync,
@@ -196,13 +201,6 @@ export const App: React.FC = () => {
       meta.setAttribute('content', theme === 'dark' ? '#000000' : '#ffffff');
     }
   }, [theme]);
-
-  // Collapse right sidebar by default on small mobile screens so chart is unobstructed
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
-      useTradeStore.getState().setRightPanelTab(null);
-    }
-  }, []);
 
   // Unlock Web Audio on first user interaction so alert chimes always play
   useEffect(() => initAudioUnlock(), []);
@@ -419,6 +417,9 @@ export const App: React.FC = () => {
   // Keep favorite indicators/strategies & My scripts synchronized in real time across tabs & devices
   useEffect(() => startIndicatorSync(), []);
 
+  // Keep right panel tab & width synchronized in real time across tabs & devices
+  useEffect(() => startRightPanelSync(), []);
+
   // Automatically sync persisted chart settings to the signed-in account
   useEffect(() => {
     const WATCHLIST_SYNC_KEYS = new Set([
@@ -445,6 +446,11 @@ export const App: React.FC = () => {
       'pineScripts',
       'indicatorsUpdatedAt',
     ]);
+    const RIGHT_PANEL_SYNC_KEYS = new Set([
+      'rightPanelTab',
+      'rightSidebarWidth',
+      'rightPanelUpdatedAt',
+    ]);
     let prevSnapshot = extractPersistedTradeSnapshot(useTradeStore.getState());
     const keys = Object.keys(prevSnapshot);
 
@@ -453,6 +459,7 @@ export const App: React.FC = () => {
       let watchlistChanged = false;
       let alertChanged = false;
       let indicatorChanged = false;
+      let rightPanelChanged = false;
       let otherChanged = false;
       for (let i = 0; i < keys.length; i += 1) {
         const k = keys[i];
@@ -463,12 +470,21 @@ export const App: React.FC = () => {
             alertChanged = true;
           } else if (INDICATOR_SYNC_KEYS.has(k)) {
             indicatorChanged = true;
+          } else if (RIGHT_PANEL_SYNC_KEYS.has(k)) {
+            rightPanelChanged = true;
           } else {
             otherChanged = true;
           }
         }
       }
-      if (!watchlistChanged && !alertChanged && !indicatorChanged && !otherChanged) return;
+      if (
+        !watchlistChanged &&
+        !alertChanged &&
+        !indicatorChanged &&
+        !rightPanelChanged &&
+        !otherChanged
+      )
+        return;
       prevSnapshot = nextSnapshot;
       if (isApplyingRemoteSnapshot()) return;
       if (watchlistChanged) {
@@ -479,6 +495,9 @@ export const App: React.FC = () => {
       }
       if (indicatorChanged) {
         publishLocalIndicatorChange();
+      }
+      if (rightPanelChanged) {
+        publishLocalRightPanelChange();
       }
       if (otherChanged) {
         useAuthStore.getState().scheduleAutoSync();
@@ -496,6 +515,7 @@ export const App: React.FC = () => {
         flushPendingWatchlistPatch();
         flushPendingAlertPatch();
         flushPendingIndicatorPatch();
+        flushPendingRightPanelPatch();
         useAuthStore.getState().flushBeaconSync();
       }
     };
@@ -504,6 +524,7 @@ export const App: React.FC = () => {
       flushPendingWatchlistPatch();
       flushPendingAlertPatch();
       flushPendingIndicatorPatch();
+      flushPendingRightPanelPatch();
       useAuthStore.getState().flushBeaconSync();
     };
 
