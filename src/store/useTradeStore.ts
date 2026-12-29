@@ -66,6 +66,7 @@ import type {
   RightPanelTab,
   SavedChartLayout,
   StrategyAutoTradeBot,
+  StrategyTestingPeriod,
   SymbolSearchMode,
   TelegramConfig,
   ThemeMode,
@@ -756,6 +757,7 @@ interface TradeStore {
   bottomPanelOpen: boolean;
   bottomPanelTab: BottomPanelTab;
   bottomPanelHeight: number;
+  strategyTestingPeriod: StrategyTestingPeriod;
   showBuySellButtons: boolean;
   showChartOrders: boolean;
   isDemoMode: boolean;
@@ -877,6 +879,8 @@ interface TradeStore {
   setBottomPanelOpen: (open: boolean) => void;
   setBottomPanelTab: (tab: BottomPanelTab) => void;
   setBottomPanelHeight: (height: number) => void;
+  setStrategyTestingPeriod: (period: StrategyTestingPeriod) => void;
+  resetStrategyTestingPeriod: () => void;
   setShowBuySellButtons: (show: boolean) => void;
   setShowChartOrders: (show: boolean) => void;
   toggleShowChartOrders: () => void;
@@ -1583,6 +1587,7 @@ export const useTradeStore = create<TradeStore>()(
       bottomPanelOpen: false,
       bottomPanelTab: 'positions',
       bottomPanelHeight: 220,
+      strategyTestingPeriod: { preset: 'available' },
       showBuySellButtons: true,
       showChartOrders: true,
       isDemoMode: false,
@@ -1775,6 +1780,8 @@ export const useTradeStore = create<TradeStore>()(
         const maxH = Math.max(680, typeof window !== 'undefined' ? window.innerHeight - 100 : 720);
         set({ bottomPanelHeight: Math.max(140, Math.min(maxH, bottomPanelHeight)) });
       },
+      setStrategyTestingPeriod: (strategyTestingPeriod) => set({ strategyTestingPeriod }),
+      resetStrategyTestingPeriod: () => set({ strategyTestingPeriod: { preset: 'available' } }),
       setShowBuySellButtons: (showBuySellButtons) => set({ showBuySellButtons }),
       setShowChartOrders: (showChartOrders) => set({ showChartOrders }),
       toggleShowChartOrders: () => set((s) => ({ showChartOrders: !s.showChartOrders })),

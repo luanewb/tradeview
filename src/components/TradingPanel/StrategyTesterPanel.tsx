@@ -14,6 +14,7 @@ import {
 import {
   ArrowDown,
   ArrowDownRight,
+  ArrowLeft,
   ArrowUp,
   ArrowUpRight,
   Bot,
@@ -35,7 +36,12 @@ import {
 import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { fetchKlines, mergeHistoricalKlinesToCache } from '../../services/binance';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { Candle, IndicatorConfig, Interval } from '../../types/trading';
+import type {
+  Candle,
+  IndicatorConfig,
+  Interval,
+  StrategyTestingPeriodPreset,
+} from '../../types/trading';
 import {
   getSymbolCandles,
   setSymbolCandles,
@@ -57,10 +63,103 @@ import {
   formatProfitFactor,
   formatSignedCurrency,
   formatTradeDate,
+  resolveStrategyTestingBounds,
   type StrategyBacktestReport,
   type StrategyBreakdownRow,
   type StrategyTradeRecord,
 } from '../../utils/strategyAnalytics';
+
+const MAX_AUTO_FETCH_BARS = 10000;
+
+const INTERVAL_SECONDS: Record<Interval, number> = {
+  '1m': 60,
+  '3m': 180,
+  '5m': 300,
+  '15m': 900,
+  '30m': 1800,
+  '1h': 3600,
+  '2h': 7200,
+  '4h': 14400,
+  '6h': 21600,
+  '12h': 43200,
+  '1d': 86400,
+  '3d': 259200,
+  '1w': 604800,
+  '1M': 2592000,
+};
+
+const TESTING_PERIOD_PRESETS: {
+  id: Exclude<StrategyTestingPeriodPreset, 'custom'>;
+  label: string;
+  badge?: string;
+}[] = [
+  { id: 'available', label: 'Available chart range', badge: 'Default' },
+  { id: '7d', label: 'Last 7 days' },
+  { id: '30d', label: 'Last 30 days' },
+  { id: '90d', label: 'Last 90 days' },
+  { id: '365d', label: 'Last 365 days' },
+  { id: 'entire', label: 'Entire history' },
+];
+
+const PRESET_DAYS: Partial<Record<StrategyTestingPeriodPreset, number>> = {
+  '7d': 7,
+  '30d': 30,
+  '90d': 90,
+  '365d': 365,
+};
+
+function formatUtcDateInput(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  const d = new Date(sec * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatUtcTimeInput(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '00:00';
+  const d = new Date(sec * 1000);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function parseUtcDateTimeInput(
+  dateStr: string,
+  timeStr: string,
+  isEnd: boolean
+): number | undefined {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!dateMatch) return undefined;
+  const year = Number(dateMatch[1]);
+  const month = Number(dateMatch[2]);
+  const day = Number(dateMatch[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+
+  let hour = isEnd ? 23 : 0;
+  let minute = isEnd ? 59 : 0;
+  const trimmedTime = timeStr.trim();
+  if (trimmedTime) {
+    const timeMatch = /^(\d{2}):(\d{2})$/.exec(trimmedTime);
+    if (!timeMatch) return undefined;
+    hour = Number(timeMatch[1]);
+    minute = Number(timeMatch[2]);
+    if (hour > 23 || minute > 59) return undefined;
+  }
+  const second = isEnd ? 59 : 0;
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second);
+  if (!Number.isFinite(ms)) return undefined;
+  const check = new Date(ms);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return undefined;
+  }
+  return Math.floor(ms / 1000);
+}
 
 const BUILTIN_STRATEGY_TYPES = new Set([
   'STRAT_MA_CROSS',
@@ -242,6 +341,9 @@ export const StrategyTesterPanel: React.FC = () => {
     autoTradeBots,
     openAutoTradeModal,
     openEditAutoTradeBotModal,
+    strategyTestingPeriod,
+    setStrategyTestingPeriod,
+    resetStrategyTestingPeriod,
   } = useTradeStore();
 
   const isDark = theme === 'dark';
@@ -360,6 +462,13 @@ export const StrategyTesterPanel: React.FC = () => {
 
   // Popovers & Overrides
   const [stratMenuOpen, setStratMenuOpen] = useState(false);
+  const [periodOpen, setPeriodOpen] = useState(false);
+  const [customViewOpen, setCustomViewOpen] = useState(false);
+  const [customFromDate, setCustomFromDate] = useState('');
+  const [customFromTime, setCustomFromTime] = useState('00:00');
+  const [customToDate, setCustomToDate] = useState('');
+  const [customToTime, setCustomToTime] = useState('23:59');
+  const [customError, setCustomError] = useState<string | null>(null);
   const [capitalOpen, setCapitalOpen] = useState(false);
   const [commOpen, setCommOpen] = useState(false);
   const [capitalOverride, setCapitalOverride] = useState<number | undefined>(undefined);
@@ -370,8 +479,11 @@ export const StrategyTesterPanel: React.FC = () => {
   const [historyNote, setHistoryNote] = useState<string | null>(null);
 
   const stratMenuRef = useRef<HTMLDivElement>(null);
+  const periodRef = useRef<HTMLDivElement>(null);
   const capitalRef = useRef<HTMLDivElement>(null);
   const commRef = useRef<HTMLDivElement>(null);
+  const historyFetchJobRef = useRef(0);
+  const lastAutoFetchKeyRef = useRef('');
 
   // Load candles
   const candles = useMemo<Candle[]>(() => {
@@ -422,6 +534,11 @@ export const StrategyTesterPanel: React.FC = () => {
     selectedStrat?.ind.pineInputs,
   ]);
 
+  const testingBounds = useMemo(
+    () => resolveStrategyTestingBounds(strategyTestingPeriod, candles),
+    [strategyTestingPeriod, candles]
+  );
+
   // Execute backtest
   const backtestResult = useMemo<{ report: StrategyBacktestReport | null; error?: string }>(() => {
     void candleVersion;
@@ -429,6 +546,8 @@ export const StrategyTesterPanel: React.FC = () => {
     const overrides = {
       ...(capitalOverride !== undefined ? { initialCapital: capitalOverride } : {}),
       ...(commOverride !== undefined ? { commissionPct: commOverride } : {}),
+      ...(testingBounds.fromTime !== undefined ? { fromTime: testingBounds.fromTime } : {}),
+      ...(testingBounds.toTime !== undefined ? { toTime: testingBounds.toTime } : {}),
     };
     if (selectedStrat.isPine && selectedStrat.ind.pineCode) {
       const reqTfs = extractRequestedTimeframes(
@@ -456,7 +575,16 @@ export const StrategyTesterPanel: React.FC = () => {
     }
     const report = buildBuiltinStrategyReport(selectedStrat.ind, candles, overrides);
     return { report };
-  }, [selectedStrat, candles, capitalOverride, commOverride, activePane.symbol, activePane.interval, candleVersion]);
+  }, [
+    selectedStrat,
+    candles,
+    capitalOverride,
+    commOverride,
+    testingBounds,
+    activePane.symbol,
+    activePane.interval,
+    candleVersion,
+  ]);
 
   const report = backtestResult.report;
 
@@ -474,38 +602,71 @@ export const StrategyTesterPanel: React.FC = () => {
   }, [report?.commissionPct, commOverride]);
 
   useEffect(() => {
+    historyFetchJobRef.current += 1;
+    setLoadingHistory(false);
     setHistoryNote(null);
   }, [activePane.symbol, activePane.interval]);
 
-  // Load more historical candles backward (up to 4 pages of 500)
-  const handleLoadMoreHistory = async () => {
-    if (loadingHistory || candles.length === 0) return;
+  const loadHistoryToTarget = async (options: {
+    targetStartSec?: number;
+    maxBars?: number;
+    maxPages?: number;
+    silentIfReached?: boolean;
+  }) => {
     const sym = activePane.symbol;
     const symUpper = sym.toUpperCase();
     const interval = activePane.interval;
     const reqTfsSnapshot = Array.from(requestedTfsRef.current).filter((tf) => tf !== interval);
-    const isStillActive = () =>
-      activeSymUpperRef.current === symUpper && activeIntervalRef.current === interval;
+    const initialCandles = getSymbolCandles(sym, interval)?.candles ?? candles;
+    if (initialCandles.length === 0) return;
+
+    const maxBars = options.maxBars ?? MAX_AUTO_FETCH_BARS;
+    const maxPages = options.maxPages ?? 20;
+    const targetStartSec = options.targetStartSec;
+
+    if (targetStartSec !== undefined && initialCandles[0].time <= targetStartSec) {
+      if (!options.silentIfReached) setHistoryNote(null);
+      return;
+    }
+
+    const jobId = ++historyFetchJobRef.current;
+    const isCancelled = () =>
+      historyFetchJobRef.current !== jobId ||
+      activeSymUpperRef.current !== symUpper ||
+      activeIntervalRef.current !== interval;
 
     setLoadingHistory(true);
-    setHistoryNote(null);
+    setHistoryNote('Loading history...');
     try {
-      const initialCandles = getSymbolCandles(sym, interval)?.candles ?? candles;
       let oldestTime = initialCandles[0]?.time;
       if (!Number.isFinite(oldestTime)) return;
 
       const existingTimes = new Set(initialCandles.map((c) => c.time));
       const fetchedByTime = new Map<number, Candle>();
       let addedTotal = 0;
+      let hitLimit = initialCandles.length >= maxBars;
+      let reachedStart = false;
+      let hitDemo = false;
 
-      for (let page = 0; page < 4; page++) {
-        const { candles: older } = await fetchKlines(
-          sym,
-          interval,
-          500,
-          oldestTime * 1000 - 1
-        );
+      for (let page = 0; page < maxPages; page++) {
+        if (isCancelled()) return;
+        if (targetStartSec !== undefined && oldestTime <= targetStartSec) {
+          reachedStart = true;
+          break;
+        }
+        if (existingTimes.size + addedTotal >= maxBars) {
+          hitLimit = true;
+          break;
+        }
+        const res = await fetchKlines(sym, interval, 500, oldestTime * 1000 - 1);
+        if (isCancelled()) return;
+        if (res.isDemo) {
+          hitDemo = true;
+          break;
+        }
+        const older = res.candles;
         if (!older || older.length === 0) break;
+
         let pageAdded = 0;
         let minOlderTime = oldestTime;
         for (const c of older) {
@@ -518,8 +679,18 @@ export const StrategyTesterPanel: React.FC = () => {
         if (pageAdded === 0) break;
         addedTotal += pageAdded;
         oldestTime = minOlderTime;
+        if (targetStartSec !== undefined && oldestTime <= targetStartSec) {
+          reachedStart = true;
+          break;
+        }
+        if (existingTimes.size + addedTotal >= maxBars) {
+          hitLimit = true;
+          break;
+        }
         if (older.length < 400) break;
       }
+
+      if (isCancelled()) return;
 
       if (addedTotal > 0) {
         const latestCurrent = getSymbolCandles(sym, interval)?.candles ?? initialCandles;
@@ -530,37 +701,44 @@ export const StrategyTesterPanel: React.FC = () => {
 
         setSymbolCandles(sym, merged, interval);
         mergeHistoricalKlinesToCache(sym, interval, merged);
-        if (isStillActive()) {
-          setHistoryNote(`+${addedTotal} bars`);
+
+        if (!isCancelled()) {
+          if (hitLimit && !reachedStart) {
+            setHistoryNote(`+${addedTotal} bars (max 10k)`);
+          } else {
+            setHistoryNote(`+${addedTotal} bars`);
+          }
         }
 
         const targetStart = merged[0]?.time;
         if (Number.isFinite(targetStart) && reqTfsSnapshot.length > 0) {
           await Promise.all(
             reqTfsSnapshot.map(async (tf) => {
+              if (isCancelled()) return;
               const mtfInterval = tf as Interval;
               const existingMtf = getSymbolCandles(sym, mtfInterval)?.candles ?? [];
               let mtfOldest = existingMtf[0]?.time;
-              if (mtfOldest !== undefined && mtfOldest <= targetStart) return;
-              if (mtfOldest === undefined) return;
+              if (mtfOldest === undefined || mtfOldest <= targetStart) return;
 
               const mtfExistingTimes = new Set(existingMtf.map((c) => c.time));
               const mtfFetched = new Map<number, Candle>();
               let mtfAdded = 0;
 
-              for (let page = 0; page < 4; page++) {
+              for (let page = 0; page < Math.min(20, maxPages); page++) {
+                if (isCancelled()) return;
                 if (mtfOldest <= targetStart) break;
-                const { candles: olderMtf } = await fetchKlines(
-                  sym,
-                  mtfInterval,
-                  500,
-                  mtfOldest * 1000 - 1
-                );
+                const mtfRes = await fetchKlines(sym, mtfInterval, 500, mtfOldest * 1000 - 1);
+                if (isCancelled() || mtfRes.isDemo) break;
+                const olderMtf = mtfRes.candles;
                 if (!olderMtf || olderMtf.length === 0) break;
                 let pageAdded = 0;
                 let minTime = mtfOldest;
                 for (const c of olderMtf) {
-                  if (c.time < mtfOldest && !mtfExistingTimes.has(c.time) && !mtfFetched.has(c.time)) {
+                  if (
+                    c.time < mtfOldest &&
+                    !mtfExistingTimes.has(c.time) &&
+                    !mtfFetched.has(c.time)
+                  ) {
                     mtfFetched.set(c.time, c);
                     pageAdded += 1;
                   }
@@ -572,7 +750,7 @@ export const StrategyTesterPanel: React.FC = () => {
                 if (olderMtf.length < 400) break;
               }
 
-              if (mtfAdded > 0) {
+              if (mtfAdded > 0 && !isCancelled()) {
                 const latestMtf = getSymbolCandles(sym, mtfInterval)?.candles ?? existingMtf;
                 const mtfMap = new Map<number, Candle>();
                 mtfFetched.forEach((c, t) => mtfMap.set(t, c));
@@ -584,17 +762,210 @@ export const StrategyTesterPanel: React.FC = () => {
             })
           );
         }
-      } else if (isStillActive()) {
-        setHistoryNote('No older data');
+      } else if (!isCancelled()) {
+        if (hitLimit) {
+          setHistoryNote('Max 10,000 bars reached');
+        } else if (hitDemo) {
+          setHistoryNote('Demo data limit');
+        } else if (!options.silentIfReached) {
+          setHistoryNote('Earliest available');
+        } else {
+          setHistoryNote(null);
+        }
       }
     } catch {
-      if (isStillActive()) {
+      if (!isCancelled()) {
         setHistoryNote('Load failed');
       }
     } finally {
-      setLoadingHistory(false);
+      if (historyFetchJobRef.current === jobId) {
+        setLoadingHistory(false);
+      }
     }
   };
+
+  // Load more historical candles backward (manual button: up to 4 pages of 500)
+  const handleLoadMoreHistory = () => {
+    if (loadingHistory || candles.length === 0) return;
+    void loadHistoryToTarget({ maxPages: 4, maxBars: MAX_AUTO_FETCH_BARS });
+  };
+
+  const getWarmupSeconds = (interval: Interval): number => {
+    const intervalSec = INTERVAL_SECONDS[interval] ?? 3600;
+    return Math.min(200 * intervalSec, 60 * 86400);
+  };
+
+  const handleSelectTestingPreset = (preset: Exclude<StrategyTestingPeriodPreset, 'custom'>) => {
+    setStrategyTestingPeriod({ preset });
+    setCustomViewOpen(false);
+    setCustomError(null);
+    setPeriodOpen(false);
+
+    if (preset === 'available') {
+      historyFetchJobRef.current += 1;
+      setLoadingHistory(false);
+      setHistoryNote(null);
+      lastAutoFetchKeyRef.current = '';
+      return;
+    }
+
+    if (candles.length === 0) return;
+    const key = `${activePane.symbol.toUpperCase()}:${activePane.interval}:${preset}:`;
+    lastAutoFetchKeyRef.current = key;
+
+    if (preset === 'entire') {
+      void loadHistoryToTarget({ maxBars: MAX_AUTO_FETCH_BARS, maxPages: 20 });
+      return;
+    }
+
+    const days = PRESET_DAYS[preset];
+    if (days !== undefined) {
+      const lastSec = candles[candles.length - 1].time;
+      const targetStartSec = lastSec - days * 86400 - getWarmupSeconds(activePane.interval);
+      if (candles[0].time > targetStartSec) {
+        void loadHistoryToTarget({
+          targetStartSec,
+          maxBars: MAX_AUTO_FETCH_BARS,
+          maxPages: 20,
+          silentIfReached: true,
+        });
+      } else {
+        historyFetchJobRef.current += 1;
+        setLoadingHistory(false);
+        setHistoryNote(null);
+      }
+    }
+  };
+
+  const handleResetTestingPeriod = () => {
+    historyFetchJobRef.current += 1;
+    setLoadingHistory(false);
+    setHistoryNote(null);
+    lastAutoFetchKeyRef.current = '';
+    resetStrategyTestingPeriod();
+    setCustomViewOpen(false);
+    setCustomError(null);
+    setPeriodOpen(false);
+  };
+
+  const openCustomDateRangeView = () => {
+    const fallbackFrom =
+      strategyTestingPeriod.preset === 'custom' && strategyTestingPeriod.customFrom !== undefined
+        ? strategyTestingPeriod.customFrom
+        : report && report.barCount > 0
+        ? report.startTime
+        : candles.length > 0
+        ? candles[0].time
+        : Math.floor(Date.now() / 1000) - 30 * 86400;
+    const fallbackTo =
+      strategyTestingPeriod.preset === 'custom' && strategyTestingPeriod.customTo !== undefined
+        ? strategyTestingPeriod.customTo
+        : report && report.barCount > 0
+        ? report.endTime
+        : candles.length > 0
+        ? candles[candles.length - 1].time
+        : Math.floor(Date.now() / 1000);
+
+    setCustomFromDate(formatUtcDateInput(fallbackFrom));
+    setCustomFromTime(
+      strategyTestingPeriod.preset === 'custom' && strategyTestingPeriod.customFrom !== undefined
+        ? formatUtcTimeInput(fallbackFrom)
+        : '00:00'
+    );
+    setCustomToDate(formatUtcDateInput(fallbackTo));
+    setCustomToTime(
+      strategyTestingPeriod.preset === 'custom' && strategyTestingPeriod.customTo !== undefined
+        ? formatUtcTimeInput(fallbackTo)
+        : '23:59'
+    );
+    setCustomError(null);
+    setCustomViewOpen(true);
+  };
+
+  const handleApplyCustomRange = () => {
+    const fromSec = parseUtcDateTimeInput(customFromDate, customFromTime, false);
+    const toSec = parseUtcDateTimeInput(customToDate, customToTime, true);
+    if (fromSec === undefined) {
+      setCustomError('Please enter a valid start date/time (UTC).');
+      return;
+    }
+    if (toSec === undefined) {
+      setCustomError('Please enter a valid end date/time (UTC).');
+      return;
+    }
+    if (fromSec > toSec) {
+      setCustomError('Start date/time must be before end date/time.');
+      return;
+    }
+
+    setCustomError(null);
+    setStrategyTestingPeriod({
+      preset: 'custom',
+      customFrom: fromSec,
+      customTo: toSec,
+    });
+    setCustomViewOpen(false);
+    setPeriodOpen(false);
+
+    const key = `${activePane.symbol.toUpperCase()}:${activePane.interval}:custom:${fromSec}`;
+    lastAutoFetchKeyRef.current = key;
+
+    if (candles.length > 0) {
+      const targetStartSec = fromSec - getWarmupSeconds(activePane.interval);
+      if (candles[0].time > targetStartSec) {
+        void loadHistoryToTarget({
+          targetStartSec,
+          maxBars: MAX_AUTO_FETCH_BARS,
+          maxPages: 20,
+          silentIfReached: true,
+        });
+      }
+    }
+  };
+
+  // Auto-load history when switching symbol/interval while a non-default testing period is active
+  useEffect(() => {
+    const preset = strategyTestingPeriod.preset;
+    if (preset === 'available' || candles.length === 0) return;
+    const key = `${activePane.symbol.toUpperCase()}:${activePane.interval}:${preset}:${
+      preset === 'custom' ? strategyTestingPeriod.customFrom ?? '' : ''
+    }`;
+    if (lastAutoFetchKeyRef.current === key) return;
+    lastAutoFetchKeyRef.current = key;
+
+    if (preset === 'entire') {
+      if (candles.length < MAX_AUTO_FETCH_BARS) {
+        void loadHistoryToTarget({
+          maxBars: MAX_AUTO_FETCH_BARS,
+          maxPages: 20,
+          silentIfReached: true,
+        });
+      }
+      return;
+    }
+
+    const warmup = getWarmupSeconds(activePane.interval);
+    let targetStartSec: number | undefined;
+    if (preset === 'custom') {
+      if (strategyTestingPeriod.customFrom !== undefined) {
+        targetStartSec = strategyTestingPeriod.customFrom - warmup;
+      }
+    } else {
+      const days = PRESET_DAYS[preset];
+      if (days !== undefined) {
+        targetStartSec = candles[candles.length - 1].time - days * 86400 - warmup;
+      }
+    }
+    if (targetStartSec !== undefined && candles[0].time > targetStartSec) {
+      void loadHistoryToTarget({
+        targetStartSec,
+        maxBars: MAX_AUTO_FETCH_BARS,
+        maxPages: 20,
+        silentIfReached: true,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePane.symbol, activePane.interval, strategyTestingPeriod.preset, strategyTestingPeriod.customFrom, candles.length > 0]);
 
   // Interactive Lightweight Charts instance for Overview (created once per view/style, updated via setData)
   const chartContainerRef = useRef<HTMLDivElement>(null);
@@ -609,10 +980,10 @@ export const StrategyTesterPanel: React.FC = () => {
     bah: null,
   });
 
-  const hasReport = Boolean(report);
+  const hasChartData = Boolean(report && report.barCount > 0);
 
   useEffect(() => {
-    if (viewMode !== 'overview' || !hasReport || !chartContainerRef.current) return;
+    if (viewMode !== 'overview' || !hasChartData || !chartContainerRef.current) return;
     const container = chartContainerRef.current;
 
     const bg = isDark ? '#0B0E14' : '#FFFFFF';
@@ -759,7 +1130,7 @@ export const StrategyTesterPanel: React.FC = () => {
       chartApiRef.current = null;
       chart.remove();
     };
-  }, [viewMode, hasReport, chartTab, valueUnit, showBuyAndHold, isDark]);
+  }, [viewMode, hasChartData, chartTab, valueUnit, showBuyAndHold, isDark]);
 
   useEffect(() => {
     if (viewMode !== 'overview' || !report || !mainSeriesRef.current) return;
@@ -818,7 +1189,7 @@ export const StrategyTesterPanel: React.FC = () => {
     lastBahValRef.current = lastBahVal;
     setHoverLegend({ main: lastMainVal, bah: lastBahVal });
 
-    const fitKey = `${selectedStrat?.ind.id ?? ''}:${activePane.symbol}:${activePane.interval}:${chartTab}:${report.barCount}:${report.trades.length}`;
+    const fitKey = `${selectedStrat?.ind.id ?? ''}:${activePane.symbol}:${activePane.interval}:${chartTab}:${report.startTime}:${report.endTime}:${report.barCount}:${report.trades.length}`;
     if (fitKey !== prevFitKeyRef.current) {
       prevFitKeyRef.current = fitKey;
       try {
@@ -1304,6 +1675,7 @@ export const StrategyTesterPanel: React.FC = () => {
             onClick={() => {
               if (strategyOptions.length <= 1) return;
               setStratMenuOpen((o) => !o);
+              setPeriodOpen(false);
               setCapitalOpen(false);
               setCommOpen(false);
             }}
@@ -1347,16 +1719,351 @@ export const StrategyTesterPanel: React.FC = () => {
 
         <span className="h-4 w-px shrink-0" style={{ backgroundColor: 'var(--tv-border)' }} />
 
-        {/* Date range + Load more history */}
+        {/* Testing period selector (TradingView-style) + Load more history */}
         <div className="flex shrink-0 items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
-          <Calendar size={13} />
-          <span className="tabular-nums">
-            {report
-              ? `${formatTradeDate(report.startTime)} — ${formatTradeDate(report.endTime)}`
-              : 'No data'}
-          </span>
+          <div className="relative shrink-0" ref={periodRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setPeriodOpen((o) => {
+                  const next = !o;
+                  if (next) {
+                    setCustomViewOpen(false);
+                    setCustomError(null);
+                  }
+                  return next;
+                });
+                setStratMenuOpen(false);
+                setCapitalOpen(false);
+                setCommOpen(false);
+              }}
+              className="flex h-[26px] items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-medium transition-colors hover:brightness-110"
+              style={{
+                backgroundColor:
+                  periodOpen || strategyTestingPeriod.preset !== 'available'
+                    ? isDark
+                      ? '#2A2E39'
+                      : '#E0E3EB'
+                    : 'var(--tv-bg-canvas)',
+                border:
+                  periodOpen || strategyTestingPeriod.preset !== 'available'
+                    ? '1px solid var(--tv-border-strong)'
+                    : '1px solid var(--tv-border)',
+                color:
+                  periodOpen || strategyTestingPeriod.preset !== 'available'
+                    ? 'var(--tv-text-bright)'
+                    : 'var(--tv-text-primary)',
+              }}
+              title="Select backtest testing period"
+              data-testid="strategy-period-btn"
+            >
+              {loadingHistory ? (
+                <Loader2 size={13} className="animate-spin" style={{ color: 'var(--tv-accent)' }} />
+              ) : (
+                <Calendar size={13} />
+              )}
+              <span className="tabular-nums">
+                {report && report.barCount > 0
+                  ? `${formatTradeDate(report.startTime)} — ${formatTradeDate(report.endTime)}`
+                  : strategyTestingPeriod.preset === 'custom' &&
+                    strategyTestingPeriod.customFrom !== undefined &&
+                    strategyTestingPeriod.customTo !== undefined
+                  ? `${formatTradeDate(strategyTestingPeriod.customFrom)} — ${formatTradeDate(strategyTestingPeriod.customTo)}`
+                  : 'No data'}
+              </span>
+              {periodOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </button>
+
+            <ToolbarPopover
+              open={periodOpen}
+              anchorRef={periodRef}
+              width={276}
+              estimatedHeight={330}
+              onClose={() => {
+                setPeriodOpen(false);
+                setCustomViewOpen(false);
+                setCustomError(null);
+              }}
+              className="overflow-hidden"
+              testId="strategy-period-popover"
+            >
+              {!customViewOpen ? (
+                <div>
+                  <div
+                    className="flex items-center justify-between px-3 py-2.5"
+                    style={{ borderBottom: '1px solid var(--tv-border)' }}
+                  >
+                    <span
+                      className="text-[12.5px] font-semibold"
+                      style={{ color: 'var(--tv-text-bright)' }}
+                    >
+                      Testing period
+                    </span>
+                    <button
+                      type="button"
+                      disabled={strategyTestingPeriod.preset === 'available'}
+                      onClick={handleResetTestingPeriod}
+                      className="text-[11.5px] font-medium transition-opacity disabled:cursor-default disabled:opacity-40 hover:opacity-80"
+                      style={{
+                        color:
+                          strategyTestingPeriod.preset === 'available'
+                            ? 'var(--tv-text-muted)'
+                            : 'var(--tv-text-secondary)',
+                      }}
+                      data-testid="strategy-period-reset-btn"
+                    >
+                      Reset
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col gap-0.5 p-1.5">
+                    {TESTING_PERIOD_PRESETS.map((opt) => {
+                      const active = strategyTestingPeriod.preset === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSelectTestingPreset(opt.id)}
+                          className="flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--tv-bg-hover)]"
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: isDark ? '#F0F3FA' : '#131722',
+                                  color: isDark ? '#131722' : '#FFFFFF',
+                                  fontWeight: 500,
+                                }
+                              : {
+                                  color: 'var(--tv-text-bright)',
+                                }
+                          }
+                          data-testid={`strategy-period-opt-${opt.id}`}
+                        >
+                          <span>{opt.label}</span>
+                          {opt.badge && (
+                            <span
+                              className="text-[11px]"
+                              style={{
+                                color: active
+                                  ? isDark
+                                    ? '#434651'
+                                    : '#D1D4DC'
+                                  : 'var(--tv-text-secondary)',
+                              }}
+                            >
+                              {opt.badge}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    className="p-1.5"
+                    style={{ borderTop: '1px solid var(--tv-border)' }}
+                  >
+                    <button
+                      type="button"
+                      onClick={openCustomDateRangeView}
+                      className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--tv-bg-hover)]"
+                      style={
+                        strategyTestingPeriod.preset === 'custom'
+                          ? {
+                              backgroundColor: isDark ? '#F0F3FA' : '#131722',
+                              color: isDark ? '#131722' : '#FFFFFF',
+                              fontWeight: 500,
+                            }
+                          : { color: 'var(--tv-text-bright)' }
+                      }
+                      data-testid="strategy-period-opt-custom"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Calendar size={14} />
+                        <span>Custom date range</span>
+                      </span>
+                      {strategyTestingPeriod.preset === 'custom' &&
+                        strategyTestingPeriod.customFrom !== undefined &&
+                        strategyTestingPeriod.customTo !== undefined && (
+                          <span
+                            className="text-[10.5px] tabular-nums"
+                            style={{ color: isDark ? '#434651' : '#D1D4DC' }}
+                          >
+                            {formatTradeDate(strategyTestingPeriod.customFrom, false)}–
+                            {formatTradeDate(strategyTestingPeriod.customTo, false)}
+                          </span>
+                        )}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleApplyCustomRange();
+                    }
+                  }}
+                >
+                  <div
+                    className="flex items-center justify-between px-2.5 py-2"
+                    style={{ borderBottom: '1px solid var(--tv-border)' }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomViewOpen(false);
+                        setCustomError(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-[12px] font-semibold hover:bg-[var(--tv-bg-hover)]"
+                      style={{ color: 'var(--tv-text-bright)' }}
+                    >
+                      <ArrowLeft size={13} />
+                      Custom date range
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleResetTestingPeriod}
+                      className="text-[11px] font-medium hover:opacity-80"
+                      style={{ color: 'var(--tv-text-secondary)' }}
+                    >
+                      Reset
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col gap-2.5 p-3 text-[11.5px]">
+                    <div>
+                      <label
+                        className="mb-1 block text-[11px] font-medium"
+                        style={{ color: 'var(--tv-text-secondary)' }}
+                      >
+                        From (UTC)
+                      </label>
+                      <div className="grid grid-cols-[1fr_86px] gap-1.5">
+                        <input
+                          type="date"
+                          value={customFromDate}
+                          onChange={(e) => {
+                            setCustomFromDate(e.target.value);
+                            setCustomError(null);
+                          }}
+                          className="h-[28px] w-full rounded px-2 text-[11.5px] tabular-nums outline-none"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-canvas)',
+                            border: '1px solid var(--tv-border-strong)',
+                            color: 'var(--tv-text-bright)',
+                            colorScheme: isDark ? 'dark' : 'light',
+                          }}
+                          data-testid="strategy-custom-from-date"
+                        />
+                        <input
+                          type="time"
+                          value={customFromTime}
+                          onChange={(e) => {
+                            setCustomFromTime(e.target.value);
+                            setCustomError(null);
+                          }}
+                          className="h-[28px] w-full rounded px-1.5 text-[11.5px] tabular-nums outline-none"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-canvas)',
+                            border: '1px solid var(--tv-border-strong)',
+                            color: 'var(--tv-text-bright)',
+                            colorScheme: isDark ? 'dark' : 'light',
+                          }}
+                          data-testid="strategy-custom-from-time"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        className="mb-1 block text-[11px] font-medium"
+                        style={{ color: 'var(--tv-text-secondary)' }}
+                      >
+                        To (UTC)
+                      </label>
+                      <div className="grid grid-cols-[1fr_86px] gap-1.5">
+                        <input
+                          type="date"
+                          value={customToDate}
+                          onChange={(e) => {
+                            setCustomToDate(e.target.value);
+                            setCustomError(null);
+                          }}
+                          className="h-[28px] w-full rounded px-2 text-[11.5px] tabular-nums outline-none"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-canvas)',
+                            border: '1px solid var(--tv-border-strong)',
+                            color: 'var(--tv-text-bright)',
+                            colorScheme: isDark ? 'dark' : 'light',
+                          }}
+                          data-testid="strategy-custom-to-date"
+                        />
+                        <input
+                          type="time"
+                          value={customToTime}
+                          onChange={(e) => {
+                            setCustomToTime(e.target.value);
+                            setCustomError(null);
+                          }}
+                          className="h-[28px] w-full rounded px-1.5 text-[11.5px] tabular-nums outline-none"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-canvas)',
+                            border: '1px solid var(--tv-border-strong)',
+                            color: 'var(--tv-text-bright)',
+                            colorScheme: isDark ? 'dark' : 'light',
+                          }}
+                          data-testid="strategy-custom-to-time"
+                        />
+                      </div>
+                    </div>
+
+                    {candles.length > 0 && (
+                      <div className="text-[10.5px] leading-snug" style={{ color: 'var(--tv-text-muted)' }}>
+                        Loaded: {formatTradeDate(candles[0].time)} —{' '}
+                        {formatTradeDate(candles[candles.length - 1].time)}
+                        <div>Older data auto-loads on Apply (up to 10,000 bars).</div>
+                      </div>
+                    )}
+
+                    {customError && (
+                      <div
+                        className="rounded px-2 py-1 text-[11px]"
+                        style={{ backgroundColor: 'var(--tv-down-bg)', color: 'var(--tv-down)' }}
+                      >
+                        {customError}
+                      </div>
+                    )}
+
+                    <div className="flex justify-end gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomViewOpen(false);
+                          setCustomError(null);
+                        }}
+                        className="rounded px-2.5 py-1 text-[11.5px] hover:bg-[var(--tv-bg-hover)]"
+                        style={{ color: 'var(--tv-text-secondary)' }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleApplyCustomRange}
+                        className="rounded px-3 py-1 text-[11.5px] font-medium text-white hover:opacity-90"
+                        style={{ backgroundColor: 'var(--tv-accent)' }}
+                        data-testid="strategy-custom-apply-btn"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </ToolbarPopover>
+          </div>
+
           <span className="text-[10.5px]" style={{ color: 'var(--tv-text-muted)' }}>
-            ({candles.length} bars)
+            ({report?.barCount ?? candles.length} bars)
           </span>
           <button
             type="button"
@@ -1388,6 +2095,7 @@ export const StrategyTesterPanel: React.FC = () => {
             onClick={() => {
               setCapitalOpen((o) => !o);
               setStratMenuOpen(false);
+              setPeriodOpen(false);
               setCommOpen(false);
             }}
             className="flex h-[24px] items-center gap-1 rounded px-2 text-[11.5px] font-medium hover:bg-[var(--tv-bg-hover)]"
@@ -1482,6 +2190,7 @@ export const StrategyTesterPanel: React.FC = () => {
             onClick={() => {
               setCommOpen((o) => !o);
               setStratMenuOpen(false);
+              setPeriodOpen(false);
               setCapitalOpen(false);
             }}
             className="flex h-[24px] items-center gap-1 rounded px-2 text-[11.5px] font-medium hover:bg-[var(--tv-bg-hover)]"
@@ -1670,6 +2379,35 @@ export const StrategyTesterPanel: React.FC = () => {
       {!report ? (
         <div className="flex flex-1 items-center justify-center text-[12px]" style={{ color: 'var(--tv-text-muted)' }}>
           {candles.length === 0 ? 'Waiting for chart candles...' : 'Unable to compute backtest report.'}
+        </div>
+      ) : report.barCount === 0 ? (
+        <div
+          className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 text-center text-[12px]"
+          style={{ color: 'var(--tv-text-secondary)' }}
+          data-testid="strategy-period-empty"
+        >
+          <Calendar size={26} style={{ color: 'var(--tv-text-muted)' }} />
+          <div>
+            <div className="text-[13px] font-semibold" style={{ color: 'var(--tv-text-bright)' }}>
+              No candles in the selected testing period.
+            </div>
+            {loadingHistory && (
+              <div className="mt-1 text-[11.5px]" style={{ color: 'var(--tv-accent)' }}>
+                Loading older historical candles...
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={handleResetTestingPeriod}
+            className="inline-flex h-[28px] items-center rounded px-3 text-[11.5px] font-medium hover:bg-[var(--tv-bg-hover)]"
+            style={{
+              color: 'var(--tv-text-bright)',
+              border: '1px solid var(--tv-border-strong)',
+            }}
+          >
+            Reset to Available chart range
+          </button>
         </div>
       ) : viewMode === 'overview' ? (
         <div className="min-h-0 flex-1 overflow-y-auto p-3">

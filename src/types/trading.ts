@@ -754,6 +754,21 @@ export interface AutoTradeModalDefaults {
   sourceIndicatorId?: string;
 }
 
+export type StrategyTestingPeriodPreset =
+  | 'available'
+  | '7d'
+  | '30d'
+  | '90d'
+  | '365d'
+  | 'entire'
+  | 'custom';
+
+export interface StrategyTestingPeriod {
+  preset: StrategyTestingPeriodPreset;
+  customFrom?: number; // Unix seconds (UTC)
+  customTo?: number; // Unix seconds (UTC)
+}
+
 export type WatchlistItem =
   | { type: 'symbol'; symbol: string }
   | { type: 'section'; id: string; title: string; collapsed?: boolean };

@@ -3007,9 +3007,19 @@ export function executePineScript(
       return (closes[i] - stratPos.entryPrice) * stratPos.qty * stratPos.dir - stratPos.entryCommission;
     };
 
+    const stratFromTime =
+      strategyOverrides?.fromTime !== undefined && Number.isFinite(strategyOverrides.fromTime)
+        ? strategyOverrides.fromTime
+        : undefined;
+    const stratToTime =
+      strategyOverrides?.toTime !== undefined && Number.isFinite(strategyOverrides.toTime)
+        ? strategyOverrides.toTime
+        : undefined;
+    const isBeforeStratWindow = (i: number) => stratFromTime !== undefined && times[i] < stratFromTime;
+    const isAfterStratWindow = (i: number) => stratToTime !== undefined && times[i] > stratToTime;
+
     const openStratPos = (i: number, dir: 1 | -1, id: string, entryPrice: number, explicitQty?: number) => {
-      if (strategyOverrides?.fromTime !== undefined && times[i] < strategyOverrides.fromTime) return;
-      if (strategyOverrides?.toTime !== undefined && times[i] > strategyOverrides.toTime) return;
+      if (isBeforeStratWindow(i) || isAfterStratWindow(i)) return;
       if (!Number.isFinite(entryPrice) || entryPrice <= 0) return;
       let qty = 0;
       if (explicitQty !== undefined && Number.isFinite(explicitQty) && explicitQty > 0) {
@@ -4600,6 +4610,7 @@ export function executePineScript(
         const commentStr = typeof commentRaw === 'string' && commentRaw ? commentRaw : id;
         const whenExpr = call.namedArgs.when;
         const runAt = (i: number) => {
+          if (isBeforeStratWindow(i) || isAfterStratWindow(i)) return;
           if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
           const mKey = `${times[i]}:${dir}`;
           if (!stratPos || stratPos.dir !== dir) {
@@ -4708,6 +4719,7 @@ export function executePineScript(
           typeof commentRaw === 'string' && commentRaw ? commentRaw : defaultCloseComment;
         const whenExpr = call.namedArgs.when;
         const runAt = (i: number) => {
+          if (isAfterStratWindow(i)) return;
           if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
           if (stratPos && (isCloseAll || !idFilter || stratPos.id === idFilter)) {
             const closeDir = stratPos.dir;
@@ -4764,7 +4776,7 @@ export function executePineScript(
         const limitVal = call.namedArgs.limit !== undefined ? toNum(ev(call.namedArgs.limit)) : NaN;
         const commentRaw = call.namedArgs.comment !== undefined ? ev(call.namedArgs.comment) : undefined;
         const commentStr = typeof commentRaw === 'string' && commentRaw ? commentRaw : id;
-        if (barIdx !== null && (Number.isFinite(stopVal) || Number.isFinite(limitVal))) {
+        if (barIdx !== null && !isAfterStratWindow(barIdx) && (Number.isFinite(stopVal) || Number.isFinite(limitVal))) {
           stratPendingExit = {
             fromEntry,
             stop: Number.isFinite(stopVal) ? stopVal : undefined,
@@ -6219,11 +6231,12 @@ export function executePineScript(
           try {
             for (let i = 0; i < N; i++) {
               if (hasStratOrders) currentStratBarIdx = i;
-              if (hasStratOrders && stratPos) {
+              const afterTo = hasStratOrders && isAfterStratWindow(i);
+              if (hasStratOrders && !afterTo && stratPos) {
                 if (highs[i] > stratPos.maxHigh) stratPos.maxHigh = highs[i];
                 if (lows[i] < stratPos.minLow) stratPos.minLow = lows[i];
               }
-              if (hasStratOrders && stratPos && stratPendingExit && stratPendingExit.placedBar < i) {
+              if (hasStratOrders && !afterTo && stratPos && stratPendingExit && stratPendingExit.placedBar < i) {
                 const pe = stratPendingExit;
                 if (!pe.fromEntry || pe.fromEntry === stratPos.id) {
                   let exitPrice: number | null = null;
@@ -6271,19 +6284,35 @@ export function executePineScript(
               }
               for (const bs of block) execStmtBar(bs, i);
               if (hasStratOrders) {
-                const unrealized = getLiveUnrealized(i);
-                stratPosSizeArr[i] = stratPos ? stratPos.dir * stratPos.qty : 0;
-                stratPosAvgPriceArr[i] = stratPos ? stratPos.entryPrice : NaN;
-                barEquityArr[i] = stratEquity + unrealized;
-                stratClosedTradesArr[i] = stratRawTrades.length;
-                stratWinTradesArr[i] = stratWinTrades;
-                stratLossTradesArr[i] = stratLossTrades;
-                stratEvenTradesArr[i] = stratEvenTrades;
-                stratNetProfitArr[i] = stratNetProfit;
-                stratGrossProfitArr[i] = stratGrossProfit;
-                stratGrossLossArr[i] = stratGrossLoss;
-                stratOpenProfitArr[i] = unrealized;
-                stratOpenTradesArr[i] = stratPos ? 1 : 0;
+                if (afterTo) {
+                  const prevEq = i > 0 ? barEquityArr[i - 1] : stratEquity;
+                  stratPosSizeArr[i] = stratPos ? stratPos.dir * stratPos.qty : 0;
+                  stratPosAvgPriceArr[i] = stratPos ? stratPos.entryPrice : NaN;
+                  barEquityArr[i] = prevEq;
+                  stratClosedTradesArr[i] = stratRawTrades.length;
+                  stratWinTradesArr[i] = stratWinTrades;
+                  stratLossTradesArr[i] = stratLossTrades;
+                  stratEvenTradesArr[i] = stratEvenTrades;
+                  stratNetProfitArr[i] = stratNetProfit;
+                  stratGrossProfitArr[i] = stratGrossProfit;
+                  stratGrossLossArr[i] = stratGrossLoss;
+                  stratOpenProfitArr[i] = i > 0 ? stratOpenProfitArr[i - 1] : 0;
+                  stratOpenTradesArr[i] = stratPos ? 1 : 0;
+                } else {
+                  const unrealized = getLiveUnrealized(i);
+                  stratPosSizeArr[i] = stratPos ? stratPos.dir * stratPos.qty : 0;
+                  stratPosAvgPriceArr[i] = stratPos ? stratPos.entryPrice : NaN;
+                  barEquityArr[i] = stratEquity + unrealized;
+                  stratClosedTradesArr[i] = stratRawTrades.length;
+                  stratWinTradesArr[i] = stratWinTrades;
+                  stratLossTradesArr[i] = stratLossTrades;
+                  stratEvenTradesArr[i] = stratEvenTrades;
+                  stratNetProfitArr[i] = stratNetProfit;
+                  stratGrossProfitArr[i] = stratGrossProfit;
+                  stratGrossLossArr[i] = stratGrossLoss;
+                  stratOpenProfitArr[i] = unrealized;
+                  stratOpenTradesArr[i] = stratPos ? 1 : 0;
+                }
               }
             }
           } finally {
@@ -6491,6 +6520,8 @@ export function executePineScript(
             commissionType: stratCommissionType,
             commissionValue: stratCommissionValue,
             currency: stratCurrency,
+            fromTime: stratFromTime,
+            toTime: stratToTime,
           })
         : undefined;
 

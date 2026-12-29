@@ -1,4 +1,4 @@
-import type { Candle, IndicatorConfig } from '../types/trading';
+import type { Candle, IndicatorConfig, StrategyTestingPeriod } from '../types/trading';
 import {
   calculateStrategyBB,
   calculateStrategyMACross,
@@ -207,6 +207,38 @@ function toSeconds(t: number): number {
   return t > 1e12 ? Math.floor(t / 1000) : t;
 }
 
+export function resolveStrategyTestingBounds(
+  period: StrategyTestingPeriod | undefined,
+  candles: Candle[]
+): { fromTime?: number; toTime?: number } {
+  if (!period || period.preset === 'available' || period.preset === 'entire') {
+    return {};
+  }
+  if (period.preset === 'custom') {
+    const fromTime =
+      period.customFrom !== undefined && Number.isFinite(period.customFrom)
+        ? toSeconds(period.customFrom)
+        : undefined;
+    const toTime =
+      period.customTo !== undefined && Number.isFinite(period.customTo)
+        ? toSeconds(period.customTo)
+        : undefined;
+    return { fromTime, toTime };
+  }
+  if (candles.length === 0) return {};
+  const lastSec = toSeconds(candles[candles.length - 1].time);
+  const daysMap: Record<'7d' | '30d' | '90d' | '365d', number> = {
+    '7d': 7,
+    '30d': 30,
+    '90d': 90,
+    '365d': 365,
+  };
+  return {
+    fromTime: lastSec - daysMap[period.preset] * 86400,
+    toTime: undefined,
+  };
+}
+
 function emptySideMetrics(): StrategySideMetrics {
   return {
     netProfit: 0,
@@ -352,6 +384,8 @@ export function buildStrategyReport(
   options: Required<Pick<StrategyBacktestOptions, 'initialCapital' | 'commissionPct' | 'currency'>> & {
     commissionType?: StrategyCommissionType;
     commissionValue?: number;
+    fromTime?: number;
+    toTime?: number;
   }
 ): StrategyBacktestReport {
   const initialCapital =
@@ -361,12 +395,34 @@ export function buildStrategyReport(
   const commissionPct = Number.isFinite(options.commissionPct) ? Math.max(0, options.commissionPct) : 0;
   const currency = options.currency || 'USDT';
 
-  const n = candles.length;
-  const startTime = n > 0 ? toSeconds(candles[0].time) : 0;
-  const endTime = n > 0 ? toSeconds(candles[n - 1].time) : 0;
+  const fromSec = options.fromTime !== undefined && Number.isFinite(options.fromTime) ? toSeconds(options.fromTime) : undefined;
+  const toSec = options.toTime !== undefined && Number.isFinite(options.toTime) ? toSeconds(options.toTime) : undefined;
 
-  const firstClose = n > 0 && candles[0].close > 0 ? candles[0].close : 1;
-  const lastClose = n > 0 ? candles[n - 1].close : firstClose;
+  const n = candles.length;
+  let startIdx = -1;
+  let endIdx = -1;
+  for (let i = 0; i < n; i++) {
+    const t = toSeconds(candles[i].time);
+    if (fromSec !== undefined && t < fromSec) continue;
+    if (toSec !== undefined && t > toSec) break;
+    if (startIdx === -1) startIdx = i;
+    endIdx = i;
+  }
+  const hasWindow = n > 0 && startIdx !== -1 && endIdx >= startIdx;
+  const barCount = hasWindow ? endIdx - startIdx + 1 : 0;
+  const startTime = hasWindow
+    ? toSeconds(candles[startIdx].time)
+    : fromSec !== undefined
+    ? fromSec
+    : 0;
+  const endTime = hasWindow
+    ? toSeconds(candles[endIdx].time)
+    : toSec !== undefined
+    ? toSec
+    : startTime;
+
+  const firstClose = hasWindow && candles[startIdx].close > 0 ? candles[startIdx].close : 1;
+  const lastClose = hasWindow ? candles[endIdx].close : firstClose;
 
   // Map closed trades
   const trades: StrategyTradeRecord[] = [];
@@ -412,9 +468,9 @@ export function buildStrategyReport(
     });
   }
 
-  // Open trade (if still in market at the last candle)
+  // Open trade (if still in market at the end of the active window)
   let openTrade: StrategyTradeRecord | undefined;
-  if (openPos && n > 0) {
+  if (openPos && hasWindow) {
     const entrySec = toSeconds(openPos.entryTime);
     const exitSec = endTime;
     const exitPrice = lastClose;
@@ -436,7 +492,7 @@ export function buildStrategyReport(
       dir: openPos.dir,
       status: 'open',
       entryBar: openPos.entryBar,
-      exitBar: n - 1,
+      exitBar: endIdx,
       entryTime: entrySec,
       exitTime: exitSec,
       entryPrice: openPos.entryPrice,
@@ -459,50 +515,54 @@ export function buildStrategyReport(
     };
   }
 
-  // Equity & Drawdown series (bar-by-bar, strictly ascending unique seconds)
+  // Equity & Drawdown series (bar-by-bar inside active window, strictly ascending unique seconds)
   const equitySeries: StrategyEquityPoint[] = [];
   let peakEquity = initialCapital;
   let maxDrawdown = 0;
   let maxDrawdownPct = 0;
   let lastBarTime = -Infinity;
 
-  for (let i = 0; i < n; i++) {
-    const t = toSeconds(candles[i].time);
-    const rawEq = barEquityArr[i];
-    const eq = Number.isFinite(rawEq) ? rawEq : initialCapital;
-    if (eq > peakEquity) peakEquity = eq;
-    const dd = eq - peakEquity; // <= 0
-    const ddPct = peakEquity > EPS ? (dd / peakEquity) * 100 : 0; // <= 0
-    if (-dd > maxDrawdown) maxDrawdown = -dd;
-    if (-ddPct > maxDrawdownPct) maxDrawdownPct = -ddPct;
+  if (hasWindow) {
+    for (let i = startIdx; i <= endIdx; i++) {
+      const t = toSeconds(candles[i].time);
+      const rawEq = barEquityArr[i];
+      const eq = Number.isFinite(rawEq) ? rawEq : initialCapital;
+      if (eq > peakEquity) peakEquity = eq;
+      const dd = eq - peakEquity; // <= 0
+      const ddPct = peakEquity > EPS ? (dd / peakEquity) * 100 : 0; // <= 0
+      if (-dd > maxDrawdown) maxDrawdown = -dd;
+      if (-ddPct > maxDrawdownPct) maxDrawdownPct = -ddPct;
 
-    const bahEquity = initialCapital * (candles[i].close / firstClose);
-    const bahPct = ((candles[i].close - firstClose) / firstClose) * 100;
-    const point: StrategyEquityPoint = {
-      time: t,
-      equity: eq,
-      equityPct: initialCapital > 0 ? ((eq - initialCapital) / initialCapital) * 100 : 0,
-      drawdown: dd,
-      drawdownPct: ddPct,
-      buyAndHoldEquity: bahEquity,
-      buyAndHoldPct: bahPct,
-    };
+      const bahEquity = initialCapital * (candles[i].close / firstClose);
+      const bahPct = ((candles[i].close - firstClose) / firstClose) * 100;
+      const point: StrategyEquityPoint = {
+        time: t,
+        equity: eq,
+        equityPct: initialCapital > 0 ? ((eq - initialCapital) / initialCapital) * 100 : 0,
+        drawdown: dd,
+        drawdownPct: ddPct,
+        buyAndHoldEquity: bahEquity,
+        buyAndHoldPct: bahPct,
+      };
 
-    if (t === lastBarTime && equitySeries.length > 0) {
-      equitySeries[equitySeries.length - 1] = point;
-    } else if (t > lastBarTime) {
-      equitySeries.push(point);
-      lastBarTime = t;
+      if (t === lastBarTime && equitySeries.length > 0) {
+        equitySeries[equitySeries.length - 1] = point;
+      } else if (t > lastBarTime) {
+        equitySeries.push(point);
+        lastBarTime = t;
+      }
     }
   }
 
   // Cumulative PnL series (trade-by-trade, coalesced per timestamp for Lightweight Charts)
   const closeByTime = new Map<number, number>();
-  for (let i = 0; i < n; i++) {
-    closeByTime.set(toSeconds(candles[i].time), candles[i].close);
+  if (hasWindow) {
+    for (let i = startIdx; i <= endIdx; i++) {
+      closeByTime.set(toSeconds(candles[i].time), candles[i].close);
+    }
   }
   const cumulativePnlSeries: StrategyCumulativePoint[] = [];
-  if (n > 0) {
+  if (hasWindow) {
     cumulativePnlSeries.push({
       time: startTime,
       pnl: 0,
@@ -543,8 +603,8 @@ export function buildStrategyReport(
   const totalPnlPct = initialCapital > 0 ? (totalPnl / initialCapital) * 100 : 0;
   const finalEquity = initialCapital + totalPnl;
 
-  const buyAndHoldPct = ((lastClose - firstClose) / firstClose) * 100;
-  const buyAndHoldPnl = initialCapital * (buyAndHoldPct / 100);
+  const buyAndHoldPct = hasWindow ? ((lastClose - firstClose) / firstClose) * 100 : 0;
+  const buyAndHoldPnl = hasWindow ? initialCapital * (buyAndHoldPct / 100) : 0;
 
   // CAGR
   const spanSeconds = Math.max(0, endTime - startTime);
@@ -656,7 +716,7 @@ export function buildStrategyReport(
     commissionValue: options.commissionValue ?? commissionPct,
     startTime,
     endTime,
-    barCount: n,
+    barCount,
     totalPnl,
     totalPnlPct,
     maxDrawdown,
@@ -919,8 +979,16 @@ export function buildBuiltinStrategyReport(
   let equity = initialCapital;
   let pos: RawOpenPosition | null = null;
 
+  const fromSec = overrides?.fromTime !== undefined && Number.isFinite(overrides.fromTime) ? toSeconds(overrides.fromTime) : undefined;
+  const toSec = overrides?.toTime !== undefined && Number.isFinite(overrides.toTime) ? toSeconds(overrides.toTime) : undefined;
+
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
+    const barSec = toSeconds(c.time);
+    if (toSec !== undefined && barSec > toSec) {
+      barEquityArr[i] = i > 0 ? barEquityArr[i - 1] : equity;
+      continue;
+    }
     if (pos) {
       if (c.high > pos.maxHigh) pos.maxHigh = c.high;
       if (c.low < pos.minLow) pos.minLow = c.low;
@@ -964,8 +1032,8 @@ export function buildBuiltinStrategyReport(
 
       if (!pos && equity > 0 && c.close > 0) {
         const inRange =
-          (!overrides?.fromTime || c.time >= overrides.fromTime) &&
-          (!overrides?.toTime || c.time <= overrides.toTime);
+          (fromSec === undefined || barSec >= fromSec) &&
+          (toSec === undefined || barSec <= toSec);
         if (inRange) {
           const qty = (equity * (defaultQtyValue / 100)) / c.close;
           const entryComm = c.close * qty * (commissionPct / 100);
@@ -994,6 +1062,8 @@ export function buildBuiltinStrategyReport(
     initialCapital,
     commissionPct,
     currency,
+    fromTime: fromSec,
+    toTime: toSec,
   });
 }
 

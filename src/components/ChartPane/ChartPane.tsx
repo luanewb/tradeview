@@ -158,6 +158,7 @@ import {
   supportsIndicatorSmoothing,
   supportsIndicatorSource,
 } from '../../utils/indicatorHelpers';
+import { resolveStrategyTestingBounds } from '../../utils/strategyAnalytics';
 import {
   formatChartCrosshairTime,
   formatChartTickMark,
@@ -423,6 +424,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       setDemoMode,
       showFtmoEvents,
       toggleShowFtmoEvents,
+      strategyTestingPeriod,
     } = useTradeStore(
       useShallow((s) => ({
         theme: s.theme,
@@ -454,6 +456,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         setDemoMode: s.setDemoMode,
         showFtmoEvents: s.showFtmoEvents,
         toggleShowFtmoEvents: s.toggleShowFtmoEvents,
+        strategyTestingPeriod: s.strategyTestingPeriod,
       }))
     );
 
@@ -2188,7 +2191,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             }
             if (ind.graphicObjects?.tradesOnChart !== false) {
               const showLabels = ind.graphicObjects?.signalLabels !== false;
+              const testBounds = resolveStrategyTestingBounds(
+                useTradeStore.getState().strategyTestingPeriod,
+                candles
+              );
               for (const m of out.markers) {
+                if (testBounds.fromTime !== undefined && m.time < testBounds.fromTime) continue;
+                if (testBounds.toTime !== undefined && m.time > testBounds.toTime) continue;
                 mainMarkers.push({
                   ...m,
                   text: showLabels ? m.text : undefined,
@@ -2234,12 +2243,28 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 mtfCandles[tf] = cached;
               }
             }
-            const res = executePineScript(ind.pineCode, candles, ind.pineInputs, undefined, {
-              symbol: symbolRef.current,
-              interval: paneIntervalRef.current,
-              mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
-              theme: themeRef.current,
-            });
+            const isPineStrat = parsePineHeader(ind.pineCode).isStrategy;
+            const testBounds = isPineStrat
+              ? resolveStrategyTestingBounds(
+                  useTradeStore.getState().strategyTestingPeriod,
+                  candles
+                )
+              : undefined;
+            const hasTestBounds =
+              testBounds !== undefined &&
+              (testBounds.fromTime !== undefined || testBounds.toTime !== undefined);
+            const res = executePineScript(
+              ind.pineCode,
+              candles,
+              ind.pineInputs,
+              hasTestBounds ? testBounds : undefined,
+              {
+                symbol: symbolRef.current,
+                interval: paneIntervalRef.current,
+                mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
+                theme: themeRef.current,
+              }
+            );
             if (!res.ok) continue;
             const pIdx = res.overlay ? 0 : nextOscPane++;
             const pinePrec = customPrec ?? res.precision ?? (pIdx > 0 ? 2 : defaultPricePrec);
@@ -3145,6 +3170,22 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       if (!chart || candlesRef.current.length === 0) return;
       syncIndicatorsToChart(chart, candlesRef.current, pane.indicators);
     }, [pane.indicators, oscillatorKey, syncIndicatorsToChart]);
+
+    // Re-sync strategy overlays when Strategy Tester testing period changes
+    useEffect(() => {
+      const chart = chartRef.current;
+      if (!chart || candlesRef.current.length === 0) return;
+      const hasStrategy = paneIndicatorsRef.current.some(
+        (ind) =>
+          ind.type === 'STRAT_MA_CROSS' ||
+          ind.type === 'STRAT_RSI' ||
+          ind.type === 'STRAT_SUPERTREND' ||
+          ind.type === 'STRAT_BB' ||
+          (ind.type === 'PINE' && Boolean(ind.pineCode && parsePineHeader(ind.pineCode).isStrategy))
+      );
+      if (!hasStrategy) return;
+      syncIndicatorsToChart(chart, candlesRef.current, paneIndicatorsRef.current);
+    }, [strategyTestingPeriod, syncIndicatorsToChart]);
 
     // Prefetch multi-timeframe candles requested by active Pine indicators (request.security)
     useEffect(() => {
