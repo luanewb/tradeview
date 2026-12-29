@@ -1679,14 +1679,88 @@ function normalizePineTimeframeToInterval(tfRaw: string): { interval: string | n
   return { interval: null, seconds: parseIntervalInfo(s, []).seconds };
 }
 
+const TA_ALIASES = new Set([
+  'sma', 'ema', 'rma', 'wma', 'hma', 'vwma', 'alma', 'rsi', 'macd', 'bb', 'kc',
+  'supertrend', 'atr', 'tr', 'stoch', 'cci', 'mfi', 'roc', 'mom', 'obv', 'vwap',
+  'cum', 'dmi', 'highest', 'lowest', 'stdev', 'change', 'crossover', 'crossunder',
+  'cross', 'pivothigh', 'pivotlow', 'valuewhen', 'barssince', 'rising', 'falling', 'linreg',
+]);
+
+const MATH_ALIASES = new Set([
+  'abs', 'max', 'min', 'avg', 'sqrt', 'pow', 'log', 'round', 'floor', 'ceil', 'sign', 'sum',
+]);
+
+const IGNORED_VISUAL_FUNCS = new Set(['barcolor', 'plotcandle', 'hline', 'max_bars_back']);
+
+const TABLE_CELL_SET_NAMED_KEYS: Record<string, string> = {
+  'table.cell_set_text': 'text',
+  'table.cell_set_bgcolor': 'bgcolor',
+  'table.cell_set_text_color': 'text_color',
+  'table.cell_set_text_size': 'text_size',
+  'table.cell_set_text_halign': 'text_halign',
+};
+
+function isTransparentColor(c: Val): boolean {
+  if (c === null || c === undefined || c === 'na' || c === '') return true;
+  if (typeof c === 'string') {
+    const trim = c.trim();
+    const rgba = trim.match(/^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/i);
+    if (rgba && Number(rgba[1]) <= 0.001) return true;
+    if (/^#[0-9a-f]{8}$/i.test(trim) && parseInt(trim.slice(7, 9), 16) === 0) return true;
+  }
+  return false;
+}
+
+function normLineStyle(s: Val): 'solid' | 'dashed' | 'dotted' {
+  const str = String(s ?? '');
+  if (str.includes('dashed')) return 'dashed';
+  if (str.includes('dotted')) return 'dotted';
+  return 'solid';
+}
+
+function normExtend(e: Val): 'none' | 'left' | 'right' | 'both' {
+  const str = String(e ?? '');
+  if (str.includes('both')) return 'both';
+  if (str.includes('right')) return 'right';
+  if (str.includes('left')) return 'left';
+  return 'none';
+}
+
+function normXloc(x: Val): 'bar_index' | 'bar_time' {
+  return String(x ?? '').includes('bar_time') ? 'bar_time' : 'bar_index';
+}
+
+function pruneOldest<T>(map: Map<string, T>, max: number) {
+  while (map.size > max) {
+    const firstKey = map.keys().next().value;
+    if (firstKey === undefined) break;
+    map.delete(firstKey);
+  }
+}
+
+const PARSED_PINE_CACHE = new Map<string, Stmt[]>();
+const MAX_PARSED_PINE_CACHE = 64;
+
+function parsePineProgramCached(code: string): Stmt[] {
+  const cached = PARSED_PINE_CACHE.get(code);
+  if (cached) return cached;
+  const lines = buildLogicalLines(code);
+  const { stmts } = parseStatements(lines, 0, 0);
+  if (PARSED_PINE_CACHE.size >= MAX_PARSED_PINE_CACHE) {
+    const oldest = PARSED_PINE_CACHE.keys().next().value;
+    if (oldest !== undefined) PARSED_PINE_CACHE.delete(oldest);
+  }
+  PARSED_PINE_CACHE.set(code, stmts);
+  return stmts;
+}
+
 export function extractRequestedTimeframes(
   code: string,
   inputOverrides?: Record<string, string | number | boolean>
 ): string[] {
   const result = new Set<string>();
   try {
-    const lines = buildLogicalLines(code);
-    const { stmts } = parseStatements(lines, 0, 0);
+    const stmts = parsePineProgramCached(code);
     const tfVarMap = new Map<string, string>();
     for (const s of stmts) {
       if (s.kind !== 'assign') continue;
@@ -1865,16 +1939,6 @@ function parsePineSessionSpec(sessionStr: string): ParsedSessionSegment[] {
   return segments;
 }
 
-const WEEKDAY_TO_PINE_DAY: Record<string, number> = {
-  Sun: 1,
-  Mon: 2,
-  Tue: 3,
-  Wed: 4,
-  Thu: 5,
-  Fri: 6,
-  Sat: 7,
-};
-
 interface PineDateParts {
   year: number;
   month: number;
@@ -1883,6 +1947,63 @@ interface PineDateParts {
   hour: number;
   minute: number;
   second: number;
+}
+
+const IANA_BUCKET_MS = 1_800_000;
+const IANA_FMT_CACHE = new Map<string, Intl.DateTimeFormat | null>();
+const IANA_OFFSET_CACHE = new Map<string, Map<number, number>>();
+const MAX_IANA_OFFSET_ENTRIES = 20000;
+
+function getIanaOffsetMs(tz: string, ms: number): number {
+  let fmt = IANA_FMT_CACHE.get(tz);
+  if (fmt === undefined) {
+    try {
+      fmt = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23',
+      });
+    } catch {
+      fmt = null;
+    }
+    IANA_FMT_CACHE.set(tz, fmt);
+  }
+  if (!fmt) return 0;
+
+  let tzMap = IANA_OFFSET_CACHE.get(tz);
+  if (!tzMap) {
+    tzMap = new Map<number, number>();
+    IANA_OFFSET_CACHE.set(tz, tzMap);
+  }
+  const bucket = Math.floor(ms / IANA_BUCKET_MS);
+  const cached = tzMap.get(bucket);
+  if (cached !== undefined) return cached;
+
+  const probeMs = bucket * IANA_BUCKET_MS;
+  const parts = fmt.formatToParts(new Date(probeMs));
+  let y = 1970;
+  let m = 1;
+  let d = 1;
+  let hr = 0;
+  let mn = 0;
+  let sc = 0;
+  for (const p of parts) {
+    if (p.type === 'year') y = parseInt(p.value, 10) || y;
+    else if (p.type === 'month') m = parseInt(p.value, 10) || m;
+    else if (p.type === 'day') d = parseInt(p.value, 10) || d;
+    else if (p.type === 'hour') hr = (parseInt(p.value, 10) || 0) % 24;
+    else if (p.type === 'minute') mn = parseInt(p.value, 10) || 0;
+    else if (p.type === 'second') sc = parseInt(p.value, 10) || 0;
+  }
+  const offsetMs = Date.UTC(y, m - 1, d, hr, mn, sc) - probeMs;
+  if (tzMap.size >= MAX_IANA_OFFSET_ENTRIES) tzMap.clear();
+  tzMap.set(bucket, offsetMs);
+  return offsetMs;
 }
 
 function makePineDatePartsExtractor(tzRaw: string): (ms: number) => PineDateParts {
@@ -1919,53 +2040,19 @@ function makePineDatePartsExtractor(tzRaw: string): (ms: number) => PineDatePart
       };
     };
   }
-  try {
-    const fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      weekday: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    });
-    return (ms: number) => {
-      const parts = fmt.formatToParts(new Date(ms));
-      let year = 1970;
-      let month = 1;
-      let dayofmonth = 1;
-      let wd = '';
-      let hour = 0;
-      let minute = 0;
-      let second = 0;
-      for (const p of parts) {
-        if (p.type === 'year') year = parseInt(p.value, 10) || year;
-        else if (p.type === 'month') month = parseInt(p.value, 10) || month;
-        else if (p.type === 'day') dayofmonth = parseInt(p.value, 10) || dayofmonth;
-        else if (p.type === 'weekday') wd = p.value;
-        else if (p.type === 'hour') hour = (parseInt(p.value, 10) || 0) % 24;
-        else if (p.type === 'minute') minute = parseInt(p.value, 10) || 0;
-        else if (p.type === 'second') second = parseInt(p.value, 10) || 0;
-      }
-      const dayofweek = WEEKDAY_TO_PINE_DAY[wd] ?? new Date(ms).getUTCDay() + 1;
-      return { year, month, dayofmonth, dayofweek, hour, minute, second };
+  return (ms: number) => {
+    const offsetMs = getIanaOffsetMs(tz, ms);
+    const d = new Date(ms + offsetMs);
+    return {
+      year: d.getUTCFullYear(),
+      month: d.getUTCMonth() + 1,
+      dayofmonth: d.getUTCDate(),
+      dayofweek: d.getUTCDay() + 1,
+      hour: d.getUTCHours(),
+      minute: d.getUTCMinutes(),
+      second: d.getUTCSeconds(),
     };
-  } catch {
-    return (ms: number) => {
-      const d = new Date(ms);
-      return {
-        year: d.getUTCFullYear(),
-        month: d.getUTCMonth() + 1,
-        dayofmonth: d.getUTCDate(),
-        dayofweek: d.getUTCDay() + 1,
-        hour: d.getUTCHours(),
-        minute: d.getUTCMinutes(),
-        second: d.getUTCSeconds(),
-      };
-    };
-  }
+  };
 }
 
 function makePineTimezoneExtractor(tzRaw: string): (ms: number) => { pineDay: number; curMin: number } {
@@ -1985,33 +2072,11 @@ function makePineTimezoneExtractor(tzRaw: string): (ms: number) => { pineDay: nu
       return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
     };
   }
-  try {
-    const fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      weekday: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    });
-    return (ms: number) => {
-      const parts = fmt.formatToParts(new Date(ms));
-      let wd = '';
-      let hr = 0;
-      let mn = 0;
-      for (const p of parts) {
-        if (p.type === 'weekday') wd = p.value;
-        else if (p.type === 'hour') hr = parseInt(p.value, 10) % 24;
-        else if (p.type === 'minute') mn = parseInt(p.value, 10);
-      }
-      const pineDay = WEEKDAY_TO_PINE_DAY[wd] ?? new Date(ms).getUTCDay() + 1;
-      return { pineDay, curMin: hr * 60 + mn };
-    };
-  } catch {
-    return (ms: number) => {
-      const d = new Date(ms);
-      return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
-    };
-  }
+  return (ms: number) => {
+    const offsetMs = getIanaOffsetMs(tz, ms);
+    const d = new Date(ms + offsetMs);
+    return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
+  };
 }
 
 function isTimestampInPineSession(
@@ -2793,11 +2858,10 @@ export function executePineScript(
   });
 
   try {
-    const lines = buildLogicalLines(code);
-    if (lines.length === 0) {
+    const stmts = parsePineProgramCached(code);
+    if (stmts.length === 0) {
       return emptyErr('Script is empty');
     }
-    const { stmts } = parseStatements(lines, 0, 0);
     let curCandles = candles;
     let curN = curCandles.length;
     const N = curN;
@@ -3189,6 +3253,64 @@ export function executePineScript(
       assignTarget?: string
     ): Val => {
       const name = call.name;
+
+      // Fast scalar paths for hot per-bar built-ins (avoid closure/array allocations)
+      if (barIdx !== null) {
+        if (name === 'na') {
+          const e0 = call.posArgs[0] ?? call.namedArgs.source;
+          return isNaVal(e0 ? evalExpr(e0, barIdx) : null);
+        }
+        if (name === 'nz') {
+          const e0 = call.posArgs[0] ?? call.namedArgs.source;
+          const x = e0 ? evalExpr(e0, barIdx) : null;
+          if (!isNaVal(x)) return x;
+          const e1 = call.posArgs[1] ?? call.namedArgs.replacement;
+          return e1 ? evalExpr(e1, barIdx) : 0;
+        }
+        const fastMfn = name.startsWith('math.') ? name.slice(5) : MATH_ALIASES.has(name) ? name : null;
+        if (fastMfn && fastMfn !== 'sum') {
+          const pa = call.posArgs;
+          const nLen = pa.length;
+          if (fastMfn === 'max' && nLen === 2) {
+            return Math.max(toNum(evalExpr(pa[0], barIdx)), toNum(evalExpr(pa[1], barIdx)));
+          }
+          if (fastMfn === 'min' && nLen === 2) {
+            return Math.min(toNum(evalExpr(pa[0], barIdx)), toNum(evalExpr(pa[1], barIdx)));
+          }
+          if (fastMfn === 'abs' && nLen >= 1) return Math.abs(toNum(evalExpr(pa[0], barIdx)));
+          if (fastMfn === 'round' && nLen >= 1) return Math.round(toNum(evalExpr(pa[0], barIdx)));
+          if (fastMfn === 'floor' && nLen >= 1) return Math.floor(toNum(evalExpr(pa[0], barIdx)));
+          if (fastMfn === 'ceil' && nLen >= 1) return Math.ceil(toNum(evalExpr(pa[0], barIdx)));
+          if (fastMfn === 'sign' && nLen >= 1) return Math.sign(toNum(evalExpr(pa[0], barIdx)));
+          if (fastMfn === 'sqrt' && nLen >= 1) {
+            const v = toNum(evalExpr(pa[0], barIdx));
+            return v >= 0 ? Math.sqrt(v) : NaN;
+          }
+          if (fastMfn === 'log' && nLen >= 1) {
+            const v = toNum(evalExpr(pa[0], barIdx));
+            return v > 0 ? Math.log(v) : NaN;
+          }
+          if (fastMfn === 'pow' && nLen >= 2) {
+            return Math.pow(toNum(evalExpr(pa[0], barIdx)), toNum(evalExpr(pa[1], barIdx)));
+          }
+          if (fastMfn === 'max' && nLen > 2) {
+            let m = -Infinity;
+            for (let k = 0; k < nLen; k++) { const v = toNum(evalExpr(pa[k], barIdx)); if (v > m) m = v; }
+            return m;
+          }
+          if (fastMfn === 'min' && nLen > 2) {
+            let m = Infinity;
+            for (let k = 0; k < nLen; k++) { const v = toNum(evalExpr(pa[k], barIdx)); if (v < m) m = v; }
+            return m;
+          }
+          if (fastMfn === 'avg' && nLen > 0) {
+            let sum = 0;
+            for (let k = 0; k < nLen; k++) sum += toNum(evalExpr(pa[k], barIdx));
+            return sum / nLen;
+          }
+        }
+      }
+
       const ev = (e: Expr | undefined): Val => (e ? evalExpr(e, barIdx) : (undefined as unknown as Val));
       const arg = (pos: number, key?: string): Val => {
         if (key && key in call.namedArgs) return ev(call.namedArgs[key]);
@@ -3672,12 +3794,6 @@ export function executePineScript(
       };
 
       // Normalize v4 short names -> v5 ta.* / math.*
-      const TA_ALIASES = new Set([
-        'sma', 'ema', 'rma', 'wma', 'hma', 'vwma', 'alma', 'rsi', 'macd', 'bb', 'kc',
-        'supertrend', 'atr', 'tr', 'stoch', 'cci', 'mfi', 'roc', 'mom', 'obv', 'vwap',
-        'cum', 'dmi', 'highest', 'lowest', 'stdev', 'change', 'crossover', 'crossunder',
-        'cross', 'pivothigh', 'pivotlow', 'valuewhen', 'barssince', 'rising', 'falling', 'linreg',
-      ]);
       const fn = name.startsWith('ta.') ? name.slice(3) : TA_ALIASES.has(name) ? name : null;
 
       if (fn) {
@@ -4048,7 +4164,6 @@ export function executePineScript(
       }
 
       // math.* functions
-      const MATH_ALIASES = new Set(['abs', 'max', 'min', 'avg', 'sqrt', 'pow', 'log', 'round', 'floor', 'ceil', 'sign', 'sum']);
       const mfn = name.startsWith('math.') ? name.slice(5) : MATH_ALIASES.has(name) ? name : null;
       if (mfn) {
         if (mfn === 'sum') {
@@ -4218,18 +4333,6 @@ export function executePineScript(
           });
         }
       }
-
-      // Helper: detect transparent / na colors (supports 8-digit hex #RRGGBBAA & rgba)
-      const isTransparentColor = (c: Val): boolean => {
-        if (c === null || c === undefined || c === 'na' || c === '') return true;
-        if (typeof c === 'string') {
-          const trim = c.trim();
-          const rgba = trim.match(/^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/i);
-          if (rgba && Number(rgba[1]) <= 0.001) return true;
-          if (/^#[0-9a-f]{8}$/i.test(trim) && parseInt(trim.slice(7, 9), 16) === 0) return true;
-        }
-        return false;
-      };
 
       // Output: plot(...) — always registers a handle for fill() even if hidden
       if (name === 'plot') {
@@ -4784,14 +4887,7 @@ export function executePineScript(
         const row = Math.max(0, Math.round(toNum(pickScalar(arg(2, 'row'))) || 0));
         const key = `${row}:${col}`;
         const existing = tbl.cells.get(key) ?? { col, row, text: '' };
-        const namedKeyMap: Record<string, string> = {
-          'table.cell_set_text': 'text',
-          'table.cell_set_bgcolor': 'bgcolor',
-          'table.cell_set_text_color': 'text_color',
-          'table.cell_set_text_size': 'text_size',
-          'table.cell_set_text_halign': 'text_halign',
-        };
-        const valExpr = call.namedArgs[namedKeyMap[name]] ?? call.posArgs[3];
+        const valExpr = call.namedArgs[TABLE_CELL_SET_NAMED_KEYS[name]] ?? call.posArgs[3];
         const val = pickScalar(ev(valExpr));
         if (name === 'table.cell_set_text') existing.text = val === null || val === undefined ? '' : String(val);
         else if (name === 'table.cell_set_bgcolor' && typeof val === 'string') existing.bgcolor = val;
@@ -5084,30 +5180,6 @@ export function executePineScript(
 
         return evalExpr(exprArg, barIdx);
       }
-
-      // Helpers for drawing object style/extend normalization
-      const normLineStyle = (s: Val): 'solid' | 'dashed' | 'dotted' => {
-        const str = String(s ?? '');
-        if (str.includes('dashed')) return 'dashed';
-        if (str.includes('dotted')) return 'dotted';
-        return 'solid';
-      };
-      const normExtend = (e: Val): 'none' | 'left' | 'right' | 'both' => {
-        const str = String(e ?? '');
-        if (str.includes('both')) return 'both';
-        if (str.includes('right')) return 'right';
-        if (str.includes('left')) return 'left';
-        return 'none';
-      };
-      const normXloc = (x: Val): 'bar_index' | 'bar_time' =>
-        String(x ?? '').includes('bar_time') ? 'bar_time' : 'bar_index';
-      const pruneOldest = <T>(map: Map<string, T>, max: number) => {
-        while (map.size > max) {
-          const firstKey = map.keys().next().value;
-          if (firstKey === undefined) break;
-          map.delete(firstKey);
-        }
-      };
 
       const pickScalarVal = (v: Val): Val => (isArraySeries(v) ? v[barIdx ?? v.length - 1] : v);
 
@@ -5479,10 +5551,7 @@ export function executePineScript(
       }
 
       // Gracefully ignore unsupported visual functions
-      if (
-        ['barcolor', 'plotcandle', 'hline', 'max_bars_back'].includes(name) ||
-        name.startsWith('table.')
-      ) {
+      if (IGNORED_VISUAL_FUNCS.has(name) || name.startsWith('table.')) {
         return null;
       }
 

@@ -247,10 +247,65 @@ export const StrategyTesterPanel: React.FC = () => {
   const isDark = theme === 'dark';
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
 
-  // Subscribe to candle registry updates
+  // Subscribe to candle registry updates (filtered by active symbol/interval/HTF & throttled for live ticks)
   const [candleVersion, setCandleVersion] = useState(0);
+  const activeSymUpperRef = useRef(activePane.symbol.toUpperCase());
+  const activeIntervalRef = useRef(activePane.interval);
+  const requestedTfsRef = useRef<Set<string>>(new Set());
+  const lastCandleMetaRef = useRef<{ len: number; lastTime: number }>({ len: 0, lastTime: 0 });
+  const lastTickBumpRef = useRef(0);
+  const tickThrottleTimerRef = useRef<number | null>(null);
+
+  activeSymUpperRef.current = activePane.symbol.toUpperCase();
+  activeIntervalRef.current = activePane.interval;
+
   useEffect(() => {
-    return subscribeCandles(() => setCandleVersion((v) => v + 1));
+    const flushNow = () => {
+      if (tickThrottleTimerRef.current !== null) {
+        window.clearTimeout(tickThrottleTimerRef.current);
+        tickThrottleTimerRef.current = null;
+      }
+      lastTickBumpRef.current = Date.now();
+      setCandleVersion((v) => v + 1);
+    };
+
+    const unsub = subscribeCandles((sym, tf) => {
+      if (sym !== activeSymUpperRef.current) return;
+      const isPrimary = tf === activeIntervalRef.current;
+      if (!isPrimary && !requestedTfsRef.current.has(tf)) return;
+
+      if (!isPrimary) {
+        flushNow();
+        return;
+      }
+      const list = getSymbolCandles(sym, tf)?.candles;
+      const len = list?.length ?? 0;
+      const lastTime = len > 0 ? list![len - 1].time : 0;
+      const prev = lastCandleMetaRef.current;
+      if (len !== prev.len || lastTime !== prev.lastTime) {
+        lastCandleMetaRef.current = { len, lastTime };
+        flushNow();
+        return;
+      }
+      const elapsed = Date.now() - lastTickBumpRef.current;
+      if (elapsed >= 2000) {
+        flushNow();
+      } else if (tickThrottleTimerRef.current === null) {
+        tickThrottleTimerRef.current = window.setTimeout(() => {
+          tickThrottleTimerRef.current = null;
+          lastTickBumpRef.current = Date.now();
+          setCandleVersion((v) => v + 1);
+        }, 2000 - elapsed);
+      }
+    });
+
+    return () => {
+      unsub();
+      if (tickThrottleTimerRef.current !== null) {
+        window.clearTimeout(tickThrottleTimerRef.current);
+        tickThrottleTimerRef.current = null;
+      }
+    };
   }, []);
 
   // Discover strategies attached to the active pane
@@ -279,6 +334,14 @@ export const StrategyTesterPanel: React.FC = () => {
     if (strategyOptions.length === 0) return null;
     return strategyOptions.find((s) => s.ind.id === selectedStratId) ?? strategyOptions[0];
   }, [strategyOptions, selectedStratId]);
+
+  const activeStratRequestedTfs = useMemo(() => {
+    if (!selectedStrat?.isPine || !selectedStrat.ind.pineCode) return new Set<string>();
+    return new Set(
+      extractRequestedTimeframes(selectedStrat.ind.pineCode, selectedStrat.ind.pineInputs)
+    );
+  }, [selectedStrat?.isPine, selectedStrat?.ind.pineCode, selectedStrat?.ind.pineInputs]);
+  requestedTfsRef.current = activeStratRequestedTfs;
 
   // UI state
   const [viewMode, setViewMode] = useState<ViewMode>('overview');
@@ -448,16 +511,23 @@ export const StrategyTesterPanel: React.FC = () => {
     }
   };
 
-  // Interactive Lightweight Charts instance for Overview
+  // Interactive Lightweight Charts instance for Overview (created once per view/style, updated via setData)
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const chartApiRef = useRef<IChartApi | null>(null);
+  const mainSeriesRef = useRef<ISeriesApi<'Area'> | null>(null);
+  const bahSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const lastMainValRef = useRef(0);
+  const lastBahValRef = useRef(0);
+  const prevFitKeyRef = useRef('');
   const [hoverLegend, setHoverLegend] = useState<{ main: number | null; bah: number | null }>({
     main: null,
     bah: null,
   });
 
+  const hasReport = Boolean(report);
+
   useEffect(() => {
-    if (viewMode !== 'overview' || !report || !chartContainerRef.current) return;
+    if (viewMode !== 'overview' || !hasReport || !chartContainerRef.current) return;
     const container = chartContainerRef.current;
 
     const bg = isDark ? '#0B0E14' : '#FFFFFF';
@@ -494,6 +564,7 @@ export const StrategyTesterPanel: React.FC = () => {
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
     });
     chartApiRef.current = chart;
+    prevFitKeyRef.current = '';
 
     const isPct = valueUnit === 'percent';
     const priceFormat = {
@@ -503,8 +574,6 @@ export const StrategyTesterPanel: React.FC = () => {
 
     let mainSeries: ISeriesApi<'Area'>;
     let bahSeries: ISeriesApi<'Line'> | null = null;
-    let lastMainVal = 0;
-    let lastBahVal = 0;
 
     if (chartTab === 'drawdown') {
       mainSeries = chart.addSeries(AreaSeries, {
@@ -517,12 +586,6 @@ export const StrategyTesterPanel: React.FC = () => {
         lastValueVisible: true,
         priceLineVisible: false,
       });
-      const ddData = report.equitySeries.map((pt) => ({
-        time: pt.time as Time,
-        value: isPct ? pt.drawdownPct : pt.drawdown,
-      }));
-      mainSeries.setData(ddData);
-      if (ddData.length > 0) lastMainVal = ddData[ddData.length - 1].value;
       mainSeries.createPriceLine({
         price: 0,
         color: isDark ? 'rgba(242,54,69,0.45)' : 'rgba(242,54,69,0.55)',
@@ -540,12 +603,6 @@ export const StrategyTesterPanel: React.FC = () => {
         lastValueVisible: true,
         priceLineVisible: false,
       });
-      const cumData = report.cumulativePnlSeries.map((pt) => ({
-        time: pt.time as Time,
-        value: isPct ? pt.pnlPct : pt.pnl,
-      }));
-      mainSeries.setData(cumData);
-      if (cumData.length > 0) lastMainVal = cumData[cumData.length - 1].value;
       mainSeries.createPriceLine({
         price: 0,
         color: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.16)',
@@ -562,15 +619,6 @@ export const StrategyTesterPanel: React.FC = () => {
           lastValueVisible: false,
           priceLineVisible: false,
         });
-        const bahData = report.cumulativePnlSeries.map((pt) => ({
-          time: pt.time as Time,
-          value: isPct ? pt.buyAndHoldPct : pt.buyAndHoldPnl,
-        }));
-        bahSeries.setData(bahData);
-        if (bahData.length > 0) lastBahVal = bahData[bahData.length - 1].value;
-      } else if (report.cumulativePnlSeries.length > 0) {
-        const last = report.cumulativePnlSeries[report.cumulativePnlSeries.length - 1];
-        lastBahVal = isPct ? last.buyAndHoldPct : last.buyAndHoldPnl;
       }
     } else {
       mainSeries = chart.addSeries(AreaSeries, {
@@ -582,12 +630,6 @@ export const StrategyTesterPanel: React.FC = () => {
         lastValueVisible: true,
         priceLineVisible: false,
       });
-      const eqData = report.equitySeries.map((pt) => ({
-        time: pt.time as Time,
-        value: isPct ? pt.equityPct : pt.equity,
-      }));
-      mainSeries.setData(eqData);
-      if (eqData.length > 0) lastMainVal = eqData[eqData.length - 1].value;
       if (showBuyAndHold) {
         bahSeries = chart.addSeries(LineSeries, {
           color: '#787B86',
@@ -597,34 +639,24 @@ export const StrategyTesterPanel: React.FC = () => {
           lastValueVisible: false,
           priceLineVisible: false,
         });
-        const bahData = report.equitySeries.map((pt) => ({
-          time: pt.time as Time,
-          value: isPct ? pt.buyAndHoldPct : pt.buyAndHoldEquity,
-        }));
-        bahSeries.setData(bahData);
-        if (bahData.length > 0) lastBahVal = bahData[bahData.length - 1].value;
-      } else if (report.equitySeries.length > 0) {
-        const last = report.equitySeries[report.equitySeries.length - 1];
-        lastBahVal = isPct ? last.buyAndHoldPct : last.buyAndHoldEquity;
       }
     }
 
-    setHoverLegend({ main: lastMainVal, bah: lastBahVal });
+    mainSeriesRef.current = mainSeries;
+    bahSeriesRef.current = bahSeries;
 
     chart.subscribeCrosshairMove((param) => {
       if (!param.time) {
-        setHoverLegend({ main: lastMainVal, bah: lastBahVal });
+        setHoverLegend({ main: lastMainValRef.current, bah: lastBahValRef.current });
         return;
       }
       const mPt = param.seriesData.get(mainSeries) as { value?: number } | undefined;
       const bPt = bahSeries ? (param.seriesData.get(bahSeries) as { value?: number } | undefined) : undefined;
       setHoverLegend({
-        main: mPt?.value ?? lastMainVal,
-        bah: bPt?.value ?? lastBahVal,
+        main: mPt?.value ?? lastMainValRef.current,
+        bah: bPt?.value ?? lastBahValRef.current,
       });
     });
-
-    chart.timeScale().fitContent();
 
     const ro = new ResizeObserver(() => {
       try {
@@ -637,10 +669,80 @@ export const StrategyTesterPanel: React.FC = () => {
 
     return () => {
       ro.disconnect();
+      mainSeriesRef.current = null;
+      bahSeriesRef.current = null;
       chartApiRef.current = null;
       chart.remove();
     };
-  }, [viewMode, report, chartTab, valueUnit, showBuyAndHold, isDark]);
+  }, [viewMode, hasReport, chartTab, valueUnit, showBuyAndHold, isDark]);
+
+  useEffect(() => {
+    if (viewMode !== 'overview' || !report || !mainSeriesRef.current) return;
+    const isPct = valueUnit === 'percent';
+    const mainSeries = mainSeriesRef.current;
+    const bahSeries = bahSeriesRef.current;
+    let lastMainVal = 0;
+    let lastBahVal = 0;
+
+    if (chartTab === 'drawdown') {
+      const ddData = report.equitySeries.map((pt) => ({
+        time: pt.time as Time,
+        value: isPct ? pt.drawdownPct : pt.drawdown,
+      }));
+      mainSeries.setData(ddData);
+      if (ddData.length > 0) lastMainVal = ddData[ddData.length - 1].value;
+    } else if (chartTab === 'cumulative') {
+      const cumData = report.cumulativePnlSeries.map((pt) => ({
+        time: pt.time as Time,
+        value: isPct ? pt.pnlPct : pt.pnl,
+      }));
+      mainSeries.setData(cumData);
+      if (cumData.length > 0) lastMainVal = cumData[cumData.length - 1].value;
+      if (bahSeries) {
+        const bahData = report.cumulativePnlSeries.map((pt) => ({
+          time: pt.time as Time,
+          value: isPct ? pt.buyAndHoldPct : pt.buyAndHoldPnl,
+        }));
+        bahSeries.setData(bahData);
+        if (bahData.length > 0) lastBahVal = bahData[bahData.length - 1].value;
+      } else if (report.cumulativePnlSeries.length > 0) {
+        const last = report.cumulativePnlSeries[report.cumulativePnlSeries.length - 1];
+        lastBahVal = isPct ? last.buyAndHoldPct : last.buyAndHoldPnl;
+      }
+    } else {
+      const eqData = report.equitySeries.map((pt) => ({
+        time: pt.time as Time,
+        value: isPct ? pt.equityPct : pt.equity,
+      }));
+      mainSeries.setData(eqData);
+      if (eqData.length > 0) lastMainVal = eqData[eqData.length - 1].value;
+      if (bahSeries) {
+        const bahData = report.equitySeries.map((pt) => ({
+          time: pt.time as Time,
+          value: isPct ? pt.buyAndHoldPct : pt.buyAndHoldEquity,
+        }));
+        bahSeries.setData(bahData);
+        if (bahData.length > 0) lastBahVal = bahData[bahData.length - 1].value;
+      } else if (report.equitySeries.length > 0) {
+        const last = report.equitySeries[report.equitySeries.length - 1];
+        lastBahVal = isPct ? last.buyAndHoldPct : last.buyAndHoldEquity;
+      }
+    }
+
+    lastMainValRef.current = lastMainVal;
+    lastBahValRef.current = lastBahVal;
+    setHoverLegend({ main: lastMainVal, bah: lastBahVal });
+
+    const fitKey = `${selectedStrat?.ind.id ?? ''}:${activePane.symbol}:${activePane.interval}:${chartTab}:${report.barCount}:${report.trades.length}`;
+    if (fitKey !== prevFitKeyRef.current) {
+      prevFitKeyRef.current = fitKey;
+      try {
+        chartApiRef.current?.timeScale().fitContent();
+      } catch {
+        // ignore
+      }
+    }
+  }, [report, viewMode, chartTab, valueUnit, showBuyAndHold, selectedStrat?.ind.id, activePane.symbol, activePane.interval]);
 
   // Trades analysis derived data
   const distribution = useMemo(
