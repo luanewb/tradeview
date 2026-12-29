@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import json
 import os
+from pathlib import Path
 import threading
 import time
 from typing import Any
@@ -15,7 +17,7 @@ import uvicorn
 BRIDGE_HOST = os.getenv("MT5_BRIDGE_HOST", "127.0.0.1")
 BRIDGE_PORT = int(os.getenv("MT5_BRIDGE_PORT", "8765"))
 
-app = FastAPI(title="TradeView MT5 Local Bridge", version="1.0.28")
+app = FastAPI(title="TradeView MT5 Local Bridge", version="1.0.29")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -96,11 +98,57 @@ _catalog_cache: dict[str, Any] = {
     "server": None,
     "company": None,
 }
+OFFSET_STORE_PATH = Path(__file__).resolve().parent.parent / "data" / "mt5-broker-offsets.json"
+_persisted_offsets: dict[str, int] | None = None
+
 _offset_cache: dict[str, Any] = {
     "ts": 0.0,
     "offset": 0,
     "has_value": False,
+    "server": None,
+    "last_probe_tick": None,
+    "last_probe_wall": 0.0,
 }
+
+
+def _load_persisted_offsets() -> dict[str, int]:
+    global _persisted_offsets
+    if _persisted_offsets is not None:
+        return _persisted_offsets
+    loaded: dict[str, int] = {}
+    try:
+        if OFFSET_STORE_PATH.exists():
+            raw = json.loads(OFFSET_STORE_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(k, str) and k.strip():
+                        try:
+                            off = int(v)
+                            if -12 * 3600 <= off <= 14 * 3600 and off % 3600 == 0:
+                                loaded[k.strip()] = off
+                        except (TypeError, ValueError):
+                            pass
+    except Exception:
+        pass
+    _persisted_offsets = loaded
+    return _persisted_offsets
+
+
+def _save_persisted_offset(server_name: str, offset: int) -> None:
+    if not server_name or not server_name.strip():
+        return
+    key = server_name.strip()
+    store = _load_persisted_offsets()
+    if store.get(key) == offset:
+        return
+    store[key] = offset
+    try:
+        OFFSET_STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = OFFSET_STORE_PATH.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(store, indent=2, sort_keys=True), encoding="utf-8")
+        tmp_path.replace(OFFSET_STORE_PATH)
+    except Exception:
+        pass
 
 
 def _classify_symbol(name: str, path: str) -> tuple[str, bool]:
@@ -209,8 +257,27 @@ def ensure_mt5(force_catalog: bool = False) -> bool:
 
 def get_broker_utc_offset_locked() -> int:
     now = time.time()
-    if _offset_cache["has_value"] and (now - _offset_cache["ts"] < 60.0):
+    server_name = _catalog_cache.get("server")
+    if not server_name:
+        ai = mt5.account_info()
+        server_name = getattr(ai, "server", None) if ai else None
+
+    if _offset_cache["has_value"] and _offset_cache["server"] == server_name:
+        known_offset: int | None = int(_offset_cache["offset"])
+    else:
+        persisted = _load_persisted_offsets()
+        known_offset = int(persisted[server_name]) if (server_name and server_name in persisted) else None
+
+    if (
+        _offset_cache["has_value"]
+        and _offset_cache["server"] == server_name
+        and (now - _offset_cache["ts"] < 60.0)
+    ):
         return int(_offset_cache["offset"])
+
+    ti = mt5.terminal_info()
+    if ti is None or not getattr(ti, "connected", False):
+        return known_offset if known_offset is not None else 0
 
     by_upper: dict[str, dict[str, Any]] = _catalog_cache["by_upper"]
     probe_names: list[str] = []
@@ -240,13 +307,43 @@ def get_broker_utc_offset_locked() -> int:
             best_tick_time = t_sec
 
     if best_tick_time is not None:
-        offset = int(round((best_tick_time - now_utc) / 900.0) * 900)
-        _offset_cache["offset"] = offset
-        _offset_cache["ts"] = now
-        _offset_cache["has_value"] = True
-        return offset
+        raw_diff = best_tick_time - now_utc
+        nearest_hour = int(round(raw_diff / 3600.0) * 3600)
+        residual = abs(raw_diff - nearest_hour)
 
-    return int(_offset_cache["offset"]) if _offset_cache["has_value"] else 0
+        prev_tick = _offset_cache["last_probe_tick"]
+        prev_wall = _offset_cache["last_probe_wall"]
+        tick_advancing = (
+            prev_tick is not None
+            and best_tick_time > prev_tick
+            and (now_utc - prev_wall) > 0
+            and abs((best_tick_time - prev_tick) - (now_utc - prev_wall)) <= 30.0
+        )
+        _offset_cache["last_probe_tick"] = best_tick_time
+        _offset_cache["last_probe_wall"] = now_utc
+
+        valid_candidate = (-12 * 3600 <= nearest_hour <= 14 * 3600) and (residual <= 120.0)
+        if valid_candidate and (
+            known_offset is None
+            or abs(nearest_hour - known_offset) <= 3600
+            or tick_advancing
+        ):
+            _offset_cache["offset"] = nearest_hour
+            _offset_cache["ts"] = now
+            _offset_cache["has_value"] = True
+            _offset_cache["server"] = server_name
+            if server_name:
+                _save_persisted_offset(server_name, nearest_hour)
+            return nearest_hour
+
+    if known_offset is not None:
+        _offset_cache["offset"] = known_offset
+        _offset_cache["ts"] = now - 50.0
+        _offset_cache["has_value"] = True
+        _offset_cache["server"] = server_name
+        return known_offset
+
+    return 0
 
 
 def resolve_mt5_symbol_locked(requested: str, allow_crypto_exact: bool = True) -> str | None:
@@ -301,12 +398,19 @@ def _effective_candle_utc_offset(tf: int, utc_offset: int) -> int:
     return utc_offset
 
 
-def _rates_to_candles(rates: Any, utc_offset: int, agg_seconds: int = 0) -> list[dict[str, Any]]:
+def _rates_to_candles(
+    rates: Any,
+    utc_offset: int,
+    agg_seconds: int = 0,
+    max_time: int | None = None,
+) -> list[dict[str, Any]]:
     if rates is None or len(rates) == 0:
         return []
     dedup: dict[int, dict[str, Any]] = {}
     for r in rates:
         t = int(r["time"]) - utc_offset
+        if max_time is not None and t > max_time:
+            continue
         o = float(r["open"])
         h = float(r["high"])
         l = float(r["low"])
@@ -477,7 +581,8 @@ def get_klines(
             dt_end = datetime.fromtimestamp(broker_sec, tz=timezone.utc)
             rates = mt5.copy_rates_from(mt5_sym, tf, dt_end, fetch_count + 4)
 
-    candles = _rates_to_candles(rates, candle_offset, agg_sec)
+    max_time = None if tf in CALENDAR_TIMEFRAMES else int(time.time()) + 120
+    candles = _rates_to_candles(rates, candle_offset, agg_sec, max_time=max_time)
     if endTime is not None:
         candles = [c for c in candles if c["time"] * 1000 < endTime]
     if len(candles) > limit:
@@ -524,7 +629,8 @@ def _read_live_kline_sync(mt5_sym: str, tf: int, agg_sec: int) -> tuple[dict[str
         candle_offset = _effective_candle_utc_offset(tf, utc_offset)
         count = 6 if agg_sec > 0 else 2
         rates = mt5.copy_rates_from_pos(mt5_sym, tf, 0, count)
-        candles = _rates_to_candles(rates, candle_offset, agg_sec)
+        max_time = None if tf in CALENDAR_TIMEFRAMES else int(time.time()) + 120
+        candles = _rates_to_candles(rates, candle_offset, agg_sec, max_time=max_time)
         if not candles:
             return (None, None)
         cur = dict(candles[-1])

@@ -29,6 +29,8 @@ const SAFE_INTERVAL_TOKENS = {
 };
 
 const VALID_SYMBOL_RE = /^[A-Z0-9._!:-]{1,64}$/;
+const INTRADAY_INTERVALS = new Set(['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '12h']);
+const MAX_INTRADAY_FUTURE_SEC = 300;
 
 const ramCache = new Map();
 let lastPruneAt = 0;
@@ -86,8 +88,11 @@ function setRamEntry(key, entry) {
   }
 }
 
-function sanitizeCandles(raw) {
+function sanitizeCandles(raw, interval) {
   if (!Array.isArray(raw)) return [];
+  const maxTimeSec = INTRADAY_INTERVALS.has(interval)
+    ? Math.floor(Date.now() / 1000) + MAX_INTRADAY_FUTURE_SEC
+    : Infinity;
   const out = [];
   for (let i = 0; i < raw.length; i += 1) {
     const c = raw[i];
@@ -104,6 +109,9 @@ function sanitizeCandles(raw) {
       !Number.isFinite(low) ||
       !Number.isFinite(close)
     ) {
+      continue;
+    }
+    if (time > maxTimeSec) {
       continue;
     }
     const volRaw = Number(c.volume);
@@ -134,7 +142,24 @@ function mergeCandles(existing, incoming) {
 
 function readDiskEntry(keyInfo) {
   const fromRam = getRamEntry(keyInfo.key);
-  if (fromRam) return fromRam;
+  if (fromRam) {
+    const sanitized = sanitizeCandles(fromRam.candles, keyInfo.interval);
+    if (sanitized.length < fromRam.candles.length) {
+      if (sanitized.length === 0) {
+        ramCache.delete(keyInfo.key);
+        return null;
+      }
+      const cleaned = { ...fromRam, candles: sanitized };
+      setRamEntry(keyInfo.key, cleaned);
+      try {
+        writeDiskEntryAtomic(keyInfo, cleaned);
+      } catch {
+        // best-effort self-heal
+      }
+      return cleaned;
+    }
+    return fromRam;
+  }
 
   try {
     if (!fs.existsSync(keyInfo.filePath)) return null;
@@ -142,7 +167,8 @@ function readDiskEntry(keyInfo) {
     if (!raw.trim()) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
-    const candles = sanitizeCandles(parsed.candles);
+    const rawCandles = Array.isArray(parsed.candles) ? parsed.candles : [];
+    const candles = sanitizeCandles(rawCandles, keyInfo.interval);
     if (candles.length === 0) return null;
     const entry = {
       symbol: keyInfo.symbol,
@@ -154,6 +180,13 @@ function readDiskEntry(keyInfo) {
           : undefined,
       candles,
     };
+    if (candles.length < rawCandles.length) {
+      try {
+        writeDiskEntryAtomic(keyInfo, entry);
+      } catch {
+        // best-effort self-heal
+      }
+    }
     setRamEntry(keyInfo.key, entry);
     return entry;
   } catch {
@@ -311,7 +344,7 @@ export function createPriceCacheMiddleware() {
         return;
       }
 
-      const incoming = sanitizeCandles(body?.candles);
+      const incoming = sanitizeCandles(body?.candles, keyInfo.interval);
       if (incoming.length === 0) {
         sendJson(res, 400, { error: 'No valid candles provided' });
         return;
@@ -328,10 +361,14 @@ export function createPriceCacheMiddleware() {
           incomingExchange &&
           existing.activeExchange.toUpperCase() !== incomingExchange.toUpperCase()
       );
+      const existingFiltered =
+        replace || exchangeChanged
+          ? undefined
+          : sanitizeCandles(existing?.candles, keyInfo.interval);
       const merged =
         replace || exchangeChanged
           ? mergeCandles(undefined, incoming)
-          : mergeCandles(existing?.candles, incoming);
+          : mergeCandles(existingFiltered, incoming);
       const incomingFetchedAt = Number(body?.fetchedAt);
       const fetchedAt =
         replace || exchangeChanged

@@ -1160,6 +1160,102 @@ const diskWriteReplaceFlags = new Map<string, boolean>();
 const inflightKlines = new Map<string, Promise<FetchKlinesResult>>();
 const inflightDeltaSync = new Map<string, Promise<FetchKlinesResult | null>>();
 
+const INTRADAY_INTERVALS = new Set<Interval>([
+  '1m',
+  '3m',
+  '5m',
+  '15m',
+  '30m',
+  '1h',
+  '2h',
+  '4h',
+  '6h',
+  '12h',
+]);
+const MAX_INTRADAY_FUTURE_SEC = 300;
+const cacheNeedsFullRepair = new Set<string>();
+
+function isFutureIntradayTime(
+  interval: Interval,
+  timeSec: number,
+  nowSec = Math.floor(Date.now() / 1000)
+): boolean {
+  return INTRADAY_INTERVALS.has(interval) && timeSec > nowSec + MAX_INTRADAY_FUTURE_SEC;
+}
+
+function filterValidCandles(
+  interval: Interval,
+  candles: Candle[]
+): { candles: Candle[]; droppedFuture: boolean } {
+  const nowSec = Math.floor(Date.now() / 1000);
+  let droppedFuture = false;
+  const out: Candle[] = [];
+  for (let i = 0; i < candles.length; i += 1) {
+    const c = candles[i];
+    if (
+      !Number.isFinite(c.time) ||
+      !Number.isFinite(c.open) ||
+      !Number.isFinite(c.high) ||
+      !Number.isFinite(c.low) ||
+      !Number.isFinite(c.close)
+    ) {
+      continue;
+    }
+    if (isFutureIntradayTime(interval, c.time, nowSec)) {
+      droppedFuture = true;
+      continue;
+    }
+    out.push(c);
+  }
+  return { candles: out, droppedFuture };
+}
+
+function mergeTailCandlesByTime(
+  existing: Candle[] | undefined,
+  incoming: Candle[],
+  interval: Interval
+): { candles: Candle[]; removedExisting: boolean } {
+  const filteredIncoming = filterValidCandles(interval, incoming).candles;
+  if (filteredIncoming.length === 0) {
+    const keptExisting = filterValidCandles(interval, existing ?? []);
+    return { candles: keptExisting.candles, removedExisting: keptExisting.droppedFuture };
+  }
+
+  const incomingByTime = new Map<number, Candle>();
+  for (let i = 0; i < filteredIncoming.length; i += 1) {
+    const c = filteredIncoming[i];
+    incomingByTime.set(c.time, c);
+  }
+  const incomingSorted = Array.from(incomingByTime.values()).sort((a, b) => a.time - b.time);
+  const minIncomingTime = incomingSorted[0].time;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  let removedExisting = false;
+  const keptHistory: Candle[] = [];
+  if (existing && existing.length > 0) {
+    for (let i = 0; i < existing.length; i += 1) {
+      const c = existing[i];
+      if (!Number.isFinite(c.time)) continue;
+      if (isFutureIntradayTime(interval, c.time, nowSec)) {
+        removedExisting = true;
+        continue;
+      }
+      if (c.time >= minIncomingTime) {
+        if (!incomingByTime.has(c.time)) {
+          removedExisting = true;
+        }
+        continue;
+      }
+      keptHistory.push(c);
+    }
+  }
+
+  return {
+    candles: mergeCandlesByTime(keptHistory, incomingSorted),
+    removedExisting,
+  };
+}
+
 function normalizeExchange(ex?: string): string | undefined {
   const cleaned = ex?.trim().toUpperCase();
   return cleaned || undefined;
@@ -1330,13 +1426,23 @@ export async function readDiskCachedKlines(
       if (!data?.hit || !Array.isArray(data.candles) || data.candles.length === 0) {
         return null;
       }
-      const { stored } = setRamCachedKlines({
-        symbol: upper,
-        interval,
-        candles: data.candles,
-        fetchedAt: Number.isFinite(Number(data.fetchedAt)) ? Number(data.fetchedAt) : 0,
-        activeExchange: data.activeExchange,
-      });
+      const filtered = filterValidCandles(interval, data.candles);
+      if (filtered.droppedFuture) {
+        cacheNeedsFullRepair.add(key);
+      }
+      if (filtered.candles.length === 0) {
+        return null;
+      }
+      const { stored } = setRamCachedKlines(
+        {
+          symbol: upper,
+          interval,
+          candles: filtered.candles,
+          fetchedAt: Number.isFinite(Number(data.fetchedAt)) ? Number(data.fetchedAt) : 0,
+          activeExchange: data.activeExchange,
+        },
+        filtered.droppedFuture ? { replace: true } : undefined
+      );
       return {
         ...stored,
         candles: stored.candles.slice(),
@@ -1359,6 +1465,7 @@ export function updateCachedKlineBar(
   isClosed = false,
   expectedExchange?: string
 ): void {
+  if (isFutureIntradayTime(interval, candle.time)) return;
   const key = getKlineCacheKey(symbol, interval);
   const entry = klineRamCache.get(key);
   if (!entry || entry.candles.length === 0) return;
@@ -1611,14 +1718,22 @@ export async function fetchKlines(
   const req = fetchKlinesNetwork(upper, interval, limit, undefined)
     .then((result) => {
       if (!result.isDemo && result.candles.length > 0 && !options?.skipCacheWrite) {
-        const { stored, replaced } = setRamCachedKlines({
-          symbol: upper,
-          interval,
-          candles: result.candles,
-          fetchedAt: Date.now(),
-          activeExchange: result.activeExchange,
-        });
-        scheduleDiskCacheWrite(stored, true, replaced);
+        const filtered = filterValidCandles(interval, result.candles);
+        if (filtered.candles.length > 0) {
+          const existing = klineRamCache.get(getKlineCacheKey(upper, interval));
+          const merged = mergeTailCandlesByTime(existing?.candles, filtered.candles, interval);
+          const { stored, replaced } = setRamCachedKlines(
+            {
+              symbol: upper,
+              interval,
+              candles: merged.candles,
+              fetchedAt: Date.now(),
+              activeExchange: result.activeExchange,
+            },
+            { replace: merged.removedExisting }
+          );
+          scheduleDiskCacheWrite(stored, true, replaced || merged.removedExisting);
+        }
       }
       return result;
     })
@@ -1649,9 +1764,12 @@ export async function syncKlinesDelta(
   const elapsedBars = Math.max(0, Math.floor((Date.now() / 1000 - lastTime) / step));
   const ageMs = Date.now() - base.fetchedAt;
 
+  const syncKey = getKlineCacheKey(upper, interval);
   const baseEx = normalizeExchange(base.activeExchange);
   const expectsMt5 = info.source === 'mt5' || isSymbolServedByMt5(upper);
-  const needsFullReplace = expectsMt5 && baseEx !== 'MT5';
+  const hasFutureBar = base.candles.some((c) => isFutureIntradayTime(interval, c.time));
+  const needsFullReplace =
+    (expectsMt5 && baseEx !== 'MT5') || hasFutureBar || cacheNeedsFullRepair.has(syncKey);
 
   if (!needsFullReplace && elapsedBars === 0) {
     if (info.source === 'yahoo' || info.source === 'twelvedata_fxcm') {
@@ -1666,7 +1784,6 @@ export async function syncKlinesDelta(
     return null;
   }
 
-  const syncKey = getKlineCacheKey(upper, interval);
   const inflight = inflightDeltaSync.get(syncKey);
   if (inflight) return inflight;
 
@@ -1688,9 +1805,18 @@ export async function syncKlinesDelta(
 
       const exchangeChanged = Boolean(latestEx && resEx && latestEx !== resEx);
       const shouldReplace = needsFullReplace || exchangeChanged;
-      const nextCandles = shouldReplace
-        ? res.candles
-        : mergeCandlesByTime(latestBase.candles, res.candles);
+      let nextCandles: Candle[];
+      let removedExisting = false;
+      if (shouldReplace) {
+        const filtered = filterValidCandles(interval, res.candles);
+        if (filtered.candles.length === 0) return null;
+        nextCandles = filtered.candles;
+        cacheNeedsFullRepair.delete(syncKey);
+      } else {
+        const tailMerge = mergeTailCandlesByTime(latestBase.candles, res.candles, interval);
+        nextCandles = tailMerge.candles;
+        removedExisting = tailMerge.removedExisting;
+      }
       const activeExchange = res.activeExchange ?? latestBase.activeExchange;
       const { stored, replaced } = setRamCachedKlines(
         {
@@ -1700,9 +1826,9 @@ export async function syncKlinesDelta(
           fetchedAt: Date.now(),
           activeExchange,
         },
-        { replace: shouldReplace }
+        { replace: shouldReplace || removedExisting }
       );
-      scheduleDiskCacheWrite(stored, true, shouldReplace || replaced);
+      scheduleDiskCacheWrite(stored, true, shouldReplace || removedExisting || replaced);
       return {
         candles: stored.candles.slice(),
         isDemo: false,
