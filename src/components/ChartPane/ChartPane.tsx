@@ -660,6 +660,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const hasMoreHistoryRef = useRef(true);
     const isSyncingCrosshairRef = useRef(false);
     const lastBarTimeRef = useRef<number>(0);
+    const lastClosedBarTimeRef = useRef<number>(0);
+    const liveUnconfirmedBarTimeRef = useRef<number>(0);
+    const indicatorTrackSigRef = useRef<string>('');
+    const pineTablesSigRef = useRef<string>('');
     const paneIntervalRef = useRef<Interval>(pane.interval);
     paneIntervalRef.current = pane.interval;
     const paneLogScaleRef = useRef(pane.logScale);
@@ -1539,9 +1543,68 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       [buildMainSeriesPriceFormat]
     );
 
+    const resolveLastBarConfirmed = useCallback(
+      (candles: Candle[], interval: Interval, exchange: string): boolean => {
+        if (candles.length === 0) return true;
+        const lastBar = candles[candles.length - 1];
+        if (lastClosedBarTimeRef.current === lastBar.time) return true;
+        if (liveUnconfirmedBarTimeRef.current === lastBar.time) return false;
+        let nextBarCloseSec: number;
+        if (interval === '1M') {
+          const dt = new Date(lastBar.time * 1000);
+          nextBarCloseSec = Math.floor(
+            Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 1) / 1000
+          );
+        } else {
+          nextBarCloseSec = lastBar.time + INTERVAL_SECONDS[interval];
+        }
+        if (!isIntradayInterval(interval) && exchange === 'MT5') {
+          nextBarCloseSec -= getMt5BridgeStatus().utcOffsetSec;
+        }
+        return Math.floor(Date.now() / 1000) >= nextBarCloseSec;
+      },
+      []
+    );
+
     // Apply all indicators cleanly
     const syncIndicatorsToChart = useCallback(
-      (chart: IChartApi, candles: Candle[], indicators: IndicatorConfig[]) => {
+      (
+        chart: IChartApi,
+        candles: Candle[],
+        indicators: IndicatorConfig[],
+        opts?: { preserveLayout?: boolean }
+      ) => {
+        const preserveLayout = Boolean(opts?.preserveLayout);
+        let prevStretchFactors: number[] | null = null;
+        let prevAuto = true;
+        let prevPriceRange: { from: number; to: number } | null = null;
+        if (preserveLayout) {
+          try {
+            prevStretchFactors = chart.panes().map((p) => {
+              try {
+                return p.getStretchFactor();
+              } catch {
+                return 0;
+              }
+            });
+            prevAuto = Boolean(chart.priceScale('right').options().autoScale);
+            prevPriceRange =
+              !prevAuto && !panePercentScaleRef.current
+                ? chart.priceScale('right').getVisibleRange()
+                : null;
+          } catch {
+            prevStretchFactors = null;
+            prevAuto = true;
+            prevPriceRange = null;
+          }
+        }
+        const lastBarConfirmed = resolveLastBarConfirmed(
+          candles,
+          paneIntervalRef.current,
+          activeExchangeRef.current
+        );
+        const lastBarTime = candles[candles.length - 1]?.time;
+
         // Detach old fill, line-break & strategy overlay primitives first
         for (const fp of fillPrimitivesRef.current) {
           try {
@@ -2321,6 +2384,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               for (const m of out.markers) {
                 if (testBounds.fromTime !== undefined && m.time < testBounds.fromTime) continue;
                 if (testBounds.toTime !== undefined && m.time > testBounds.toTime) continue;
+                if (!lastBarConfirmed && lastBarTime !== undefined && m.time === lastBarTime) continue;
                 mainMarkers.push({
                   ...m,
                   text: showLabels ? m.text : undefined,
@@ -2386,6 +2450,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 interval: paneIntervalRef.current,
                 mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
                 theme: themeRef.current,
+                lastBarConfirmed,
               }
             );
             if (!res.ok) continue;
@@ -2581,13 +2646,27 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
         }
 
-        // Apply balanced TradingView-like pane proportions
+        // Apply balanced TradingView-like pane proportions (or preserve user-resized ratios during live sync)
         const panes = chart.panes();
         if (panes.length > 1) {
-          const oscTotal = paneFactors.reduce((acc, f) => acc + f.factor, 0);
-          panes[0].setStretchFactor(Math.max(0.4, 1 - Math.min(0.6, oscTotal * 0.55)));
-          for (const pf of paneFactors) {
-            panes[pf.idx]?.setStretchFactor(pf.factor);
+          if (
+            prevStretchFactors &&
+            prevStretchFactors.length === panes.length &&
+            prevStretchFactors.every((f) => Number.isFinite(f) && f > 0)
+          ) {
+            for (let i = 0; i < panes.length; i += 1) {
+              try {
+                panes[i].setStretchFactor(prevStretchFactors[i]);
+              } catch {
+                // ignore
+              }
+            }
+          } else {
+            const oscTotal = paneFactors.reduce((acc, f) => acc + f.factor, 0);
+            panes[0].setStretchFactor(Math.max(0.4, 1 - Math.min(0.6, oscTotal * 0.55)));
+            for (const pf of paneFactors) {
+              panes[pf.idx]?.setStretchFactor(pf.factor);
+            }
           }
         }
         const curPaneState = useTradeStore.getState().panes.find((p) => p.id === pane.id);
@@ -2601,9 +2680,56 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             // ignore
           }
         }
-        setSubPaneInds(subPaneMapping);
-        setPineTables(collectedTables);
-        setIndicatorMetaVersion((v) => v + 1);
+        if (preserveLayout && !prevAuto && prevPriceRange) {
+          try {
+            applyPriceScaleState(chart, {
+              logScale: paneLogScaleRef.current,
+              percentScale: panePercentScaleRef.current,
+              autoScale: false,
+              invertScale: paneInvertScaleRef.current,
+              priceRange: prevPriceRange,
+            });
+          } catch {
+            // ignore
+          }
+        }
+        setSubPaneInds((prev) =>
+          prev.length === subPaneMapping.length &&
+          prev.every(
+            (item, idx) =>
+              item.indicatorId === subPaneMapping[idx].indicatorId &&
+              item.paneIndex === subPaneMapping[idx].paneIndex
+          )
+            ? prev
+            : subPaneMapping
+        );
+        let nextTablesSig = '';
+        for (let ti = 0; ti < collectedTables.length; ti += 1) {
+          const entry = collectedTables[ti];
+          const tbl = entry.table;
+          nextTablesSig += `${entry.indicatorId}|${tbl.id}|${tbl.position}|${tbl.rows}x${tbl.columns};`;
+          for (let ci = 0; ci < tbl.cells.length; ci += 1) {
+            const cell = tbl.cells[ci];
+            nextTablesSig += `${cell.row}:${cell.col}=${cell.text}|${cell.textColor ?? ''}|${cell.bgcolor ?? ''},`;
+          }
+        }
+        if (pineTablesSigRef.current !== nextTablesSig) {
+          pineTablesSigRef.current = nextTablesSig;
+          setPineTables(collectedTables);
+        }
+        let nextTrackSig = '';
+        indicatorValuesRef.current.forEach((tracks, indId) => {
+          nextTrackSig += `${indId}:`;
+          for (let ti = 0; ti < tracks.length; ti += 1) {
+            const tr = tracks[ti];
+            nextTrackSig += `${tr.domKey}|${tr.sparse ? 1 : 0}|${tr.hasValueAtLastBar ? 1 : 0},`;
+          }
+          nextTrackSig += ';';
+        });
+        if (indicatorTrackSigRef.current !== nextTrackSig) {
+          indicatorTrackSigRef.current = nextTrackSig;
+          setIndicatorMetaVersion((v) => v + 1);
+        }
         window.requestAnimationFrame(() => {
           measurePane0();
           paintOhlcDom(lastCandleRef.current);
@@ -2612,7 +2738,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
         });
       },
-      [measurePane0, paintOhlcDom, pane.id]
+      [measurePane0, paintOhlcDom, pane.id, resolveLastBarConfirmed]
     );
 
     // Initialize chart instance once
@@ -2889,11 +3015,88 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         viewportSaveTimerRef.current = null;
       }
       loadedSymbolIntervalRef.current = '';
+      lastClosedBarTimeRef.current = 0;
+      liveUnconfirmedBarTimeRef.current = 0;
       setActiveExchange(symbolInfo.exchange);
       hasMoreHistoryRef.current = true;
       setActiveRange(null);
       showScrollToRecentRef.current = false;
       setShowScrollToRecent(false);
+
+      const hasLiveNonVolumeIndicators = (indicators: IndicatorConfig[]): boolean =>
+        indicators.some(
+          (ind) =>
+            ind.visible &&
+            ind.type !== 'VOLUME' &&
+            isIndicatorVisibleOnInterval(ind, paneIntervalRef.current)
+        );
+
+      let lastIndSyncAt = 0;
+      let indSyncTimer: number | null = null;
+      let pendingIndSync = false;
+      const LIVE_IND_SYNC_MS = 500;
+      const BAR_CLOSE_COALESCE_MS = 30;
+
+      const runLiveIndicatorSync = () => {
+        if (cancelled || !chartRef.current || candlesRef.current.length === 0 || isDemoRef.current) {
+          return;
+        }
+        if (typeof document !== 'undefined' && document.hidden) {
+          pendingIndSync = true;
+          return;
+        }
+        if (isPointerDownInChartRef.current) {
+          pendingIndSync = true;
+          if (indSyncTimer === null) {
+            indSyncTimer = window.setTimeout(() => {
+              indSyncTimer = null;
+              runLiveIndicatorSync();
+            }, 250);
+          }
+          return;
+        }
+        const curPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+        if (!curPane || !hasLiveNonVolumeIndicators(curPane.indicators)) return;
+        pendingIndSync = false;
+        lastIndSyncAt = Date.now();
+        syncIndicatorsToChart(chartRef.current, candlesRef.current, curPane.indicators, {
+          preserveLayout: true,
+        });
+      };
+
+      const scheduleLiveIndicatorSync = (immediate: boolean) => {
+        const curPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+        if (!curPane || !hasLiveNonVolumeIndicators(curPane.indicators)) return;
+        if (immediate) {
+          if (indSyncTimer !== null) {
+            window.clearTimeout(indSyncTimer);
+            indSyncTimer = null;
+          }
+          indSyncTimer = window.setTimeout(() => {
+            indSyncTimer = null;
+            runLiveIndicatorSync();
+          }, BAR_CLOSE_COALESCE_MS);
+          return;
+        }
+        const elapsed = Date.now() - lastIndSyncAt;
+        if (elapsed >= LIVE_IND_SYNC_MS && indSyncTimer === null) {
+          runLiveIndicatorSync();
+        } else if (indSyncTimer === null) {
+          indSyncTimer = window.setTimeout(() => {
+            indSyncTimer = null;
+            runLiveIndicatorSync();
+          }, Math.max(50, LIVE_IND_SYNC_MS - elapsed));
+        }
+      };
+
+      const handleVisibilityChange = () => {
+        if (typeof document !== 'undefined' && !document.hidden && pendingIndSync) {
+          runLiveIndicatorSync();
+        }
+      };
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+      }
 
       // Update default quick qty proportional to coin price
       const knownPrice = useTradeStore.getState().tickers[pane.symbol]?.price;
@@ -2962,7 +3165,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
 
           const sameHead = candles[0]?.time === prevCandles[0]?.time;
-          const prevLastTime = prevCandles[prevLen - 1]?.time;
+          const prevLast = prevCandles[prevLen - 1];
+          const prevLastTime = prevLast?.time;
           const canFastUpdate =
             sameHead &&
             (candles.length === prevLen || candles.length === prevLen + 1) &&
@@ -2970,10 +3174,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
           candlesRef.current = candles;
           candleByTimeRef.current = new Map(candles.map((c) => [c.time, c]));
-          setSymbolCandles(pane.symbol, candles, pane.interval);
-
           const last = candles[candles.length - 1] ?? null;
           const prev = candles[candles.length - 2] ?? null;
+          const lastConfirmed = resolveLastBarConfirmed(
+            candles,
+            pane.interval,
+            meta.activeExchange ?? activeExchangeRef.current
+          );
+          setSymbolCandles(pane.symbol, candles, pane.interval, lastConfirmed);
           lastCandleRef.current = last;
           setLastCandle(last);
           setPrevClose(prev?.close ?? null);
@@ -3004,8 +3212,22 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             } catch {
               mainSeriesRef.current.setData(mapCandlesForStyle(candles, curStyle) as never);
             }
-            if (candles.length > prevLen) {
-              syncIndicatorsToChart(activeChart, candles, curPane.indicators);
+            const lastBarChanged =
+              !prevLast ||
+              !last ||
+              prevLast.time !== last.time ||
+              prevLast.open !== last.open ||
+              prevLast.high !== last.high ||
+              prevLast.low !== last.low ||
+              prevLast.close !== last.close ||
+              prevLast.volume !== last.volume;
+            if (
+              candles.length > prevLen ||
+              (lastBarChanged && hasLiveNonVolumeIndicators(curPane.indicators))
+            ) {
+              syncIndicatorsToChart(activeChart, candles, curPane.indicators, {
+                preserveLayout: true,
+              });
             }
             return;
           }
@@ -3044,7 +3266,16 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         setActiveExchange(meta.activeExchange ?? symbolInfo.exchange);
         candlesRef.current = candles;
         candleByTimeRef.current = new Map(candles.map((c) => [c.time, c]));
-        setSymbolCandles(pane.symbol, candles, pane.interval);
+        setSymbolCandles(
+          pane.symbol,
+          candles,
+          pane.interval,
+          resolveLastBarConfirmed(
+            candles,
+            pane.interval,
+            meta.activeExchange ?? symbolInfo.exchange
+          )
+        );
         const sample = candles[candles.length - 1]?.close ?? 100;
 
         if (mainSeriesRef.current && mainSeriesStyleRef.current === curStyle) {
@@ -3169,13 +3400,29 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       // Debounce WS subscription slightly so rapid arrow-key browsing doesn't thrash sockets
       wsTimer = window.setTimeout(() => {
         if (cancelled) return;
-        unsubWs = klineWS.subscribe(pane.symbol, pane.interval, (liveCandle) => {
+        unsubWs = klineWS.subscribe(pane.symbol, pane.interval, (liveCandle, isClosed) => {
           if (cancelled || !mainSeriesRef.current || candlesRef.current.length === 0 || isDemoRef.current) return;
           const arr = candlesRef.current;
           const last = arr[arr.length - 1];
           if (liveCandle.time < last.time) return;
 
           const isBarClose = liveCandle.time > last.time;
+          const candleChanged =
+            isBarClose ||
+            Boolean(isClosed) ||
+            liveCandle.open !== last.open ||
+            liveCandle.high !== last.high ||
+            liveCandle.low !== last.low ||
+            liveCandle.close !== last.close ||
+            liveCandle.volume !== last.volume;
+          if (isClosed) {
+            lastClosedBarTimeRef.current = liveCandle.time;
+            if (liveUnconfirmedBarTimeRef.current === liveCandle.time) {
+              liveUnconfirmedBarTimeRef.current = 0;
+            }
+          } else {
+            liveUnconfirmedBarTimeRef.current = liveCandle.time;
+          }
           if (liveCandle.time === last.time) {
             arr[arr.length - 1] = liveCandle;
           } else {
@@ -3185,7 +3432,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           candleByTimeRef.current.set(liveCandle.time, liveCandle);
           lastCandleRef.current = liveCandle;
           lastBarTimeRef.current = liveCandle.time;
-          setSymbolCandles(pane.symbol, arr, pane.interval);
+          setSymbolCandles(
+            pane.symbol,
+            arr,
+            pane.interval,
+            resolveLastBarConfirmed(arr, pane.interval, activeExchangeRef.current)
+          );
           setLastCandle(liveCandle);
           paintOhlcDom(liveCandle);
 
@@ -3210,6 +3462,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   ? 'rgba(8, 153, 129, 0.42)'
                   : 'rgba(242, 54, 69, 0.42)',
             } as never);
+          }
+
+          if (candleChanged) {
+            scheduleLiveIndicatorSync(isBarClose || Boolean(isClosed));
           }
 
           // Feed live tick to alerts/paper trading
@@ -3242,6 +3498,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         cancelled = true;
         if (loadingTimer !== null) window.clearTimeout(loadingTimer);
         if (wsTimer !== null) window.clearTimeout(wsTimer);
+        if (indSyncTimer !== null) window.clearTimeout(indSyncTimer);
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', handleVisibilityChange);
+        }
         unsubWs?.();
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps

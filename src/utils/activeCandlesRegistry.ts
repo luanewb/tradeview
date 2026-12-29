@@ -3,6 +3,7 @@ import type { Candle, Interval } from '../types/trading';
 interface SymbolCandleEntry {
   candles: Candle[];
   interval: Interval;
+  lastBarConfirmed?: boolean;
 }
 
 type CandleListener = (symbol: string, interval: Interval) => void;
@@ -18,9 +19,14 @@ export function subscribeCandles(fn: CandleListener): () => void {
   };
 }
 
-export function setSymbolCandles(symbol: string, candles: Candle[], interval: Interval): void {
+export function setSymbolCandles(
+  symbol: string,
+  candles: Candle[],
+  interval: Interval,
+  lastBarConfirmed?: boolean
+): void {
   const upper = symbol.toUpperCase();
-  const entry: SymbolCandleEntry = { candles, interval };
+  const entry: SymbolCandleEntry = { candles, interval, lastBarConfirmed };
   registry.set(upper, entry);
   bySymbolInterval.set(`${upper}:${interval}`, entry);
   listeners.forEach((fn) => fn(upper, interval));

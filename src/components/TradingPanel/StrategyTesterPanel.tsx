@@ -559,6 +559,7 @@ export const StrategyTesterPanel: React.FC = () => {
         const cached = getSymbolCandles(activePane.symbol, tf as Interval)?.candles;
         if (cached && cached.length > 0) mtfCandles[tf] = cached;
       }
+      const candleEntry = getSymbolCandles(activePane.symbol, activePane.interval);
       const res = executePineScript(
         selectedStrat.ind.pineCode,
         candles,
@@ -568,6 +569,7 @@ export const StrategyTesterPanel: React.FC = () => {
           symbol: activePane.symbol,
           interval: activePane.interval,
           mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
+          lastBarConfirmed: candleEntry?.lastBarConfirmed,
         }
       );
       if (!res.ok) return { report: null, error: res.error };

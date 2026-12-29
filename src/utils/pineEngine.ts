@@ -210,6 +210,7 @@ export interface PineExecutionContext {
   interval?: string;
   mtfCandles?: Record<string, Candle[]>;
   theme?: 'dark' | 'light';
+  lastBarConfirmed?: boolean;
 }
 
 export interface PineExecutionResult {
@@ -2902,8 +2903,9 @@ export function executePineScript(
   const lLow = lastC ? lastC.low : 0;
   const lClose = lastC ? lastC.close : 0;
   const lVol = lastC ? lastC.volume : 0;
+  const lastBarConfirmed = context?.lastBarConfirmed !== false;
   const mtfSnapshot = buildMtfSnapshot(context?.mtfCandles);
-  const cacheKey = `${code}\0${stableSerialize(inputOverrides)}\0${stableSerialize(strategyOverrides)}\0${context?.symbol ?? ''}\0${context?.interval ?? ''}\0${context?.theme ?? ''}`;
+  const cacheKey = `${code}\0${stableSerialize(inputOverrides)}\0${stableSerialize(strategyOverrides)}\0${context?.symbol ?? ''}\0${context?.interval ?? ''}\0${context?.theme ?? ''}\0${lastBarConfirmed ? '1' : '0'}`;
 
   for (let ci = pineExecCache.length - 1; ci >= 0; ci--) {
     const entry = pineExecCache[ci];
@@ -3080,7 +3082,7 @@ export function executePineScript(
       'barstate.islast': candles.map((_, i) => i === N - 1),
       'barstate.ishistory': candles.map((_, i) => i < N - 1),
       'barstate.isrealtime': candles.map((_, i) => i === N - 1),
-      'barstate.isconfirmed': candles.map(() => true),
+      'barstate.isconfirmed': candles.map((_, i) => i < N - 1 || lastBarConfirmed),
       'barstate.isnew': candles.map(() => true),
       'barstate.islastconfirmedhistory': candles.map((_, i) => i === N - 1),
       'timeframe.period': tfInfo.period,
@@ -3231,6 +3233,7 @@ export function executePineScript(
     const stratOpenProfitArr = new Array<number>(N).fill(0);
     const stratOpenTradesArr = new Array<number>(N).fill(0);
     let inStrategyBarLoop = false;
+    let stratCalcOnEveryTick = false;
     let stratPendingExit: {
       fromEntry?: string;
       stop?: number;
@@ -3650,6 +3653,9 @@ export function executePineScript(
               stratCommissionValue = cv;
               stratCommissionPct = stratCommissionType === 'percent' ? cv : 0;
             }
+          }
+          if (call.namedArgs.calc_on_every_tick !== undefined) {
+            stratCalcOnEveryTick = toBool(ev(call.namedArgs.calc_on_every_tick));
           }
           if (call.namedArgs.currency !== undefined && strategyOverrides?.currency === undefined) {
             const curRaw = String(ev(call.namedArgs.currency) ?? '').replace(/^currency\./, '');
@@ -4914,6 +4920,7 @@ export function executePineScript(
         const commentStr = typeof commentRaw === 'string' && commentRaw ? commentRaw : id;
         const whenExpr = call.namedArgs.when;
         const runAt = (i: number) => {
+          if (!stratCalcOnEveryTick && !lastBarConfirmed && i === N - 1) return;
           if (isBeforeStratWindow(i) || isAfterStratWindow(i)) return;
           if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
           const mKey = `${times[i]}:${dir}`;
@@ -5023,6 +5030,7 @@ export function executePineScript(
           typeof commentRaw === 'string' && commentRaw ? commentRaw : defaultCloseComment;
         const whenExpr = call.namedArgs.when;
         const runAt = (i: number) => {
+          if (!stratCalcOnEveryTick && !lastBarConfirmed && i === N - 1) return;
           if (isAfterStratWindow(i)) return;
           if (whenExpr && !toBool(evalExpr(whenExpr, i))) return;
           if (stratPos && (isCloseAll || !idFilter || stratPos.id === idFilter)) {
