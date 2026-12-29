@@ -456,10 +456,12 @@ interface PineTablesOverlayProps {
   pineTables: { indicatorId: string; table: PineTableOutput }[];
   rightInset: number;
   bottomInset: number;
+  collapsedKeys: Record<string, boolean>;
+  onToggleCollapse: (key: string) => void;
 }
 
 const PineTablesOverlay = React.memo<PineTablesOverlayProps>(
-  ({ pineTables, rightInset, bottomInset }) => {
+  ({ pineTables, rightInset, bottomInset, collapsedKeys, onToggleCollapse }) => {
     if (pineTables.length === 0) return null;
     const safeRight = (rightInset || 56) + 12;
     const safeBottom = (bottomInset || 26) + 12;
@@ -489,6 +491,8 @@ const PineTablesOverlay = React.memo<PineTablesOverlayProps>(
     return (
       <>
         {pineTables.map(({ indicatorId, table }, ti) => {
+          const tableKey = `${indicatorId}:${table.id}`;
+          const isCollapsed = Boolean(collapsedKeys[tableKey]);
           const pos = (table.position || 'position.top_right').replace('position.', '');
           const isTop = pos.startsWith('top_');
           const isMid = pos.startsWith('middle_');
@@ -512,51 +516,100 @@ const PineTablesOverlay = React.memo<PineTablesOverlayProps>(
           const borderW =
             table.borderWidth !== undefined ? Math.max(0, Math.min(3, table.borderWidth)) : 1;
 
+          if (isCollapsed) {
+            const headerLabel = (
+              cellMap.get('0:0')?.text ||
+              table.cells.find((c) => c.text.trim())?.text ||
+              'Stats'
+            )
+              .trim()
+              .slice(0, 14);
+            return (
+              <button
+                key={`pine-table-${indicatorId}-${table.id}-${ti}`}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleCollapse(tableKey);
+                }}
+                className="pointer-events-auto absolute z-20 flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-[#E0E3EB] opacity-80 transition-opacity hover:opacity-100"
+                style={{
+                  ...posStyle,
+                  backgroundColor: 'rgba(19, 23, 34, 0.88)',
+                  border: `1px solid ${borderCol}`,
+                }}
+                title="Hiện bảng thống kê"
+                aria-label="Hiện bảng thống kê"
+                data-testid="pine-table-show-btn"
+              >
+                <Eye size={12} />
+                <span>{headerLabel || 'Stats'}</span>
+              </button>
+            );
+          }
+
           return (
             <div
               key={`pine-table-${indicatorId}-${table.id}-${ti}`}
-              className="pointer-events-none absolute z-10 overflow-hidden rounded"
-              style={{
-                ...posStyle,
-                backgroundColor: table.bgcolor || 'rgba(19, 23, 34, 0.85)',
-                border:
-                  (table.frameWidth ?? borderW) > 0
-                    ? `${table.frameWidth ?? borderW}px solid ${table.frameColor || borderCol}`
-                    : undefined,
-              }}
+              className="pointer-events-auto absolute z-10"
+              style={posStyle}
             >
-              <table className="border-collapse">
-                <tbody>
-                  {Array.from({ length: table.rows }, (_, r) => {
-                    const hasRowCell = Array.from({ length: table.columns }, (_, c) =>
-                      cellMap.has(`${r}:${c}`)
-                    ).some(Boolean);
-                    if (!hasRowCell) return null;
-                    return (
-                      <tr key={r}>
-                        {Array.from({ length: table.columns }, (_, c) => {
-                          const cell = cellMap.get(`${r}:${c}`);
-                          return (
-                            <td
-                              key={c}
-                              className="whitespace-nowrap px-2 py-0.5 leading-tight"
-                              style={{
-                                backgroundColor: cell?.bgcolor,
-                                color: cell?.textColor || '#E0E3EB',
-                                fontSize: fontSizeFor(cell?.textSize),
-                                textAlign: alignFor(cell?.textHalign),
-                                border: borderW > 0 ? `${borderW}px solid ${borderCol}` : undefined,
-                              }}
-                            >
-                              {cell?.text ?? ''}
-                            </td>
-                          );
-                        })}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleCollapse(tableKey);
+                }}
+                className="absolute -right-1.5 -top-1.5 z-20 flex h-5 w-5 items-center justify-center rounded-full border border-white/25 bg-[#131722]/90 text-white opacity-60 transition-opacity hover:bg-[#1E222D] hover:opacity-100"
+                title="Ẩn bảng thống kê"
+                aria-label="Ẩn bảng thống kê"
+                data-testid="pine-table-hide-btn"
+              >
+                <EyeOff size={12} />
+              </button>
+              <div
+                className="overflow-hidden rounded"
+                style={{
+                  backgroundColor: table.bgcolor || 'rgba(19, 23, 34, 0.85)',
+                  border:
+                    (table.frameWidth ?? borderW) > 0
+                      ? `${table.frameWidth ?? borderW}px solid ${table.frameColor || borderCol}`
+                      : undefined,
+                }}
+              >
+                <table className="border-collapse">
+                  <tbody>
+                    {Array.from({ length: table.rows }, (_, r) => {
+                      const hasRowCell = Array.from({ length: table.columns }, (_, c) =>
+                        cellMap.has(`${r}:${c}`)
+                      ).some(Boolean);
+                      if (!hasRowCell) return null;
+                      return (
+                        <tr key={r}>
+                          {Array.from({ length: table.columns }, (_, c) => {
+                            const cell = cellMap.get(`${r}:${c}`);
+                            return (
+                              <td
+                                key={c}
+                                className="whitespace-nowrap px-2 py-0.5 leading-tight"
+                                style={{
+                                  backgroundColor: cell?.bgcolor,
+                                  color: cell?.textColor || '#E0E3EB',
+                                  fontSize: fontSizeFor(cell?.textSize),
+                                  textAlign: alignFor(cell?.textHalign),
+                                  border: borderW > 0 ? `${borderW}px solid ${borderCol}` : undefined,
+                                }}
+                              >
+                                {cell?.text ?? ''}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           );
         })}
@@ -784,6 +837,30 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     );
     const isMainPaneMaximizedRef = useRef(Boolean(pane.mainPaneMaximized));
     const [pineTables, setPineTables] = useState<{ indicatorId: string; table: PineTableOutput }[]>([]);
+    const [collapsedTableKeys, setCollapsedTableKeys] = useState<Record<string, boolean>>(() => {
+      try {
+        const raw = window.localStorage.getItem('tv_collapsed_pine_tables_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return {};
+    });
+    const togglePineTableCollapsed = useCallback((key: string) => {
+      setCollapsedTableKeys((prev) => {
+        const next = { ...prev, [key]: !prev[key] };
+        if (!next[key]) delete next[key];
+        try {
+          window.localStorage.setItem('tv_collapsed_pine_tables_v1', JSON.stringify(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    }, []);
     const [indicatorMetaVersion, setIndicatorMetaVersion] = useState(0);
     const [openMoreIndId, setOpenMoreIndId] = useState<string | null>(null);
     const [mobileLegendExpanded, setMobileLegendExpanded] = useState(false);
@@ -1237,6 +1314,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     paneTopsRef.current = paneTops;
     const pineTablesRef = useRef(pineTables);
     pineTablesRef.current = pineTables;
+    const collapsedTableKeysRef = useRef(collapsedTableKeys);
+    collapsedTableKeysRef.current = collapsedTableKeys;
     const chartInsetsRef = useRef(chartInsets);
     chartInsetsRef.current = chartInsets;
     const pane0SizeRef = useRef(pane0Size);
@@ -1361,7 +1440,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               countdown: countdownRef.current || undefined,
               mainIndicators,
               subPaneLegends,
-              pineTables: pineTablesRef.current.map((t) => t.table),
+              pineTables: pineTablesRef.current
+                .filter((t) => !collapsedTableKeysRef.current[`${t.indicatorId}:${t.table.id}`])
+                .map((t) => t.table),
               rightScaleWidthCss: insets.right || 60,
               bottomScaleHeightCss: insets.bottom || 26,
             });
@@ -2270,9 +2351,27 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               let firstSeries: ISeriesApi<SeriesType> | null = null;
               res.plots.forEach((pl, pi) => {
                 if (pl.data.length === 0) return;
+                const slotKey = `plot_${pi}`;
+                if (pl.statusLineOnly) {
+                  const sc = ind.plotStyles?.[slotKey];
+                  if (sc?.visible === false) return;
+                  const pts = ind.offset ? applyLineOffset(pl.data, ind.offset, candles) : pl.data;
+                  if (pts.length === 0) return;
+                  const color = applyHexOpacity(sc?.color ?? (ind.color || pl.color), sc?.opacity);
+                  const lastBarTime = candles[candles.length - 1]?.time;
+                  const hasValueAtLastBar =
+                    !pl.lineBreak ||
+                    (lastBarTime !== undefined && pts[pts.length - 1].time === lastBarTime);
+                  trackValues(slotKey, pts, color, 2, {
+                    sparse: Boolean(pl.lineBreak),
+                    hasValueAtLastBar,
+                    isVolumeFormat: true,
+                  });
+                  return;
+                }
                 const s = addStyledLine(
                   pIdx,
-                  `plot_${pi}`,
+                  slotKey,
                   pl.data,
                   ind.color || pl.color,
                   pl.lineWidth,
@@ -2600,6 +2699,23 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             res.plots.forEach((pl, pi) => {
               if (pl.data.length === 0) return;
               const slotKey = `plot_${pi}`;
+              if (pl.statusLineOnly) {
+                const sc = ind.plotStyles?.[slotKey];
+                if (sc?.visible === false) return;
+                const pts = ind.offset ? applyLineOffset(pl.data, ind.offset, candles) : pl.data;
+                if (pts.length === 0) return;
+                const color = applyHexOpacity(sc?.color ?? pl.color, sc?.opacity);
+                const lastBarTime = candles[candles.length - 1]?.time;
+                const hasValueAtLastBar =
+                  !pl.lineBreak ||
+                  (lastBarTime !== undefined && pts[pts.length - 1].time === lastBarTime);
+                trackValues(slotKey, pts, color, pinePrec, {
+                  sparse: Boolean(pl.lineBreak),
+                  hasValueAtLastBar,
+                  isVolumeFormat: isVolFmt,
+                });
+                return;
+              }
               const defType = (pl.style === 'cross' ? 'circles' : pl.style) as
                 | 'line'
                 | 'stepline'
@@ -2916,8 +3032,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           slotPlans: SlotPatchPlan[];
           fills: IndicatorPrimitiveFill[];
         }
+        interface StatusTrackPatchPlan {
+          indId: string;
+          slotKey: string;
+          rawPts: LinePoint[];
+          sparse: boolean;
+        }
 
         const plans: IndicatorPatchPlan[] = [];
+        const statusTrackPlans: StatusTrackPatchPlan[] = [];
         const mainMarkers: SeriesMarker<Time>[] = [];
         const overlayShapes: OverlayShapeSeries[] = [];
         const overlayTradeGroups: OverlayTradeGroup[] = [];
@@ -3190,7 +3313,26 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             for (let pi = 0; pi < res.plots.length; pi += 1) {
               const pl = res.plots[pi];
               if (pl.data.length === 0) continue;
-              if (!queueSlot(`plot_${pi}`, pl.data)) return false;
+              const slotKey = `plot_${pi}`;
+              if (pl.statusLineOnly) {
+                const sc = ind.plotStyles?.[slotKey];
+                if (sc?.visible === false) continue;
+                const pts = ind.offset ? applyLineOffset(pl.data, ind.offset, candles) : pl.data;
+                if (pts.length === 0) continue;
+                const domKey = `${ind.id}:${slotKey}`;
+                const hasTrack = Boolean(
+                  indicatorValuesRef.current.get(ind.id)?.some((t) => t.domKey === domKey)
+                );
+                if (!hasTrack) return false;
+                statusTrackPlans.push({
+                  indId: ind.id,
+                  slotKey,
+                  rawPts: pts,
+                  sparse: Boolean(pl.lineBreak),
+                });
+                continue;
+              }
+              if (!queueSlot(slotKey, pl.data)) return false;
             }
           } else if (ind.type === 'RSI') {
             const pts = calculateRSI(srcCandles, ind.params.period ?? 14);
@@ -3394,7 +3536,26 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             for (let pi = 0; pi < res.plots.length; pi += 1) {
               const pl = res.plots[pi];
               if (pl.data.length === 0) continue;
-              if (!queueSlot(`plot_${pi}`, pl.data)) return false;
+              const slotKey = `plot_${pi}`;
+              if (pl.statusLineOnly) {
+                const sc = ind.plotStyles?.[slotKey];
+                if (sc?.visible === false) continue;
+                const pts = ind.offset ? applyLineOffset(pl.data, ind.offset, candles) : pl.data;
+                if (pts.length === 0) continue;
+                const domKey = `${ind.id}:${slotKey}`;
+                const hasTrack = Boolean(
+                  indicatorValuesRef.current.get(ind.id)?.some((t) => t.domKey === domKey)
+                );
+                if (!hasTrack) return false;
+                statusTrackPlans.push({
+                  indId: ind.id,
+                  slotKey,
+                  rawPts: pts,
+                  sparse: Boolean(pl.lineBreak),
+                });
+                continue;
+              }
+              if (!queueSlot(slotKey, pl.data)) return false;
             }
 
             const hasHlineTarget = expectedPaneZero ? Boolean(mainSeriesRef.current) : entry.slots.size > 0;
@@ -3632,6 +3793,29 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           if (plan.fills.length > 0 && plan.entry.fillPrimitive) {
             plan.entry.fillPrimitive.updateFills(plan.fills);
           }
+        }
+
+        for (const stp of statusTrackPlans) {
+          const domKey = `${stp.indId}:${stp.slotKey}`;
+          const track = indicatorValuesRef.current.get(stp.indId)?.find((t) => t.domKey === domKey);
+          if (!track || stp.rawPts.length === 0) continue;
+          const len = stp.rawPts.length;
+          const newLastTime = stp.rawPts[len - 1].time;
+          const hasValAtLast =
+            !stp.sparse || (lastBarTime !== undefined && newLastTime === lastBarTime);
+          if (stp.sparse && !hasValAtLast && lastBarTime !== undefined) {
+            track.byTime.delete(lastBarTime);
+          }
+          const start = Math.max(0, len - 2);
+          for (let k = start; k < len; k += 1) {
+            const p = stp.rawPts[k];
+            if (Number.isFinite(p.time) && Number.isFinite(p.value)) {
+              track.byTime.set(p.time, p.value);
+            }
+          }
+          const lastVal = stp.rawPts[len - 1].value;
+          if (Number.isFinite(lastVal)) track.lastValue = lastVal;
+          track.hasValueAtLastBar = hasValAtLast;
         }
 
         if (needOverlay && strategyOverlayRef.current) {
@@ -5551,6 +5735,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             pineTables={pineTables}
             rightInset={chartInsets.right}
             bottomInset={chartInsets.bottom}
+            collapsedKeys={collapsedTableKeys}
+            onToggleCollapse={togglePineTableCollapsed}
           />
 
           {prevClose !== null && paneIsDemo && (

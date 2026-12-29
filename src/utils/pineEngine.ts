@@ -64,6 +64,7 @@ export interface PinePlotOutput {
   color: string;
   lineWidth: number;
   lineBreak?: boolean;
+  statusLineOnly?: boolean;
   data: { time: number; value: number; color?: string }[];
 }
 
@@ -342,6 +343,16 @@ function isDisplayHiddenFromPane(d: Val): boolean {
     return d === 'display.none' || (!d.includes('all') && !d.includes('pane'));
   }
   return false;
+}
+
+function isDisplayVisibleInStatusLine(d: Val): boolean {
+  if (typeof d === 'number') {
+    return Number.isFinite(d) && (Math.trunc(d) & 8) !== 0;
+  }
+  if (typeof d === 'string') {
+    return d.includes('all') || d.includes('status_line');
+  }
+  return true;
 }
 
 const PLOT_STYLE_MAP: Record<string, PinePlotOutput['style']> = {
@@ -4726,8 +4737,13 @@ export function executePineScript(
 
         const dispExpr = call.namedArgs.display;
         const dispRaw = dispExpr ? evalExpr(dispExpr, null) : 15;
-        if (isDisplayHiddenFromPane(dispRaw)) return handleId;
-        if (isArraySeries(dispRaw) && dispRaw.every((d) => isDisplayHiddenFromPane(d))) return handleId;
+        const hiddenFromPane = isArraySeries(dispRaw)
+          ? dispRaw.every((d) => isDisplayHiddenFromPane(d))
+          : isDisplayHiddenFromPane(dispRaw);
+        const visibleInStatusLine = isArraySeries(dispRaw)
+          ? dispRaw.some((d) => isDisplayVisibleInStatusLine(d))
+          : isDisplayVisibleInStatusLine(dispRaw);
+        if (hiddenFromPane && !visibleInStatusLine) return handleId;
 
         const cExpr = call.namedArgs.color ?? call.posArgs[2];
         const cRaw = cExpr ? evalExpr(cExpr, null) : '#2962FF';
@@ -4758,7 +4774,7 @@ export function executePineScript(
         for (let i = 0; i < N; i++) {
           const tIdx = i + off;
           if (tIdx < 0 || tIdx >= N) continue;
-          if (isDisplayHiddenFromPane(dispArr[i])) continue;
+          if (hiddenFromPane ? !isDisplayVisibleInStatusLine(dispArr[i]) : isDisplayHiddenFromPane(dispArr[i])) continue;
           if (!Number.isFinite(vals[i])) continue;
           const barColor = cArr[i];
           if (isTransparentColor(barColor)) continue;
@@ -4773,6 +4789,7 @@ export function executePineScript(
           color: defaultPlotColor,
           lineWidth: lw,
           lineBreak: stRaw === 'plot.style_linebr' || stRaw === 'plot.style_steplinebr' ? true : undefined,
+          statusLineOnly: hiddenFromPane ? true : undefined,
           data,
         });
         return handleId;
