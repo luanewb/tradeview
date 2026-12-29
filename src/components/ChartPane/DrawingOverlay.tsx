@@ -157,7 +157,7 @@ function buildDraftObject(
   };
 }
 
-export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
+export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
   chart,
   chartRef,
   mainSeries,
@@ -1856,4 +1856,4 @@ export const DrawingOverlay: React.FC<DrawingOverlayProps> = ({
       })()}
     </div>
   );
-};
+});

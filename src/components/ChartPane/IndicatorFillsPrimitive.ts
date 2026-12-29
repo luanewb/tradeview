@@ -18,15 +18,113 @@ export type IndicatorPrimitiveFill =
 
 type CanvasRenderTarget = Parameters<IPrimitivePaneRenderer['draw']>[0];
 
+type PreparedFill =
+  | { kind: 'bgcolor'; bars: { time: number; color: string }[]; title?: string }
+  | { kind: 'hline'; price1: number; price2: number; color: string; title?: string }
+  | { kind: 'plot'; aligned: { time: number; v1: number; v2: number }[]; color: string; title?: string }
+  | {
+      kind: 'gradient';
+      aligned: { time: number; v1: number; v2: number }[];
+      topValue: number;
+      bottomValue: number;
+      topColor: string;
+      bottomColor: string;
+      title?: string;
+    };
+
+function prepareFills(fills: IndicatorPrimitiveFill[]): PreparedFill[] {
+  return fills.map((fill) => {
+    if (fill.kind === 'bgcolor') {
+      let sorted = true;
+      for (let i = 1; i < fill.bars.length; i++) {
+        if (fill.bars[i].time < fill.bars[i - 1].time) {
+          sorted = false;
+          break;
+        }
+      }
+      return {
+        kind: 'bgcolor',
+        bars: sorted ? fill.bars : [...fill.bars].sort((a, b) => a.time - b.time),
+        title: fill.title,
+      };
+    }
+    if (fill.kind === 'hline') {
+      return fill;
+    }
+    const d2Map = new Map<number, number>();
+    for (let i = 0; i < fill.data2.length; i++) {
+      d2Map.set(fill.data2[i].time, fill.data2[i].value);
+    }
+    const aligned: { time: number; v1: number; v2: number }[] = [];
+    for (let i = 0; i < fill.data1.length; i++) {
+      const p1 = fill.data1[i];
+      const v2 = d2Map.get(p1.time);
+      if (v2 === undefined) continue;
+      aligned.push({ time: p1.time, v1: p1.value, v2 });
+    }
+    aligned.sort((a, b) => a.time - b.time);
+    if (fill.kind === 'plot') {
+      return { kind: 'plot', aligned, color: fill.color, title: fill.title };
+    }
+    return {
+      kind: 'gradient',
+      aligned,
+      topValue: fill.topValue,
+      bottomValue: fill.bottomValue,
+      topColor: fill.topColor,
+      bottomColor: fill.bottomColor,
+      title: fill.title,
+    };
+  });
+}
+
+function findTimeBounds<T extends { time: number }>(
+  arr: T[],
+  visFrom: number | null,
+  visTo: number | null,
+  pad: number
+): [number, number] {
+  const n = arr.length;
+  if (n === 0) return [0, -1];
+  if (visFrom === null || visTo === null) return [0, n - 1];
+  let lo = 0;
+  let hi = n - 1;
+  let first = n;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid].time >= visFrom) {
+      first = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (first >= n) return [0, -1];
+  lo = first;
+  hi = n - 1;
+  let last = first - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid].time <= visTo) {
+      last = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (last < first) return [0, -1];
+  return [Math.max(0, first - pad), Math.min(n - 1, last + pad)];
+}
+
 export class IndicatorFillsPrimitive implements ISeriesPrimitive<Time> {
   private chart: IChartApi | null = null;
   private series: ISeriesApi<SeriesType> | null = null;
   private requestUpdate: (() => void) | null = null;
-  private fills: IndicatorPrimitiveFill[] = [];
+  private fills: PreparedFill[] = [];
   private paneView: IPrimitivePaneView;
 
   constructor(fills: IndicatorPrimitiveFill[] = []) {
-    this.fills = fills;
+    this.fills = prepareFills(fills);
     this.paneView = {
       zOrder: (): PrimitivePaneViewZOrder => 'bottom',
       renderer: (): IPrimitivePaneRenderer => ({
@@ -48,7 +146,7 @@ export class IndicatorFillsPrimitive implements ISeriesPrimitive<Time> {
   }
 
   updateFills(fills: IndicatorPrimitiveFill[]): void {
-    this.fills = fills;
+    this.fills = prepareFills(fills);
     this.requestUpdate?.();
   }
 
@@ -67,9 +165,21 @@ export class IndicatorFillsPrimitive implements ISeriesPrimitive<Time> {
       const h = mediaSize.height;
       if (w <= 0 || h <= 0) return;
 
+      const visRange = timeScale.getVisibleRange();
+      const visFrom =
+        visRange && typeof visRange.from === 'number' && Number.isFinite(visRange.from)
+          ? visRange.from
+          : null;
+      const visTo =
+        visRange && typeof visRange.to === 'number' && Number.isFinite(visRange.to)
+          ? visRange.to
+          : null;
+
       for (const fill of this.fills) {
         if (fill.kind === 'bgcolor') {
           if (fill.bars.length === 0) continue;
+          const [bStart, bEnd] = findTimeBounds(fill.bars, visFrom, visTo, 2);
+          if (bEnd < bStart) continue;
           const c0 = timeScale.logicalToCoordinate(0 as Logical);
           const c1 = timeScale.logicalToCoordinate(1 as Logical);
           const barSpacing =
@@ -80,7 +190,7 @@ export class IndicatorFillsPrimitive implements ISeriesPrimitive<Time> {
           const maxGap = barSpacing * 1.5;
 
           const visibleBars: { x: number; color: string }[] = [];
-          for (let i = 0; i < fill.bars.length; i++) {
+          for (let i = bStart; i <= bEnd; i++) {
             const b = fill.bars[i];
             const xRaw = timeScale.timeToCoordinate(b.time as Time);
             if (xRaw === null) continue;
@@ -90,7 +200,6 @@ export class IndicatorFillsPrimitive implements ISeriesPrimitive<Time> {
             visibleBars.push({ x, color: b.color });
           }
           if (visibleBars.length === 0) continue;
-          visibleBars.sort((a, b) => a.x - b.x);
 
           ctx.save();
           let spanStart = visibleBars[0].x;
@@ -140,17 +249,16 @@ export class IndicatorFillsPrimitive implements ISeriesPrimitive<Time> {
           continue;
         }
 
-        // Build aligned coordinate lists for plot & gradient fills
-        const d2Map = new Map<number, number>();
-        for (const p of fill.data2) d2Map.set(p.time, p.value);
+        // Build aligned coordinate lists for plot & gradient fills within visible viewport
+        const [fStart, fEnd] = findTimeBounds(fill.aligned, visFrom, visTo, 1);
+        if (fEnd < fStart) continue;
 
         const coords: { x: number; y1: number; y2: number }[] = [];
-        for (const p1 of fill.data1) {
-          const v2 = d2Map.get(p1.time);
-          if (v2 === undefined) continue;
-          const xRaw = timeScale.timeToCoordinate(p1.time as Time);
-          const y1Raw = series.priceToCoordinate(p1.value);
-          const y2Raw = series.priceToCoordinate(v2);
+        for (let i = fStart; i <= fEnd; i++) {
+          const p = fill.aligned[i];
+          const xRaw = timeScale.timeToCoordinate(p.time as Time);
+          const y1Raw = series.priceToCoordinate(p.v1);
+          const y2Raw = series.priceToCoordinate(p.v2);
           if (xRaw === null || y1Raw === null || y2Raw === null) continue;
           const x = Number(xRaw);
           const y1 = Number(y1Raw);

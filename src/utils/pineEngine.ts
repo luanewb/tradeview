@@ -1762,6 +1762,26 @@ export function extractRequestedTimeframes(
   try {
     const stmts = parsePineProgramCached(code);
     const tfVarMap = new Map<string, string>();
+    const extractTfFromExpr = (e: Expr | undefined): string | undefined => {
+      if (!e) return undefined;
+      if (e.kind === 'str' && e.val.trim()) return e.val.trim();
+      if (
+        e.kind === 'call' &&
+        (e.name === 'input.timeframe' || e.name === 'input.string')
+      ) {
+        const defExpr = e.namedArgs.defval ?? e.posArgs[0];
+        if (defExpr && defExpr.kind === 'str' && defExpr.val.trim()) {
+          return defExpr.val.trim();
+        }
+      }
+      if (e.kind === 'ternary') {
+        return extractTfFromExpr(e.thenE) ?? extractTfFromExpr(e.elseE);
+      }
+      if (e.kind === 'binary') {
+        return extractTfFromExpr(e.left) ?? extractTfFromExpr(e.right);
+      }
+      return undefined;
+    };
     for (const s of stmts) {
       if (s.kind !== 'assign') continue;
       const override = inputOverrides?.[s.target];
@@ -1769,17 +1789,8 @@ export function extractRequestedTimeframes(
         tfVarMap.set(s.target, override.trim());
         continue;
       }
-      if (s.expr.kind === 'str' && s.expr.val.trim()) {
-        tfVarMap.set(s.target, s.expr.val.trim());
-      } else if (
-        s.expr.kind === 'call' &&
-        (s.expr.name === 'input.timeframe' || s.expr.name === 'input.string')
-      ) {
-        const defExpr = s.expr.namedArgs.defval ?? s.expr.posArgs[0];
-        if (defExpr && defExpr.kind === 'str' && defExpr.val.trim()) {
-          tfVarMap.set(s.target, defExpr.val.trim());
-        }
-      }
+      const tfFound = extractTfFromExpr(s.expr);
+      if (tfFound) tfVarMap.set(s.target, tfFound);
     }
     const scanExpr = (e: Expr | undefined) => {
       if (!e) return;
@@ -2290,6 +2301,56 @@ export function parsePineHeader(code: string): {
     const { stmts } = parseStatements(lines, 0, 0);
 
     const strConsts: Record<string, string> = {};
+    const isInputCallName = (name: string) => name === 'input' || name.startsWith('input.');
+    const usedInputIds = new Set<string>();
+    const allocInputId = (preferred?: string): string => {
+      if (preferred) {
+        if (!usedInputIds.has(preferred)) {
+          usedInputIds.add(preferred);
+          return preferred;
+        }
+        let seq = 2;
+        while (usedInputIds.has(`${preferred}_${seq}`)) seq++;
+        const id = `${preferred}_${seq}`;
+        usedInputIds.add(id);
+        return id;
+      }
+      let seq = inputs.length + 1;
+      while (usedInputIds.has(`input_${seq}`)) seq++;
+      const id = `input_${seq}`;
+      usedInputIds.add(id);
+      return id;
+    };
+    const scanExprForInputs = (e: Expr | undefined, assignTarget?: string): void => {
+      if (!e) return;
+      if (e.kind === 'call') {
+        if (isInputCallName(e.name)) {
+          const def = extractInputDef(allocInputId(assignTarget), e, evalLiteral);
+          if (def) inputs.push(def);
+          return;
+        }
+        e.posArgs.forEach((a) => scanExprForInputs(a));
+        Object.values(e.namedArgs).forEach((a) => scanExprForInputs(a));
+      } else if (e.kind === 'ternary') {
+        scanExprForInputs(e.cond);
+        scanExprForInputs(e.thenE, assignTarget);
+        scanExprForInputs(e.elseE, assignTarget);
+      } else if (e.kind === 'binary') {
+        scanExprForInputs(e.left, assignTarget);
+        scanExprForInputs(e.right, assignTarget);
+      } else if (e.kind === 'unary') {
+        scanExprForInputs(e.arg, assignTarget);
+      } else if (e.kind === 'index') {
+        scanExprForInputs(e.target);
+        scanExprForInputs(e.offset);
+      } else if (e.kind === 'methodCall') {
+        scanExprForInputs(e.target);
+        e.posArgs.forEach((a) => scanExprForInputs(a));
+        Object.values(e.namedArgs).forEach((a) => scanExprForInputs(a));
+      } else if (e.kind === 'array') {
+        e.items.forEach((a) => scanExprForInputs(a));
+      }
+    };
     const evalLiteral = (e: Expr | undefined): Val => {
       if (!e) return null;
       if (e.kind === 'num') return e.val;
@@ -2413,9 +2474,10 @@ export function parsePineHeader(code: string): {
         if (isTop && s.kind === 'assign' && s.expr.kind === 'str') {
           strConsts[s.target] = s.expr.val;
         }
-        if (isTop && s.kind === 'assign' && s.expr.kind === 'call') {
-          const def = extractInputDef(s.target, s.expr, evalLiteral);
-          if (def) inputs.push(def);
+        if (isTop && s.kind === 'assign') {
+          scanExprForInputs(s.expr, s.target);
+        } else if (isTop && s.kind === 'expr') {
+          scanExprForInputs(s.expr);
         }
         if (s.kind === 'expr' || s.kind === 'assign' || s.kind === 'tupleAssign') {
           scanExprForAlerts(s.expr);
@@ -2773,8 +2835,55 @@ function supertrendArrays(candles: Candle[], factor: number, atrPeriod: number):
 }
 
 // ============================================================
-// Execution Engine
+// Execution Engine (with LRU cache for identical runs)
 // ============================================================
+
+const MAX_PINE_EXEC_CACHE = 16;
+interface PineExecCacheEntry {
+  key: string;
+  candlesRef: Candle[];
+  candlesLen: number;
+  firstTime: number;
+  lastTime: number;
+  lastOpen: number;
+  lastHigh: number;
+  lastLow: number;
+  lastClose: number;
+  lastVolume: number;
+  mtfSnapshot: { tf: string; ref: Candle[]; len: number; lastTime: number; lastClose: number }[];
+  result: PineExecutionResult;
+}
+const pineExecCache: PineExecCacheEntry[] = [];
+
+function buildMtfSnapshot(mtfCandles?: Record<string, Candle[]>) {
+  if (!mtfCandles) return [];
+  const keys = Object.keys(mtfCandles).sort();
+  return keys.map((tf) => {
+    const arr = mtfCandles[tf] ?? [];
+    const last = arr.length > 0 ? arr[arr.length - 1] : undefined;
+    return {
+      tf,
+      ref: arr,
+      len: arr.length,
+      lastTime: last ? last.time : 0,
+      lastClose: last ? last.close : 0,
+    };
+  });
+}
+
+function stableSerialize(obj: unknown): string {
+  if (!obj || typeof obj !== 'object') return '';
+  const rec = obj as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  let out = '';
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const v = rec[k];
+    if (v === undefined) continue;
+    out += `${k}=${String(v)};`;
+  }
+  return out;
+}
 
 export function executePineScript(
   code: string,
@@ -2783,6 +2892,78 @@ export function executePineScript(
   strategyOverrides?: StrategyBacktestOptions,
   context?: PineExecutionContext
 ): PineExecutionResult {
+  const cLen = candles.length;
+  const firstC = cLen > 0 ? candles[0] : undefined;
+  const lastC = cLen > 0 ? candles[cLen - 1] : undefined;
+  const fTime = firstC ? firstC.time : 0;
+  const lTime = lastC ? lastC.time : 0;
+  const lOpen = lastC ? lastC.open : 0;
+  const lHigh = lastC ? lastC.high : 0;
+  const lLow = lastC ? lastC.low : 0;
+  const lClose = lastC ? lastC.close : 0;
+  const lVol = lastC ? lastC.volume : 0;
+  const mtfSnapshot = buildMtfSnapshot(context?.mtfCandles);
+  const cacheKey = `${code}\0${stableSerialize(inputOverrides)}\0${stableSerialize(strategyOverrides)}\0${context?.symbol ?? ''}\0${context?.interval ?? ''}\0${context?.theme ?? ''}`;
+
+  for (let ci = pineExecCache.length - 1; ci >= 0; ci--) {
+    const entry = pineExecCache[ci];
+    if (
+      entry.key === cacheKey &&
+      entry.candlesRef === candles &&
+      entry.candlesLen === cLen &&
+      entry.firstTime === fTime &&
+      entry.lastTime === lTime &&
+      entry.lastOpen === lOpen &&
+      entry.lastHigh === lHigh &&
+      entry.lastLow === lLow &&
+      entry.lastClose === lClose &&
+      entry.lastVolume === lVol &&
+      entry.mtfSnapshot.length === mtfSnapshot.length
+    ) {
+      let mtfMatch = true;
+      for (let mi = 0; mi < mtfSnapshot.length; mi++) {
+        const a = entry.mtfSnapshot[mi];
+        const b = mtfSnapshot[mi];
+        if (a.tf !== b.tf || a.ref !== b.ref || a.len !== b.len || a.lastTime !== b.lastTime || a.lastClose !== b.lastClose) {
+          mtfMatch = false;
+          break;
+        }
+      }
+      if (mtfMatch) {
+        if (ci !== pineExecCache.length - 1) {
+          pineExecCache.splice(ci, 1);
+          pineExecCache.push(entry);
+        }
+        return entry.result;
+      }
+    }
+  }
+
+  const isInputCallName = (name: string) => name === 'input' || name.startsWith('input.');
+  const callSiteInputIds = new Map<Expr, string>();
+  const usedRuntimeInputIds = new Set<string>();
+  const allocRuntimeInputId = (callExpr: Expr, preferred?: string): string => {
+    const existing = callSiteInputIds.get(callExpr);
+    if (existing !== undefined) return existing;
+    let id: string;
+    if (preferred) {
+      if (!usedRuntimeInputIds.has(preferred)) {
+        id = preferred;
+      } else {
+        let seq = 2;
+        while (usedRuntimeInputIds.has(`${preferred}_${seq}`)) seq++;
+        id = `${preferred}_${seq}`;
+      }
+    } else {
+      let seq = inputs.length + 1;
+      while (usedRuntimeInputIds.has(`input_${seq}`)) seq++;
+      id = `input_${seq}`;
+    }
+    usedRuntimeInputIds.add(id);
+    callSiteInputIds.set(callExpr, id);
+    return id;
+  };
+
   const inputs: PineInputDef[] = [];
   const plots: PinePlotOutput[] = [];
   const hlines: PineHlineOutput[] = [];
@@ -2924,9 +3105,84 @@ export function executePineScript(
     };
 
     const importedLibs: Record<string, string> = {};
-    const userFuncs: Record<string, { params: string[]; body: Stmt[] }> = {};
+    interface RegisteredUserFunc {
+      params: string[];
+      body: Stmt[];
+      localNames: Set<string>;
+      isStateful: boolean;
+      simpleExpr: Expr | null;
+    }
+    const userFuncs: Record<string, RegisteredUserFunc> = {};
+    const exprHasStatefulOrIndex = (e: Expr): boolean => {
+      if (e.kind === 'index' || e.kind === 'methodCall') return true;
+      if (e.kind === 'call') {
+        if (
+          e.name.startsWith('ta.') ||
+          e.name.startsWith('strategy.') ||
+          e.name.startsWith('request.') ||
+          e.name.startsWith('line.') ||
+          e.name.startsWith('label.') ||
+          e.name.startsWith('box.') ||
+          e.name.startsWith('table.') ||
+          e.name.startsWith('array.') ||
+          e.name.startsWith('linefill.') ||
+          e.name === 'alert' ||
+          e.name === 'alertcondition' ||
+          e.name === 'plot' ||
+          e.name === 'plotshape' ||
+          e.name === 'plotchar' ||
+          e.name === 'hline' ||
+          e.name === 'fill' ||
+          e.name === 'bgcolor'
+        ) {
+          return true;
+        }
+        return (
+          e.posArgs.some(exprHasStatefulOrIndex) ||
+          Object.values(e.namedArgs).some(exprHasStatefulOrIndex)
+        );
+      }
+      if (e.kind === 'unary') return exprHasStatefulOrIndex(e.arg);
+      if (e.kind === 'binary') return exprHasStatefulOrIndex(e.left) || exprHasStatefulOrIndex(e.right);
+      if (e.kind === 'ternary') {
+        return (
+          exprHasStatefulOrIndex(e.cond) ||
+          exprHasStatefulOrIndex(e.thenE) ||
+          exprHasStatefulOrIndex(e.elseE)
+        );
+      }
+      if (e.kind === 'array') return e.items.some(exprHasStatefulOrIndex);
+      return false;
+    };
+    const registerUserFunc = (fnName: string, params: string[], body: Stmt[]) => {
+      const localNames = new Set<string>(params);
+      collectAssignedNames(body, localNames);
+      let isStateful = false;
+      for (const s of body) {
+        if (s.kind === 'if' || s.kind === 'forRange' || s.kind === 'forIn' || s.kind === 'switch') {
+          isStateful = true;
+          break;
+        }
+        if ((s.kind === 'assign' || s.kind === 'assignBlock') && (s.isVar || s.isReassign)) {
+          isStateful = true;
+          break;
+        }
+      }
+      let simpleExpr: Expr | null = null;
+      if (
+        !isStateful &&
+        body.length === 1 &&
+        body[0].kind === 'expr' &&
+        localNames.size === params.length &&
+        !exprHasStatefulOrIndex(body[0].expr)
+      ) {
+        simpleExpr = body[0].expr;
+      }
+      userFuncs[fnName] = { params, body, localNames, isStateful, simpleExpr };
+    };
     let activeScopePrefix = 'root';
     const varInitDone = new Set<string>();
+    const rootVarInitDone = new Set<Stmt>();
     const varTopLevelNames = new Set<string>();
     const callSiteStates = new Map<string, { locals: Record<string, Val[]>; lastBar: number }>();
     const taMemo = new Map<string, Val>();
@@ -3407,7 +3663,7 @@ export function executePineScript(
 
       // Inputs
       if (name.startsWith('input.') || name === 'input') {
-        const key = assignTarget || `input_${inputs.length + 1}`;
+        const key = allocRuntimeInputId(call, assignTarget);
         const evalLit = (e: Expr | undefined): Val => {
           if (!e) return null;
           if (e.kind === 'num' || e.kind === 'str' || e.kind === 'bool' || e.kind === 'color') return e.val;
@@ -4207,7 +4463,32 @@ export function executePineScript(
         };
         if (anySeries) {
           const arrs = evalVals.map((v) => asNumArray(v, curN));
-          return barIndices.map((_, i) => applyMath(arrs.map((a) => a[i])));
+          if (arrs.length === 1) {
+            const a = arrs[0];
+            const out = new Array<number>(curN);
+            if (mfn === 'abs') { for (let i = 0; i < curN; i++) out[i] = Math.abs(a[i]); return out; }
+            if (mfn === 'sqrt') { for (let i = 0; i < curN; i++) out[i] = a[i] >= 0 ? Math.sqrt(a[i]) : NaN; return out; }
+            if (mfn === 'log') { for (let i = 0; i < curN; i++) out[i] = a[i] > 0 ? Math.log(a[i]) : NaN; return out; }
+            if (mfn === 'round') { for (let i = 0; i < curN; i++) out[i] = Math.round(a[i]); return out; }
+            if (mfn === 'floor') { for (let i = 0; i < curN; i++) out[i] = Math.floor(a[i]); return out; }
+            if (mfn === 'ceil') { for (let i = 0; i < curN; i++) out[i] = Math.ceil(a[i]); return out; }
+            if (mfn === 'sign') { for (let i = 0; i < curN; i++) out[i] = Math.sign(a[i]); return out; }
+          } else if (arrs.length === 2) {
+            const a = arrs[0];
+            const b = arrs[1];
+            const out = new Array<number>(curN);
+            if (mfn === 'pow') { for (let i = 0; i < curN; i++) out[i] = Math.pow(a[i], b[i]); return out; }
+            if (mfn === 'max') { for (let i = 0; i < curN; i++) out[i] = Math.max(a[i], b[i]); return out; }
+            if (mfn === 'min') { for (let i = 0; i < curN; i++) out[i] = Math.min(a[i], b[i]); return out; }
+            if (mfn === 'avg') { for (let i = 0; i < curN; i++) out[i] = (a[i] + b[i]) * 0.5; return out; }
+          }
+          const out = new Array<number>(curN);
+          const tmp = new Array<number>(arrs.length);
+          for (let i = 0; i < curN; i++) {
+            for (let k = 0; k < arrs.length; k++) tmp[k] = arrs[k][i];
+            out[i] = applyMath(tmp);
+          }
+          return out;
         }
         return applyMath(evalVals.map((v) => toNum(v)));
       }
@@ -4215,17 +4496,40 @@ export function executePineScript(
       // User-defined function (supports single-line, multi-line & stateful `var` bodies with call-site persistence)
       if (name in userFuncs) {
         const uf = userFuncs[name];
-        const callSiteKey = `${activeScopePrefix}:${call.line}:${name}`;
-        const localNames = new Set<string>(uf.params);
-        collectAssignedNames(uf.body, localNames);
+        const localNames = uf.localNames;
 
-        const bodyIsStateful = (list: Stmt[]): boolean => {
-          for (const s of list) {
-            if (s.kind === 'if' || s.kind === 'forRange' || s.kind === 'forIn') return true;
-            if ((s.kind === 'assign' || s.kind === 'assignBlock') && (s.isVar || s.isReassign)) return true;
+        // Fast path for pure stateless single-expression user functions (e.g. window() => time >= start and time <= finish)
+        if (barIdx !== null && uf.simpleExpr) {
+          if (uf.params.length === 0) {
+            return evalExpr(uf.simpleExpr, barIdx);
           }
-          return false;
-        };
+          const paramCount = uf.params.length;
+          const argVals = new Array<Val>(paramCount);
+          for (let k = 0; k < paramCount; k++) {
+            const pn = uf.params[k];
+            const argExpr = pn in call.namedArgs ? call.namedArgs[pn] : call.posArgs[k];
+            argVals[k] = argExpr ? evalExpr(argExpr, barIdx) : null;
+          }
+          const savedHad = new Array<boolean>(paramCount);
+          const savedVal = new Array<Val>(paramCount);
+          for (let k = 0; k < paramCount; k++) {
+            const pn = uf.params[k];
+            savedHad[k] = pn in env;
+            savedVal[k] = env[pn];
+            env[pn] = argVals[k];
+          }
+          try {
+            return evalExpr(uf.simpleExpr, barIdx);
+          } finally {
+            for (let k = 0; k < paramCount; k++) {
+              const pn = uf.params[k];
+              if (savedHad[k]) env[pn] = savedVal[k];
+              else delete env[pn];
+            }
+          }
+        }
+
+        const callSiteKey = `${activeScopePrefix}:${call.line}:${name}`;
 
         const runUserFuncAtBar = (bIdx: number, argVals: Val[]): Val => {
           let state = callSiteStates.get(callSiteKey);
@@ -4294,7 +4598,7 @@ export function executePineScript(
         }
 
         // Vectorized top-level call: if body is stateful (var/if/for), run bar-by-bar and collect series/tuple
-        if (bodyIsStateful(uf.body) && curN > 0) {
+        if (uf.isStateful && curN > 0) {
           const argSeries = uf.params.map((pn, k) => {
             const argExpr = pn in call.namedArgs ? call.namedArgs[pn] : call.posArgs[k];
             return argExpr ? evalExpr(argExpr, null) : null;
@@ -5584,16 +5888,31 @@ export function executePineScript(
           return v;
         }
         case 'unary': {
-          const a = evalExpr(e.arg, barIdx);
+          const a = evalExpr(e.arg, barIdx, assignTarget);
           if (barIdx === null && isArraySeries(a)) {
             return a.map((x) => (e.op === 'not' ? !toBool(x) : e.op === '-' ? -toNum(x) : toNum(x)));
           }
           return e.op === 'not' ? !toBool(a) : e.op === '-' ? -toNum(a) : toNum(a);
         }
         case 'binary': {
-          const l = evalExpr(e.left, barIdx);
-          const r = evalExpr(e.right, barIdx);
-          if (barIdx === null && (isArraySeries(l) || isArraySeries(r))) {
+          if (barIdx !== null) {
+            if (e.op === 'and') {
+              const l = evalExpr(e.left, barIdx, assignTarget);
+              if (!toBool(l)) return false;
+              return toBool(evalExpr(e.right, barIdx, assignTarget));
+            }
+            if (e.op === 'or') {
+              const l = evalExpr(e.left, barIdx, assignTarget);
+              if (toBool(l)) return true;
+              return toBool(evalExpr(e.right, barIdx, assignTarget));
+            }
+            const l = evalExpr(e.left, barIdx, assignTarget);
+            const r = evalExpr(e.right, barIdx, assignTarget);
+            return evalBinaryScalar(e.op, l, r);
+          }
+          const l = evalExpr(e.left, null, assignTarget);
+          const r = evalExpr(e.right, null, assignTarget);
+          if (isArraySeries(l) || isArraySeries(r)) {
             const out = new Array<Val>(curN);
             for (let i = 0; i < curN; i++) {
               out[i] = evalBinaryScalar(e.op, getAt(l, i), getAt(r, i));
@@ -5605,12 +5924,12 @@ export function executePineScript(
         case 'ternary': {
           if (barIdx !== null) {
             return toBool(evalExpr(e.cond, barIdx))
-              ? evalExpr(e.thenE, barIdx)
-              : evalExpr(e.elseE, barIdx);
+              ? evalExpr(e.thenE, barIdx, assignTarget)
+              : evalExpr(e.elseE, barIdx, assignTarget);
           }
           const c = evalExpr(e.cond, null);
-          const t = evalExpr(e.thenE, null);
-          const f = evalExpr(e.elseE, null);
+          const t = evalExpr(e.thenE, null, assignTarget);
+          const f = evalExpr(e.elseE, null, assignTarget);
           if (isArraySeries(c) || isArraySeries(t) || isArraySeries(f)) {
             const out = new Array<Val>(curN);
             for (let i = 0; i < curN; i++) {
@@ -5878,7 +6197,7 @@ export function executePineScript(
           continue;
         }
         if (s.kind === 'funcDef') {
-          userFuncs[s.name] = { params: s.params, body: s.body };
+          registerUserFunc(s.name, s.params, s.body);
           continue;
         }
         if (s.kind === 'assign') {
@@ -6004,14 +6323,24 @@ export function executePineScript(
         if (!isArraySeries(env[s.target])) env[s.target] = new Array<Val>(curN).fill(null);
         const arr = env[s.target] as Val[];
         if (s.isVar) {
-          const vk = `${activeScopePrefix}:${s.line}:${s.target}`;
-          if (!varInitDone.has(vk)) {
-            const v = evalExpr(s.expr, i, s.target);
-            arr[i] = v;
-            varInitDone.add(vk);
-            if (activeScopePrefix === 'root') varTopLevelNames.add(s.target);
+          if (activeScopePrefix === 'root') {
+            if (!rootVarInitDone.has(s)) {
+              const v = evalExpr(s.expr, i, s.target);
+              arr[i] = v;
+              rootVarInitDone.add(s);
+              varTopLevelNames.add(s.target);
+            } else {
+              arr[i] = i > 0 ? arr[i - 1] : arr[i];
+            }
           } else {
-            arr[i] = i > 0 ? arr[i - 1] : arr[i];
+            const vk = `${activeScopePrefix}:${s.line}:${s.target}`;
+            if (!varInitDone.has(vk)) {
+              const v = evalExpr(s.expr, i, s.target);
+              arr[i] = v;
+              varInitDone.add(vk);
+            } else {
+              arr[i] = i > 0 ? arr[i - 1] : arr[i];
+            }
           }
         } else {
           arr[i] = evalExpr(s.expr, i, s.target);
@@ -6022,13 +6351,22 @@ export function executePineScript(
         if (!isArraySeries(env[s.target])) env[s.target] = new Array<Val>(curN).fill(null);
         const arr = env[s.target] as Val[];
         if (s.isVar) {
-          const vk = `${activeScopePrefix}:${s.line}:${s.target}`;
-          if (!varInitDone.has(vk)) {
-            arr[i] = evalStmtList([s.block], i);
-            varInitDone.add(vk);
-            if (activeScopePrefix === 'root') varTopLevelNames.add(s.target);
+          if (activeScopePrefix === 'root') {
+            if (!rootVarInitDone.has(s)) {
+              arr[i] = evalStmtList([s.block], i);
+              rootVarInitDone.add(s);
+              varTopLevelNames.add(s.target);
+            } else {
+              arr[i] = i > 0 ? arr[i - 1] : arr[i];
+            }
           } else {
-            arr[i] = i > 0 ? arr[i - 1] : arr[i];
+            const vk = `${activeScopePrefix}:${s.line}:${s.target}`;
+            if (!varInitDone.has(vk)) {
+              arr[i] = evalStmtList([s.block], i);
+              varInitDone.add(vk);
+            } else {
+              arr[i] = i > 0 ? arr[i - 1] : arr[i];
+            }
           }
         } else {
           arr[i] = evalStmtList([s.block], i);
@@ -6126,7 +6464,7 @@ export function executePineScript(
           continue;
         }
         if (s.kind === 'funcDef') {
-          userFuncs[s.name] = { params: s.params, body: s.body };
+          registerUserFunc(s.name, s.params, s.body);
           idx++;
           continue;
         }
@@ -6220,16 +6558,32 @@ export function executePineScript(
           }
           const names = new Set<string>();
           collectAssignedNames(block, names);
+          const declaredVarInBlock = new Set<string>();
+          for (const bs of block) {
+            if ((bs.kind === 'assign' || bs.kind === 'assignBlock') && bs.isVar) {
+              declaredVarInBlock.add(bs.target);
+            }
+          }
+          const carryVarNames: string[] = [];
           names.forEach((nm) => {
             if (!isArraySeries(env[nm])) {
               const initVal = nm in env ? env[nm] : null;
               env[nm] = new Array<Val>(N).fill(initVal);
+            }
+            if (varTopLevelNames.has(nm) && !declaredVarInBlock.has(nm)) {
+              carryVarNames.push(nm);
             }
           });
           const hasStratOrders = stmtHasStrategyOrderCalls(block);
           if (hasStratOrders) inStrategyBarLoop = true;
           try {
             for (let i = 0; i < N; i++) {
+              if (i > 0 && carryVarNames.length > 0) {
+                for (let ci = 0; ci < carryVarNames.length; ci++) {
+                  const arr = env[carryVarNames[ci]];
+                  if (isArraySeries(arr)) arr[i] = arr[i - 1];
+                }
+              }
               if (hasStratOrders) currentStratBarIdx = i;
               const afterTo = hasStratOrders && isAfterStratWindow(i);
               if (hasStratOrders && !afterTo && stratPos) {
@@ -6411,13 +6765,35 @@ export function executePineScript(
       'alertcondition',
     ]);
 
+    const exprHasInputCall = (e: Expr | undefined): boolean => {
+      if (!e) return false;
+      if (e.kind === 'call') {
+        if (isInputCallName(e.name)) return true;
+        return e.posArgs.some(exprHasInputCall) || Object.values(e.namedArgs).some(exprHasInputCall);
+      }
+      if (e.kind === 'ternary') {
+        return exprHasInputCall(e.cond) || exprHasInputCall(e.thenE) || exprHasInputCall(e.elseE);
+      }
+      if (e.kind === 'binary') return exprHasInputCall(e.left) || exprHasInputCall(e.right);
+      if (e.kind === 'unary') return exprHasInputCall(e.arg);
+      if (e.kind === 'index') return exprHasInputCall(e.target) || exprHasInputCall(e.offset);
+      if (e.kind === 'methodCall') {
+        return exprHasInputCall(e.target) || e.posArgs.some(exprHasInputCall) || Object.values(e.namedArgs).some(exprHasInputCall);
+      }
+      if (e.kind === 'array') return e.items.some(exprHasInputCall);
+      return false;
+    };
+
     const isPrePassStmt = (s: Stmt): boolean => {
       if (s.kind === 'import' || s.kind === 'funcDef') return true;
       if (s.kind === 'expr' && s.expr.kind === 'call') {
         return ['indicator', 'study', 'strategy'].includes(s.expr.name);
       }
-      if (s.kind === 'assign' && s.expr.kind === 'call') {
-        return s.expr.name.startsWith('input.') || s.expr.name === 'input' || s.expr.name === 'request.security' || s.expr.name === 'security';
+      if (s.kind === 'assign') {
+        if (s.expr.kind === 'call' && (isInputCallName(s.expr.name) || s.expr.name === 'request.security' || s.expr.name === 'security')) {
+          return true;
+        }
+        return exprHasInputCall(s.expr);
       }
       if (s.kind === 'tupleAssign' && s.expr.kind === 'call') {
         return s.expr.name === 'request.security' || s.expr.name === 'security';
@@ -6434,7 +6810,7 @@ export function executePineScript(
         if (s.kind === 'import') {
           importedLibs[s.alias] = `${s.owner}/${s.library}`;
         } else if (s.kind === 'funcDef') {
-          userFuncs[s.name] = { params: s.params, body: s.body };
+          registerUserFunc(s.name, s.params, s.body);
         } else if (isPrePassStmt(s)) {
           if (s.kind === 'assign') {
             env[s.target] = evalExpr(s.expr, null, s.target);
@@ -6568,7 +6944,7 @@ export function executePineScript(
       }
     });
 
-    return {
+    const result: PineExecutionResult = {
       ok: true,
       title,
       shortTitle: shortTitle || title,
@@ -6595,6 +6971,26 @@ export function executePineScript(
       strategySummary,
       strategyReport,
     };
+
+    pineExecCache.push({
+      key: cacheKey,
+      candlesRef: candles,
+      candlesLen: cLen,
+      firstTime: fTime,
+      lastTime: lTime,
+      lastOpen: lOpen,
+      lastHigh: lHigh,
+      lastLow: lLow,
+      lastClose: lClose,
+      lastVolume: lVol,
+      mtfSnapshot,
+      result,
+    });
+    if (pineExecCache.length > MAX_PINE_EXEC_CACHE) {
+      pineExecCache.shift();
+    }
+
+    return result;
   } catch (err) {
     if (err instanceof PineError) {
       return emptyErr(err.message, err.line);

@@ -178,6 +178,7 @@ export const IndicatorSettingsModal: React.FC = () => {
     bbMult: 2,
   });
   const [pineInputs, setPineInputs] = useState<Record<string, number | boolean | string>>({});
+  const [pineNumDrafts, setPineNumDrafts] = useState<Record<string, string>>({});
   const [plotStyles, setPlotStyles] = useState<Record<string, IndicatorPlotStyleConfig>>({});
   const [graphicObjects, setGraphicObjects] = useState<IndicatorGraphicObjectsConfig>({});
   const [precision, setPrecision] = useState<'default' | number>('default');
@@ -267,7 +268,10 @@ export const IndicatorSettingsModal: React.FC = () => {
     } else {
       setPineInputs({});
     }
+    setPineNumDrafts({});
   }, [indicator]);
+
+  const isStyleTab = activeTab === 'style';
 
   const styleModel = useMemo(() => {
     if (!indicator || !pane) {
@@ -290,6 +294,15 @@ export const IndicatorSettingsModal: React.FC = () => {
       };
     }
     if (isPine && effectivePineCode) {
+      if (!isStyleTab) {
+        return {
+          plotSlots: [],
+          shapeSlots: [],
+          fillSlots: [],
+          hasTables: /\btable\.new\b/.test(effectivePineCode),
+          isStrategy: Boolean(pineMeta?.isStrategy),
+        };
+      }
       const candles = getSymbolCandles(pane.symbol, pane.interval)?.candles ?? [];
       const reqTfs = extractRequestedTimeframes(effectivePineCode, pineInputs);
       const mtfCandles: Record<string, Candle[]> = {};
@@ -350,7 +363,7 @@ export const IndicatorSettingsModal: React.FC = () => {
       hasTables: false,
       isStrategy: indicator.type.startsWith('STRAT_'),
     };
-  }, [indicator, pane, isPine, effectivePineCode, pineInputs, pineMeta?.isStrategy, params, source, offset, smoothing]);
+  }, [indicator, pane, isPine, isStyleTab, effectivePineCode, pineInputs, pineMeta?.isStrategy, params, source, offset, smoothing]);
   const styleSlots = styleModel.plotSlots;
 
   if (!editingIndicator || !pane || !indicator) return null;
@@ -384,8 +397,9 @@ export const IndicatorSettingsModal: React.FC = () => {
       if (pineMeta) {
         for (const inp of pineMeta.inputs) {
           if (inp.type === 'int' || inp.type === 'float') {
-            let num = Number(clampedPineInputs[inp.id]);
-            if (!Number.isFinite(num)) num = Number(inp.defaultValue);
+            const draftRaw = pineNumDrafts[inp.id];
+            const parsed = draftRaw !== undefined && draftRaw.trim() !== '' ? Number(draftRaw) : Number(clampedPineInputs[inp.id]);
+            let num = Number.isFinite(parsed) ? parsed : Number(inp.defaultValue);
             if (inp.minval !== undefined && num < inp.minval) num = inp.minval;
             if (inp.maxval !== undefined && num > inp.maxval) num = inp.maxval;
             clampedPineInputs[inp.id] = inp.type === 'int' ? Math.round(num) : num;
@@ -531,14 +545,28 @@ export const IndicatorSettingsModal: React.FC = () => {
           step={inp.step ?? (inp.type === 'int' ? 1 : 'any')}
           min={inp.minval}
           max={inp.maxval}
-          value={Number(val)}
-          onChange={(e) =>
-            setPineInputs((prev) => ({
-              ...prev,
-              [inp.id]:
-                inp.type === 'int' ? Math.round(Number(e.target.value)) : Number(e.target.value),
-            }))
-          }
+          value={pineNumDrafts[inp.id] ?? String(val)}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setPineNumDrafts((prev) => ({ ...prev, [inp.id]: raw }));
+            if (raw.trim() !== '') {
+              const parsed = Number(raw);
+              if (Number.isFinite(parsed)) {
+                setPineInputs((prev) => ({
+                  ...prev,
+                  [inp.id]: inp.type === 'int' ? Math.round(parsed) : parsed,
+                }));
+              }
+            }
+          }}
+          onBlur={() => {
+            setPineNumDrafts((prev) => {
+              if (!(inp.id in prev)) return prev;
+              const next = { ...prev };
+              delete next[inp.id];
+              return next;
+            });
+          }}
           className={`${inputCls} w-[138px] tabular-nums`}
           style={inputBoxStyle}
         />
@@ -656,14 +684,28 @@ export const IndicatorSettingsModal: React.FC = () => {
           step={inp.step ?? (inp.type === 'int' ? 1 : 'any')}
           min={inp.minval}
           max={inp.maxval}
-          value={Number(val)}
-          onChange={(e) =>
-            setPineInputs((prev) => ({
-              ...prev,
-              [inp.id]:
-                inp.type === 'int' ? Math.round(Number(e.target.value)) : Number(e.target.value),
-            }))
-          }
+          value={pineNumDrafts[inp.id] ?? String(val)}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setPineNumDrafts((prev) => ({ ...prev, [inp.id]: raw }));
+            if (raw.trim() !== '') {
+              const parsed = Number(raw);
+              if (Number.isFinite(parsed)) {
+                setPineInputs((prev) => ({
+                  ...prev,
+                  [inp.id]: inp.type === 'int' ? Math.round(parsed) : parsed,
+                }));
+              }
+            }
+          }}
+          onBlur={() => {
+            setPineNumDrafts((prev) => {
+              if (!(inp.id in prev)) return prev;
+              const next = { ...prev };
+              delete next[inp.id];
+              return next;
+            });
+          }}
           className={`${inputCls} w-[88px] tabular-nums`}
           style={inputBoxStyle}
         />
@@ -1638,6 +1680,7 @@ export const IndicatorSettingsModal: React.FC = () => {
                   type="button"
                   onClick={() => {
                     resetIndicatorSettings(pane.id, indicator.id);
+                    setPineNumDrafts({});
                     setDefaultsMenuOpen(false);
                     setEditingIndicator(null);
                   }}

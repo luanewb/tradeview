@@ -187,7 +187,7 @@ export function formatCountdownVi(targetSec: number, nowSec: number): { text: st
   return { text: `Còn ${Math.max(1, mins)}p`, isBlackout: false, isPast: false };
 }
 
-export const FtmoCalendarOverlay: React.FC<FtmoCalendarOverlayProps> = ({
+export const FtmoCalendarOverlay = React.memo<FtmoCalendarOverlayProps>(({
   chart,
   candlesRef,
   events,
@@ -485,4 +485,4 @@ export const FtmoCalendarOverlay: React.FC<FtmoCalendarOverlayProps> = ({
       })()}
     </div>
   );
-};
+});

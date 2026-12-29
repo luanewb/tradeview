@@ -84,6 +84,17 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
       const barSpacing = Number(timeScale.options().barSpacing) || 7;
       const halfBar = Math.max(2, Math.min(8, barSpacing * 0.38));
 
+      const visRange = timeScale.getVisibleRange();
+      const visFrom =
+        visRange && typeof visRange.from === 'number' && Number.isFinite(visRange.from)
+          ? visRange.from
+          : null;
+      const visTo =
+        visRange && typeof visRange.to === 'number' && Number.isFinite(visRange.to)
+          ? visRange.to
+          : null;
+      const hasVis = visFrom !== null && visTo !== null;
+
       ctx.save();
       ctx.lineWidth = this.lineWidth;
       ctx.lineCap = 'round';
@@ -92,13 +103,64 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
       else if (this.lineStyle === 'dotted') ctx.setLineDash([2, 3]);
       else ctx.setLineDash([]);
 
-      for (const seg of this.segments) {
+      let segStart = 0;
+      if (hasVis) {
+        let lo = 0;
+        let hi = this.segments.length - 1;
+        segStart = this.segments.length;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const s = this.segments[mid];
+          if (s.length > 0 && s[s.length - 1].time >= visFrom) {
+            segStart = mid;
+            hi = mid - 1;
+          } else {
+            lo = mid + 1;
+          }
+        }
+      }
+
+      for (let si = segStart; si < this.segments.length; si++) {
+        const seg = this.segments[si];
         if (seg.length === 0) continue;
+        if (hasVis && seg[0].time > visTo) break;
+
+        let pStart = 0;
+        let pEnd = seg.length - 1;
+        if (hasVis) {
+          let lo = 0;
+          let hi = seg.length - 1;
+          let first = seg.length - 1;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (seg[mid].time >= visFrom) {
+              first = mid;
+              hi = mid - 1;
+            } else {
+              lo = mid + 1;
+            }
+          }
+          lo = first;
+          hi = seg.length - 1;
+          let last = first;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            if (seg[mid].time <= visTo) {
+              last = mid;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          pStart = Math.max(0, first - 1);
+          pEnd = Math.min(seg.length - 1, last + 1);
+        }
 
         const pts: { x: number; y: number; color: string }[] = [];
         let minX = Infinity;
         let maxX = -Infinity;
-        for (const p of seg) {
+        for (let pi = pStart; pi <= pEnd; pi++) {
+          const p = seg[pi];
           const xRaw = timeScale.timeToCoordinate(p.time as Time);
           const yRaw = series.priceToCoordinate(p.value);
           if (xRaw === null || yRaw === null) continue;

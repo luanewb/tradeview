@@ -170,6 +170,68 @@ function drawHaloText(
   ctx.restore();
 }
 
+function isSortedByTime<T extends { time: number }>(arr: T[]): boolean {
+  for (let i = 1; i < arr.length; i++) {
+    if (arr[i].time < arr[i - 1].time) return false;
+  }
+  return true;
+}
+
+function normalizeOverlaysData(data: StrategyOverlaysData): StrategyOverlaysData {
+  let shapesChanged = false;
+  const shapes = data.shapes.map((sh) => {
+    if (isSortedByTime(sh.points)) return sh;
+    shapesChanged = true;
+    return { ...sh, points: [...sh.points].sort((a, b) => a.time - b.time) };
+  });
+  let groupsChanged = false;
+  const tradeGroups = data.tradeGroups.map((g) => {
+    if (isSortedByTime(g.markers)) return g;
+    groupsChanged = true;
+    return { ...g, markers: [...g.markers].sort((a, b) => a.time - b.time) };
+  });
+  if (!shapesChanged && !groupsChanged) return data;
+  return { ...data, shapes, tradeGroups };
+}
+
+function findTimeSlice<T extends { time: number }>(
+  arr: T[],
+  visFrom: number | null,
+  visTo: number | null,
+  pad: number
+): [number, number] {
+  const n = arr.length;
+  if (n === 0) return [0, -1];
+  if (visFrom === null || visTo === null) return [0, n - 1];
+  let lo = 0;
+  let hi = n - 1;
+  let first = n;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid].time >= visFrom) {
+      first = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (first >= n) return [0, -1];
+  lo = first;
+  hi = n - 1;
+  let last = first - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid].time <= visTo) {
+      last = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (last < first) return [0, -1];
+  return [Math.max(0, first - pad), Math.min(n - 1, last + pad)];
+}
+
 export class StrategyOverlaysPrimitive implements ISeriesPrimitive<Time> {
   private chart: IChartApi | null = null;
   private series: ISeriesApi<SeriesType> | null = null;
@@ -178,7 +240,7 @@ export class StrategyOverlaysPrimitive implements ISeriesPrimitive<Time> {
   private paneView: IPrimitivePaneView;
 
   constructor(data: StrategyOverlaysData) {
-    this.data = data;
+    this.data = normalizeOverlaysData(data);
     this.paneView = {
       zOrder: (): PrimitivePaneViewZOrder => 'top',
       renderer: (): IPrimitivePaneRenderer => ({
@@ -200,7 +262,7 @@ export class StrategyOverlaysPrimitive implements ISeriesPrimitive<Time> {
   }
 
   updateData(data: StrategyOverlaysData): void {
-    this.data = data;
+    this.data = normalizeOverlaysData(data);
     this.requestUpdate?.();
   }
 
@@ -233,6 +295,16 @@ export class StrategyOverlaysPrimitive implements ISeriesPrimitive<Time> {
       const labelColor = theme === 'dark' ? '#D1D4DC' : '#131722';
       const haloColor =
         theme === 'dark' ? 'rgba(19, 23, 34, 0.88)' : 'rgba(255, 255, 255, 0.90)';
+
+      const visRange = timeScale.getVisibleRange();
+      const visFrom =
+        visRange && typeof visRange.from === 'number' && Number.isFinite(visRange.from)
+          ? visRange.from
+          : null;
+      const visTo =
+        visRange && typeof visRange.to === 'number' && Number.isFinite(visRange.to)
+          ? visRange.to
+          : null;
 
       // Per-bar vertical stacking cursors (grow away from candle)
       const aboveY = new Map<number, number>();
@@ -284,7 +356,9 @@ export class StrategyOverlaysPrimitive implements ISeriesPrimitive<Time> {
         const isLabelDown = sNorm === 'labeldown';
         const hasText = shape.text.length > 0;
 
-        for (const pt of shape.points) {
+        const [ptStart, ptEnd] = findTimeSlice(shape.points, visFrom, visTo, 3);
+        for (let pi = ptStart; pi <= ptEnd; pi++) {
+          const pt = shape.points[pi];
           const xRaw = timeScale.timeToCoordinate(pt.time as Time);
           if (xRaw === null) continue;
           const x = Number(xRaw);
@@ -487,32 +561,34 @@ export class StrategyOverlaysPrimitive implements ISeriesPrimitive<Time> {
         if (group.markers.length === 0) continue;
 
         // Group markers by bar time so closes render closer to the candle than entries
-        const byTime = new Map<number, PineTradeMarker[]>();
-        for (const m of group.markers) {
-          const xRaw = timeScale.timeToCoordinate(m.time as Time);
-          if (xRaw === null) continue;
-          const x = Number(xRaw);
-          if (!Number.isFinite(x) || x < -80 || x > w + 80) continue;
-          let list = byTime.get(m.time);
-          if (!list) {
-            list = [];
-            byTime.set(m.time, list);
+        const byTime = new Map<number, { x: number; items: PineTradeMarker[] }>();
+        const [mStart, mEnd] = findTimeSlice(group.markers, visFrom, visTo, 3);
+        for (let mi = mStart; mi <= mEnd; mi++) {
+          const m = group.markers[mi];
+          let bucket = byTime.get(m.time);
+          if (!bucket) {
+            const xRaw = timeScale.timeToCoordinate(m.time as Time);
+            if (xRaw === null) continue;
+            const x = Number(xRaw);
+            if (!Number.isFinite(x) || x < -80 || x > w + 80) continue;
+            bucket = { x, items: [] };
+            byTime.set(m.time, bucket);
           }
-          list.push(m);
+          bucket.items.push(m);
         }
 
-        byTime.forEach((barMarkers, time) => {
-          const xRaw = timeScale.timeToCoordinate(time as Time);
-          if (xRaw === null) return;
-          const x = Number(xRaw);
-          if (!Number.isFinite(x)) return;
-
+        byTime.forEach((bucket, time) => {
+          const x = bucket.x;
+          const barMarkers = bucket.items;
           // Sort closes before entries so close stays closer to the candle
-          const ordered = [...barMarkers].sort((a, b) => {
-            const aClose = a.kind === 'close_long' || a.kind === 'close_short' ? 0 : 1;
-            const bClose = b.kind === 'close_long' || b.kind === 'close_short' ? 0 : 1;
-            return aClose - bClose;
-          });
+          const ordered =
+            barMarkers.length <= 1
+              ? barMarkers
+              : [...barMarkers].sort((a, b) => {
+                  const aClose = a.kind === 'close_long' || a.kind === 'close_short' ? 0 : 1;
+                  const bClose = b.kind === 'close_long' || b.kind === 'close_short' ? 0 : 1;
+                  return aClose - bClose;
+                });
 
           for (const m of ordered) {
             const isClose = m.kind === 'close_long' || m.kind === 'close_short';

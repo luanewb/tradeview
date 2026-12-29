@@ -391,6 +391,119 @@ function computeRestoredLogicalRange(
   return null;
 }
 
+interface PineTablesOverlayProps {
+  pineTables: { indicatorId: string; table: PineTableOutput }[];
+  rightInset: number;
+  bottomInset: number;
+}
+
+const PineTablesOverlay = React.memo<PineTablesOverlayProps>(
+  ({ pineTables, rightInset, bottomInset }) => {
+    if (pineTables.length === 0) return null;
+    const safeRight = (rightInset || 56) + 12;
+    const safeBottom = (bottomInset || 26) + 12;
+
+    const fontSizeFor = (sz?: string): string => {
+      switch (sz) {
+        case 'size.tiny':
+          return '9.5px';
+        case 'size.small':
+          return '11px';
+        case 'size.normal':
+          return '12px';
+        case 'size.large':
+          return '14px';
+        case 'size.huge':
+          return '16px';
+        default:
+          return '11px';
+      }
+    };
+    const alignFor = (al?: string): React.CSSProperties['textAlign'] => {
+      if (al === 'text.align_center') return 'center';
+      if (al === 'text.align_right') return 'right';
+      return 'left';
+    };
+
+    return (
+      <>
+        {pineTables.map(({ indicatorId, table }, ti) => {
+          const pos = (table.position || 'position.top_right').replace('position.', '');
+          const isTop = pos.startsWith('top_');
+          const isMid = pos.startsWith('middle_');
+          const isLeft = pos.endsWith('_left');
+          const isCenter = pos.endsWith('_center');
+          const posStyle: React.CSSProperties = {};
+          if (isTop) posStyle.top = '8px';
+          else if (isMid) posStyle.top = '50%';
+          else posStyle.bottom = `${safeBottom}px`;
+
+          if (isLeft) posStyle.left = '8px';
+          else if (isCenter) posStyle.left = '50%';
+          else posStyle.right = `${safeRight}px`;
+
+          if (isMid && isCenter) posStyle.transform = 'translate(-50%, -50%)';
+          else if (isMid) posStyle.transform = 'translateY(-50%)';
+          else if (isCenter) posStyle.transform = 'translateX(-50%)';
+
+          const cellMap = new Map(table.cells.map((c) => [`${c.row}:${c.col}`, c]));
+          const borderCol = table.borderColor || 'rgba(120, 123, 134, 0.55)';
+          const borderW =
+            table.borderWidth !== undefined ? Math.max(0, Math.min(3, table.borderWidth)) : 1;
+
+          return (
+            <div
+              key={`pine-table-${indicatorId}-${table.id}-${ti}`}
+              className="pointer-events-none absolute z-10 overflow-hidden rounded"
+              style={{
+                ...posStyle,
+                backgroundColor: table.bgcolor || 'rgba(19, 23, 34, 0.85)',
+                border:
+                  (table.frameWidth ?? borderW) > 0
+                    ? `${table.frameWidth ?? borderW}px solid ${table.frameColor || borderCol}`
+                    : undefined,
+              }}
+            >
+              <table className="border-collapse">
+                <tbody>
+                  {Array.from({ length: table.rows }, (_, r) => {
+                    const hasRowCell = Array.from({ length: table.columns }, (_, c) =>
+                      cellMap.has(`${r}:${c}`)
+                    ).some(Boolean);
+                    if (!hasRowCell) return null;
+                    return (
+                      <tr key={r}>
+                        {Array.from({ length: table.columns }, (_, c) => {
+                          const cell = cellMap.get(`${r}:${c}`);
+                          return (
+                            <td
+                              key={c}
+                              className="whitespace-nowrap px-2 py-0.5 leading-tight"
+                              style={{
+                                backgroundColor: cell?.bgcolor,
+                                color: cell?.textColor || '#E0E3EB',
+                                fontSize: fontSizeFor(cell?.textSize),
+                                textAlign: alignFor(cell?.textHalign),
+                                border: borderW > 0 ? `${borderW}px solid ${borderCol}` : undefined,
+                              }}
+                            >
+                              {cell?.text ?? ''}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          );
+        })}
+      </>
+    );
+  }
+);
+
 export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
   ({ pane, isActive, showActiveBorder }, ref) => {
     const isAdmin = useAuthStore((s) => isAdminUser(s.user));
@@ -604,6 +717,16 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const [openMoreIndId, setOpenMoreIndId] = useState<string | null>(null);
     const [mobileLegendExpanded, setMobileLegendExpanded] = useState(false);
     const lastTouchDrawingSelectTsRef = useRef(0);
+    const isActiveRef = useRef(isActive);
+    isActiveRef.current = isActive;
+
+    const handleActivatePane = useCallback(() => {
+      if (!isActiveRef.current) setActivePaneId(pane.id);
+    }, [pane.id, setActivePaneId]);
+
+    const handleTouchDrawingSelect = useCallback(() => {
+      lastTouchDrawingSelectTsRef.current = Date.now();
+    }, []);
 
     const paintOhlcDom = useCallback((c: Candle | null) => {
       if (!c) return;
@@ -3721,9 +3844,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             chartStyle={pane.style}
             theme={theme}
             livePrice={livePrice}
-            onActivatePane={() => {
-              if (!isActive) setActivePaneId(pane.id);
-            }}
+            onActivatePane={handleActivatePane}
           />
 
           {/* Canvas2D Drawing Interaction Controller (rendering runs inside Lightweight Charts primitive) */}
@@ -3740,12 +3861,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             effectiveTimezone={effectiveTimezone}
             width={pane0Size.width}
             height={pane0Size.height}
-            onActivatePane={() => {
-              if (!isActive) setActivePaneId(pane.id);
-            }}
-            onTouchDrawingSelect={() => {
-              lastTouchDrawingSelectTsRef.current = Date.now();
-            }}
+            onActivatePane={handleActivatePane}
+            onTouchDrawingSelect={handleTouchDrawingSelect}
           />
 
           {/* FTMO Restricted Economic Events Overlay (Forex & Gold/XAU only) */}
@@ -4027,100 +4144,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             );
           })}
 
-          {pineTables.map(({ indicatorId, table }, ti) => {
-            const pos = (table.position || 'position.top_right').replace('position.', '');
-            const isTop = pos.startsWith('top_');
-            const isMid = pos.startsWith('middle_');
-            const isLeft = pos.endsWith('_left');
-            const isCenter = pos.endsWith('_center');
-            const safeRight = (chartInsets.right || 56) + 12;
-            const safeBottom = (chartInsets.bottom || 26) + 12;
-            const posStyle: React.CSSProperties = {};
-            if (isTop) posStyle.top = '8px';
-            else if (isMid) posStyle.top = '50%';
-            else posStyle.bottom = `${safeBottom}px`;
-
-            if (isLeft) posStyle.left = '8px';
-            else if (isCenter) posStyle.left = '50%';
-            else posStyle.right = `${safeRight}px`;
-
-            if (isMid && isCenter) posStyle.transform = 'translate(-50%, -50%)';
-            else if (isMid) posStyle.transform = 'translateY(-50%)';
-            else if (isCenter) posStyle.transform = 'translateX(-50%)';
-
-            const cellMap = new Map(table.cells.map((c) => [`${c.row}:${c.col}`, c]));
-            const fontSizeFor = (sz?: string): string => {
-              switch (sz) {
-                case 'size.tiny':
-                  return '9.5px';
-                case 'size.small':
-                  return '11px';
-                case 'size.normal':
-                  return '12px';
-                case 'size.large':
-                  return '14px';
-                case 'size.huge':
-                  return '16px';
-                default:
-                  return '11px';
-              }
-            };
-            const alignFor = (al?: string): React.CSSProperties['textAlign'] => {
-              if (al === 'text.align_center') return 'center';
-              if (al === 'text.align_right') return 'right';
-              return 'left';
-            };
-            const borderCol = table.borderColor || 'rgba(120, 123, 134, 0.55)';
-            const borderW = table.borderWidth !== undefined ? Math.max(0, Math.min(3, table.borderWidth)) : 1;
-
-            return (
-              <div
-                key={`pine-table-${indicatorId}-${table.id}-${ti}`}
-                className="pointer-events-none absolute z-10 overflow-hidden rounded"
-                style={{
-                  ...posStyle,
-                  backgroundColor: table.bgcolor || 'rgba(19, 23, 34, 0.85)',
-                  border:
-                    (table.frameWidth ?? borderW) > 0
-                      ? `${table.frameWidth ?? borderW}px solid ${table.frameColor || borderCol}`
-                      : undefined,
-                }}
-              >
-                <table className="border-collapse">
-                  <tbody>
-                    {Array.from({ length: table.rows }, (_, r) => {
-                      const hasRowCell = Array.from({ length: table.columns }, (_, c) =>
-                        cellMap.has(`${r}:${c}`)
-                      ).some(Boolean);
-                      if (!hasRowCell) return null;
-                      return (
-                        <tr key={r}>
-                          {Array.from({ length: table.columns }, (_, c) => {
-                            const cell = cellMap.get(`${r}:${c}`);
-                            return (
-                              <td
-                                key={c}
-                                className="whitespace-nowrap px-2 py-0.5 leading-tight"
-                                style={{
-                                  backgroundColor: cell?.bgcolor,
-                                  color: cell?.textColor || '#E0E3EB',
-                                  fontSize: fontSizeFor(cell?.textSize),
-                                  textAlign: alignFor(cell?.textHalign),
-                                  border: borderW > 0 ? `${borderW}px solid ${borderCol}` : undefined,
-                                }}
-                              >
-                                {cell?.text ?? ''}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            );
-          })}
+          <PineTablesOverlay
+            pineTables={pineTables}
+            rightInset={chartInsets.right}
+            bottomInset={chartInsets.bottom}
+          />
 
           {prevClose !== null && paneIsDemo && (
             <div

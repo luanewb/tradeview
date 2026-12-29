@@ -88,16 +88,43 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
   private series: ISeriesApi<SeriesType> | null = null;
   private requestUpdate: (() => void) | null = null;
   private data: PineDrawingsData;
+  private medianStepSec = 60;
+  private lineMap = new Map<string, PineLineOutput>();
   private paneView: IPrimitivePaneView;
 
   constructor(data: PineDrawingsData) {
     this.data = data;
+    this.rebuildCache(data);
     this.paneView = {
       zOrder: (): PrimitivePaneViewZOrder => 'normal',
       renderer: (): IPrimitivePaneRenderer => ({
         draw: (target: CanvasRenderTarget) => this.draw(target),
       }),
     };
+  }
+
+  private rebuildCache(data: PineDrawingsData): void {
+    const { candles, lines } = data;
+    let step = 60;
+    const n = candles.length;
+    if (n >= 2) {
+      const diffs: number[] = [];
+      const limit = Math.min(n - 1, 40);
+      for (let i = 1; i <= limit; i++) {
+        const d = candles[i].time - candles[i - 1].time;
+        if (d > 0) diffs.push(d);
+      }
+      if (diffs.length > 0) {
+        diffs.sort((a, b) => a - b);
+        step = diffs[Math.floor(diffs.length / 2)];
+      }
+    }
+    this.medianStepSec = step;
+    const map = new Map<string, PineLineOutput>();
+    for (let i = 0; i < lines.length; i++) {
+      map.set(lines[i].id, lines[i]);
+    }
+    this.lineMap = map;
   }
 
   attached(param: SeriesAttachedParameter<Time>): void {
@@ -114,6 +141,7 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
 
   updateData(data: PineDrawingsData): void {
     this.data = data;
+    this.rebuildCache(data);
     this.requestUpdate?.();
   }
 
@@ -138,20 +166,8 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
     const lastIdx = n - 1;
     const firstTime = candles[0].time;
     const lastTime = candles[lastIdx].time;
-
-    let medianStepSec = 60;
-    if (n >= 2) {
-      const diffs: number[] = [];
-      const limit = Math.min(n - 1, 40);
-      for (let i = 1; i <= limit; i++) {
-        const d = candles[i].time - candles[i - 1].time;
-        if (d > 0) diffs.push(d);
-      }
-      if (diffs.length > 0) {
-        diffs.sort((a, b) => a - b);
-        medianStepSec = diffs[Math.floor(diffs.length / 2)];
-      }
-    }
+    const medianStepSec = this.medianStepSec;
+    const lineMap = this.lineMap;
 
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       const w = mediaSize.width;
@@ -220,9 +236,6 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
         const c = series.priceToCoordinate(y);
         return c !== null && Number.isFinite(Number(c)) ? Number(c) : null;
       };
-
-      const lineMap = new Map<string, PineLineOutput>();
-      for (const ln of lines) lineMap.set(ln.id, ln);
 
       const computeLineCoords = (ln: PineLineOutput): { x1: number; y1: number; x2: number; y2: number } | null => {
         let x1 = xToCoord(ln.x1, ln.xloc);
