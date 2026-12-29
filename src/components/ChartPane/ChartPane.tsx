@@ -4698,8 +4698,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       // Debounce WS subscription slightly so rapid arrow-key browsing doesn't thrash sockets
       wsTimer = window.setTimeout(() => {
         if (cancelled) return;
-        unsubWs = klineWS.subscribe(pane.symbol, pane.interval, (liveCandle, isClosed) => {
-          if (cancelled || !mainSeriesRef.current || candlesRef.current.length === 0 || isDemoRef.current) return;
+        unsubWs = klineWS.subscribe(pane.symbol, pane.interval, (liveCandle, isClosed, isDemoTick) => {
+          if (cancelled || !mainSeriesRef.current || candlesRef.current.length === 0 || isDemoRef.current || isDemoTick) return;
           const arr = candlesRef.current;
           const last = arr[arr.length - 1];
           if (liveCandle.time < last.time) return;

@@ -330,8 +330,8 @@ export const App: React.FC = () => {
         setSymbolCandles(sym, candles, tf);
       });
 
-      const unsub = klineWS.subscribe(sym, tf, (liveCandle) => {
-        if (cancelled || candles.length === 0) return;
+      const unsub = klineWS.subscribe(sym, tf, (liveCandle, _isClosed, isDemoTick) => {
+        if (cancelled || candles.length === 0 || isDemoTick) return;
         const last = candles[candles.length - 1];
         if (liveCandle.time < last.time) return;
         const isBarClose = liveCandle.time > last.time;

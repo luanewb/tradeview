@@ -2803,7 +2803,7 @@ export async function fetch24hTickers(symbols: string[]): Promise<TickerData[]> 
 }
 
 // ---------- WebSocket & Polling Realtime Managers ----------
-type KlineCallback = (candle: Candle, isClosed: boolean) => void;
+type KlineCallback = (candle: Candle, isClosed: boolean, isDemo?: boolean) => void;
 
 interface KlineSubEntry {
   info: SymbolInfo;
@@ -2953,6 +2953,7 @@ class KlineWebSocketManager {
       entry.ws = ws;
 
       ws.onopen = () => {
+        if (entry.closedByUs || entry.ws !== ws) return;
         entry.retries = 0;
         if (entry.pollTimer) {
           window.clearInterval(entry.pollTimer);
@@ -2965,6 +2966,7 @@ class KlineWebSocketManager {
       };
 
       ws.onmessage = (event) => {
+        if (entry.closedByUs || entry.ws !== ws) return;
         try {
           const msg = JSON.parse(event.data as string) as {
             candle?: Candle;
@@ -2981,19 +2983,20 @@ class KlineWebSocketManager {
           };
           lastDemoPriceMap.set(info.symbol, candle.close);
           updateCachedKlineBar(info.symbol, interval, candle, Boolean(msg.isClosed), 'MT5');
-          entry.callbacks.forEach((cb) => cb(candle, Boolean(msg.isClosed)));
+          entry.callbacks.forEach((cb) => cb(candle, Boolean(msg.isClosed), false));
         } catch {
           // Ignore malformed WS message
         }
       };
 
       ws.onerror = () => {
+        if (entry.ws !== ws) return;
         ws.close();
       };
 
       ws.onclose = () => {
+        if (entry.closedByUs || entry.ws !== ws) return;
         entry.ws = null;
-        if (entry.closedByUs) return;
         entry.retries += 1;
         if (entry.retries >= 2) {
           this.startFallbackNonBinance(info, interval, entry);
@@ -3100,8 +3103,86 @@ class KlineWebSocketManager {
     }, 5000);
   }
 
+  private startBinanceRestPoll(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
+    if (entry.closedByUs || entry.pollTimer) return;
+    const rateSource: BinanceRateLimitSource =
+      info.source === 'binance_fapi'
+        ? 'fapi'
+        : info.source === 'binance_dapi'
+        ? 'dapi'
+        : 'spot';
+    let inflight = false;
+
+    const poll = async () => {
+      if (entry.closedByUs || inflight) return;
+      if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+        if (entry.pollTimer) {
+          window.clearInterval(entry.pollTimer);
+          entry.pollTimer = null;
+        }
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (getBinanceRateLimitInfo(rateSource)) return;
+
+      inflight = true;
+      let res: FetchKlinesResult;
+      try {
+        res = await fetchKlinesNetwork(info.symbol, interval, 2);
+      } catch {
+        return;
+      } finally {
+        inflight = false;
+      }
+
+      if (entry.closedByUs || res.isDemo || res.candles.length === 0) return;
+      if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+        if (entry.pollTimer) {
+          window.clearInterval(entry.pollTimer);
+          entry.pollTimer = null;
+        }
+        return;
+      }
+
+      for (let i = 0; i < res.candles.length; i += 1) {
+        const bar = res.candles[i];
+        const isClosed = i < res.candles.length - 1;
+        lastDemoPriceMap.set(info.symbol, bar.close);
+        if (
+          interval === '1d' &&
+          !isClosed &&
+          getUtcDayStartMs(bar.time * 1000) === getUtcDayStartMs()
+        ) {
+          recordBinanceDailyRef(
+            info.source as BinanceSource,
+            info.providerSymbol,
+            bar.time * 1000,
+            bar.open,
+            bar.high,
+            bar.low
+          );
+        }
+        updateCachedKlineBar(info.symbol, interval, bar, isClosed, info.exchange);
+        entry.callbacks.forEach((cb) => cb(bar, isClosed, false));
+      }
+    };
+
+    void poll();
+    entry.pollTimer = window.setInterval(() => {
+      void poll();
+    }, 3500);
+  }
+
   private connectBinance(info: SymbolInfo, interval: Interval, entry: KlineSubEntry) {
     if (entry.closedByUs) return;
+    if (entry.reconnectTimer) {
+      window.clearTimeout(entry.reconnectTimer);
+      entry.reconnectTimer = null;
+    }
+    if (entry.ws) {
+      safeCloseWs(entry.ws);
+      entry.ws = null;
+    }
     const bases =
       info.source === 'binance_fapi'
         ? FAPI_WS_BASES
@@ -3116,7 +3197,12 @@ class KlineWebSocketManager {
       entry.ws = ws;
 
       ws.onopen = () => {
+        if (entry.closedByUs || entry.ws !== ws) return;
         entry.retries = 0;
+        if (entry.pollTimer) {
+          window.clearInterval(entry.pollTimer);
+          entry.pollTimer = null;
+        }
         if (entry.demoTimer) {
           window.clearInterval(entry.demoTimer);
           entry.demoTimer = null;
@@ -3124,6 +3210,7 @@ class KlineWebSocketManager {
       };
 
       ws.onmessage = (event) => {
+        if (entry.closedByUs || entry.ws !== ws) return;
         try {
           const msg = JSON.parse(event.data as string) as {
             k?: {
@@ -3163,31 +3250,43 @@ class KlineWebSocketManager {
             );
           }
           updateCachedKlineBar(info.symbol, interval, candle, k.x, info.exchange);
-          entry.callbacks.forEach((cb) => cb(candle, k.x));
+          entry.callbacks.forEach((cb) => cb(candle, k.x, false));
         } catch {
           // Ignore malformed WS message
         }
       };
 
       ws.onerror = () => {
+        if (entry.ws !== ws) return;
         ws.close();
       };
 
       ws.onclose = () => {
-        if (entry.closedByUs) return;
+        if (entry.closedByUs || entry.ws !== ws) return;
+        entry.ws = null;
         entry.retries += 1;
         entry.baseIdx += 1;
-        if (entry.retries >= 4 && !entry.demoTimer) {
-          this.startDemoTicks(info.symbol, interval, entry);
+        if (!entry.pollTimer) {
+          this.startBinanceRestPoll(info, interval, entry);
         }
         const delay = Math.min(15000, 1000 * Math.pow(1.6, entry.retries));
+        if (entry.reconnectTimer) {
+          window.clearTimeout(entry.reconnectTimer);
+        }
         entry.reconnectTimer = window.setTimeout(() => {
+          entry.reconnectTimer = null;
           this.connectBinance(info, interval, entry);
         }, delay);
       };
     } catch {
-      if (!entry.demoTimer) {
-        this.startDemoTicks(info.symbol, interval, entry);
+      if (!entry.pollTimer) {
+        this.startBinanceRestPoll(info, interval, entry);
+      }
+      if (!entry.reconnectTimer) {
+        entry.reconnectTimer = window.setTimeout(() => {
+          entry.reconnectTimer = null;
+          this.connectBinance(info, interval, entry);
+        }, 15000);
       }
     }
   }
@@ -3218,7 +3317,7 @@ class KlineWebSocketManager {
       volume += Math.random() * 15;
       lastDemoPriceMap.set(symbol, close);
       const candle: Candle = { time: currentTime, open, high, low, close, volume };
-      entry.callbacks.forEach((cb) => cb(candle, false));
+      entry.callbacks.forEach((cb) => cb(candle, false, true));
     }, 1500);
   }
 }
