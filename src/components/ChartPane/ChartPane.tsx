@@ -310,6 +310,74 @@ function buildLineBreakSegments(
   return segments;
 }
 
+function applyOpacityToCssColor(color: string, opacity: number): string {
+  const alpha = Math.max(0, Math.min(1, opacity / 100));
+  const c = color.trim();
+  if (c.startsWith('#')) {
+    const hex = c.slice(1);
+    if (hex.length === 3) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
+    }
+    if (hex.length >= 6) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(2)})`;
+    }
+  }
+  const rgba = c.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+  if (rgba) {
+    return `rgba(${rgba[1]}, ${rgba[2]}, ${rgba[3]}, ${alpha.toFixed(2)})`;
+  }
+  return color;
+}
+
+function buildStyledPineFills(
+  fills: PineFillOutput[],
+  bgcolors: PineBgColorOutput[],
+  plotStyles: IndicatorConfig['plotStyles']
+): IndicatorPrimitiveFill[] {
+  const styledFills: IndicatorPrimitiveFill[] = [];
+  fills.forEach((f, fi) => {
+    const fc = plotStyles?.[`fill_${fi}`];
+    if (fc?.visible === false) return;
+    if (f.kind === 'hline' || f.kind === 'plot') {
+      const col = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.color;
+      styledFills.push({ ...f, color: col });
+    } else {
+      const topCol = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.topColor;
+      const botCol = fc?.color ? applyHexOpacity(fc.color, 0) : f.bottomColor;
+      styledFills.push({ ...f, topColor: topCol, bottomColor: botCol });
+    }
+  });
+  bgcolors.forEach((bg, bi) => {
+    const bc = plotStyles?.[`bgcolor_${bi}`];
+    if (bc?.visible === false || bg.bars.length === 0) return;
+    let bars: { time: number; color: string }[];
+    if (bc?.color) {
+      const overrideCol = applyOpacityToCssColor(bc.color, bc.opacity ?? 100);
+      bars = bg.bars.map((b) => ({ time: b.time, color: overrideCol }));
+    } else if (bc?.opacity !== undefined) {
+      const opacity = bc.opacity;
+      bars = bg.bars.map((b) => ({
+        time: b.time,
+        color: applyOpacityToCssColor(b.color, opacity),
+      }));
+    } else {
+      bars = bg.bars;
+    }
+    styledFills.push({
+      kind: 'bgcolor',
+      bars,
+      title: bg.title,
+    });
+  });
+  return styledFills;
+}
+
 function computeMainMarkersSignature(markers: SeriesMarker<Time>[]): string {
   if (markers.length === 0) return '';
   let sig = `${markers.length}|`;
@@ -2804,28 +2872,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   );
                 }
               }
-              const styledFills: IndicatorPrimitiveFill[] = [];
-              res.fills.forEach((f, fi) => {
-                const fc = ind.plotStyles?.[`fill_${fi}`];
-                if (fc?.visible === false) return;
-                if (f.kind === 'hline' || f.kind === 'plot') {
-                  const col = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.color;
-                  styledFills.push({ ...f, color: col });
-                } else {
-                  const topCol = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.topColor;
-                  const botCol = fc?.color ? applyHexOpacity(fc.color, 0) : f.bottomColor;
-                  styledFills.push({ ...f, topColor: topCol, bottomColor: botCol });
-                }
-              });
-              for (const bg of res.bgcolors) {
-                if (bg.bars.length > 0) {
-                  styledFills.push({
-                    kind: 'bgcolor',
-                    bars: bg.bars,
-                    title: bg.title,
-                  });
-                }
-              }
+              const styledFills = buildStyledPineFills(res.fills, res.bgcolors, ind.plotStyles);
               attachFills(hlineTarget, styledFills);
               lastFillsByIndRef.current.set(ind.id, {
                 fills: res.fills,
@@ -3630,27 +3677,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
             const hasHlineTarget = expectedPaneZero ? Boolean(mainSeriesRef.current) : entry.slots.size > 0;
             if (hasHlineTarget) {
-              res.fills.forEach((f, fi) => {
-                const fc = ind.plotStyles?.[`fill_${fi}`];
-                if (fc?.visible === false) return;
-                if (f.kind === 'hline' || f.kind === 'plot') {
-                  const col = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.color;
-                  fills.push({ ...f, color: col });
-                } else {
-                  const topCol = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.topColor;
-                  const botCol = fc?.color ? applyHexOpacity(fc.color, 0) : f.bottomColor;
-                  fills.push({ ...f, topColor: topCol, bottomColor: botCol });
-                }
-              });
-              for (const bg of res.bgcolors) {
-                if (bg.bars.length > 0) {
-                  fills.push({
-                    kind: 'bgcolor',
-                    bars: bg.bars,
-                    title: bg.title,
-                  });
-                }
-              }
+              fills.push(...buildStyledPineFills(res.fills, res.bgcolors, ind.plotStyles));
               rawFills = { indId: ind.id, fills: res.fills, bgcolors: res.bgcolors };
             }
 
@@ -4044,7 +4071,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             const effFills = delta.fills ?? prevF?.fills ?? [];
             const effBg = delta.bgcolors ?? prevF?.bgcolors ?? [];
             const hasAny =
-              effFills.length > 0 || effBg.some((b) => b.bars.length > 0);
+              effFills.some((_, fi) => ind.plotStyles?.[`fill_${fi}`]?.visible !== false) ||
+              effBg.some(
+                (b, bi) => b.bars.length > 0 && ind.plotStyles?.[`bgcolor_${bi}`]?.visible !== false
+              );
             if (hasAny && !entry.fillPrimitive) return false;
           }
 
@@ -4373,25 +4403,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             const effBg = delta.bgcolors ?? prevF?.bgcolors ?? [];
             lastFillsByIndRef.current.set(ind.id, { fills: effFills, bgcolors: effBg });
             if (entry.fillPrimitive) {
-              const styledFills: IndicatorPrimitiveFill[] = [];
-              effFills.forEach((f, fi) => {
-                const fc = ind.plotStyles?.[`fill_${fi}`];
-                if (fc?.visible === false) return;
-                if (f.kind === 'hline' || f.kind === 'plot') {
-                  const col = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.color;
-                  styledFills.push({ ...f, color: col });
-                } else {
-                  const topCol = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.topColor;
-                  const botCol = fc?.color ? applyHexOpacity(fc.color, 0) : f.bottomColor;
-                  styledFills.push({ ...f, topColor: topCol, bottomColor: botCol });
-                }
-              });
-              for (const bg of effBg) {
-                if (bg.bars.length > 0) {
-                  styledFills.push({ kind: 'bgcolor', bars: bg.bars, title: bg.title });
-                }
-              }
-              entry.fillPrimitive.updateFills(styledFills);
+              entry.fillPrimitive.updateFills(buildStyledPineFills(effFills, effBg, ind.plotStyles));
             }
           }
         }

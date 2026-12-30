@@ -289,6 +289,11 @@ export const IndicatorSettingsModal: React.FC = () => {
           label: string;
           defaultColor: string;
         }[],
+        bgColorSlots: [] as {
+          key: string;
+          label: string;
+          defaultColor: string;
+        }[],
         hasTables: false,
         isStrategy: false,
       };
@@ -299,6 +304,7 @@ export const IndicatorSettingsModal: React.FC = () => {
           plotSlots: [],
           shapeSlots: [],
           fillSlots: [],
+          bgColorSlots: [],
           hasTables: /\btable\.new\b/.test(effectivePineCode),
           isStrategy: Boolean(pineMeta?.isStrategy),
         };
@@ -321,6 +327,7 @@ export const IndicatorSettingsModal: React.FC = () => {
           plotSlots: [],
           shapeSlots: [],
           fillSlots: [],
+          bgColorSlots: [],
           hasTables: /\btable\.new\b/.test(effectivePineCode),
           isStrategy: Boolean(pineMeta?.isStrategy),
         };
@@ -346,6 +353,11 @@ export const IndicatorSettingsModal: React.FC = () => {
           label: f.title || `Fill ${idx + 1}`,
           defaultColor: f.kind === 'gradient' ? f.topColor : f.color,
         })),
+        bgColorSlots: res.bgcolors.map((bg, idx) => ({
+          key: `bgcolor_${idx}`,
+          label: bg.title || `Background ${idx + 1}`,
+          defaultColor: bg.bars[0]?.color || 'rgba(41, 98, 255, 0.15)',
+        })),
         hasTables: res.tables.length > 0 || /\btable\.new\b/.test(effectivePineCode),
         isStrategy: res.isStrategy,
       };
@@ -360,6 +372,7 @@ export const IndicatorSettingsModal: React.FC = () => {
       }),
       shapeSlots: [],
       fillSlots: [],
+      bgColorSlots: [],
       hasTables: false,
       isStrategy: indicator.type.startsWith('STRAT_'),
     };
@@ -1383,6 +1396,94 @@ export const IndicatorSettingsModal: React.FC = () => {
                             color={col}
                             opacity={opa}
                             onChangeColor={(hex) => updatePlotStyle(slot.key, { color: hex })}
+                            onChangeOpacity={(o) => updatePlotStyle(slot.key, { opacity: o })}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Pine Background Colors (bgcolor) */}
+              {styleModel.bgColorSlots.map((slot) => {
+                const cfg = plotStyles[slot.key] ?? {};
+                const vis = cfg.visible !== false;
+                const parsed = parseColorAndOpacity(slot.defaultColor);
+                const col = cfg.color ?? parsed.hex;
+                const opa = cfg.opacity ?? parsed.opacity;
+                const previewColor = applyHexOpacity(col, opa);
+
+                return (
+                  <div
+                    key={slot.key}
+                    className="relative flex items-center justify-between gap-2"
+                  >
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={vis}
+                        onChange={(e) =>
+                          updatePlotStyle(slot.key, { visible: e.target.checked })
+                        }
+                        className="h-4 w-4 shrink-0 accent-[var(--tv-text-bright)]"
+                      />
+                      <span
+                        className="truncate text-[13px]"
+                        style={{ color: 'var(--tv-text-primary)' }}
+                      >
+                        {slot.label}
+                      </span>
+                    </label>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={() => {
+                          setOpenTypeKey(null);
+                          setOpenColorKey(openColorKey === slot.key ? null : slot.key);
+                        }}
+                        className="flex h-[32px] w-[36px] items-center justify-center rounded-md transition-colors hover:bg-[var(--tv-bg-hover)]"
+                        style={{ border: '1px solid var(--tv-border-strong)' }}
+                        title="Background color & opacity"
+                      >
+                        <span
+                          className="relative h-[18px] w-[22px] overflow-hidden rounded-[3px]"
+                          style={{
+                            backgroundImage:
+                              'linear-gradient(45deg, #4b5563 25%, transparent 25%), linear-gradient(-45deg, #4b5563 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #4b5563 75%), linear-gradient(-45deg, transparent 75%, #4b5563 75%)',
+                            backgroundSize: '8px 8px',
+                            backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0px',
+                          }}
+                        >
+                          <span
+                            className="absolute inset-0"
+                            style={{ backgroundColor: previewColor }}
+                          />
+                        </span>
+                      </button>
+                    </div>
+
+                    {openColorKey === slot.key && (
+                      <div
+                        className="absolute right-0 top-[36px] z-50 flex flex-col gap-2"
+                        onMouseDown={(e) => e.stopPropagation()}
+                      >
+                        <div
+                          className="rounded-lg p-2"
+                          style={{
+                            backgroundColor: 'var(--tv-bg-elevated)',
+                            border: '1px solid var(--tv-border-strong)',
+                            boxShadow: 'var(--tv-shadow)',
+                          }}
+                        >
+                          <TvColorPicker
+                            color={col}
+                            opacity={opa}
+                            onChangeColor={(hex) =>
+                              updatePlotStyle(slot.key, { color: hex, opacity: opa })
+                            }
                             onChangeOpacity={(o) => updatePlotStyle(slot.key, { opacity: o })}
                           />
                         </div>

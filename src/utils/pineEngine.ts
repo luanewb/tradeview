@@ -7714,7 +7714,7 @@ export function executePineScript(
       alertConditions: Array.from(alertConditionMap.values()),
       alertCalls,
       fills,
-      bgcolors: Array.from(bgColorMap.values()).filter((b) => b.bars.length > 0),
+      bgcolors: Array.from(bgColorMap.values()),
       tables,
       lines: linesOut,
       labels: labelsOut,
