@@ -4,13 +4,18 @@ import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
 import {
   DRAWING_TOOL_NAMES,
+  ELLIOTT_DEGREE_OPTIONS,
   computePositionTargetForRR,
   extractDrawingStyleDefaults,
   formatGannRatio,
   getDefaultLevelsForTool,
+  getPatternPointLabels,
   getPositionRR,
   getResetToDefaultPatch,
+  isChartPatternTool,
+  isElliottWaveTool,
   isFibGannTool,
+  isPatternGroupTool,
   isPositionTool,
   toolSupportsBackground,
   toolSupportsExtend,
@@ -22,6 +27,7 @@ import type {
   DrawingObject,
   DrawingSettingsTabId,
   DrawingVisibility,
+  ElliottWaveDegree,
   FibLevelConfig,
 } from '../../types/trading';
 import { getSymbolCandles } from '../../utils/activeCandlesRegistry';
@@ -829,6 +835,23 @@ export const DrawingSettingsModal: React.FC = () => {
                     <span>Background</span>
                   </label>
                   <div className="flex items-center gap-2">
+                    {isPatternGroupTool(drawing.tool) && (
+                      <input
+                        type="color"
+                        value={drawing.bgColor ?? drawing.color}
+                        disabled={drawing.showBackground === false}
+                        onChange={(e) =>
+                          updateDrawing(
+                            drawing.id,
+                            { bgColor: e.target.value, showBackground: true },
+                            false
+                          )
+                        }
+                        className="h-[24px] w-[30px] cursor-pointer rounded border bg-transparent p-0 disabled:opacity-40"
+                        style={{ borderColor: 'var(--tv-border-strong)' }}
+                        title="Background color"
+                      />
+                    )}
                     <input
                       type="range"
                       min={0}
@@ -848,6 +871,49 @@ export const DrawingSettingsModal: React.FC = () => {
                       {drawing.bgOpacity ?? 16}%
                     </span>
                   </div>
+                </div>
+              )}
+
+              {(isChartPatternTool(drawing.tool) || isElliottWaveTool(drawing.tool)) && (
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={drawing.showLabels !== false}
+                    onChange={(e) =>
+                      updateDrawing(drawing.id, { showLabels: e.target.checked }, false)
+                    }
+                    className="h-4 w-4 accent-[#2962FF]"
+                  />
+                  <span>Show labels</span>
+                </label>
+              )}
+
+              {isElliottWaveTool(drawing.tool) && (
+                <div className="flex items-center justify-between gap-3">
+                  <span style={{ color: 'var(--tv-text-primary)' }}>Degree</span>
+                  <select
+                    value={drawing.elliottDegree ?? 'intermediate'}
+                    onChange={(e) =>
+                      updateDrawing(
+                        drawing.id,
+                        { elliottDegree: e.target.value as ElliottWaveDegree },
+                        false
+                      )
+                    }
+                    className="h-[30px] rounded px-2 text-[12px] outline-none"
+                    style={{
+                      backgroundColor: 'var(--tv-bg-panel)',
+                      color: 'var(--tv-text-bright)',
+                      border: '1px solid var(--tv-border-strong)',
+                    }}
+                    data-testid="elliott-degree-select"
+                  >
+                    {ELLIOTT_DEGREE_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               )}
 
@@ -1640,46 +1706,50 @@ export const DrawingSettingsModal: React.FC = () => {
               })()
             ) : (
               <div className="flex flex-col gap-3">
-                {drawing.points.map((pt, idx) => {
-                  const prec = getPricePrecision(pt.price);
-                  const step = Number((1 / Math.pow(10, prec)).toFixed(prec));
-                  const barVal = timeToBarIndex(drawing.symbol, pt.time);
-                  return (
-                    <div key={idx} className="flex items-center justify-between gap-3">
-                      <span className="shrink-0" style={{ color: 'var(--tv-text-secondary)' }}>
-                        #{idx + 1} (price, bar)
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="number"
-                          step={step}
-                          value={Number(pt.price.toFixed(prec))}
-                          onChange={(e) => updatePointPrice(idx, e.target.value)}
-                          className="h-[34px] w-[108px] rounded-md px-2.5 text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
-                          style={{
-                            backgroundColor: 'var(--tv-bg-panel)',
-                            color: 'var(--tv-text-bright)',
-                            border: '1px solid var(--tv-border-strong)',
-                          }}
-                          data-testid={`coord-price-${idx}`}
-                        />
-                        <input
-                          type="number"
-                          step={1}
-                          value={barVal}
-                          onChange={(e) => updatePointBar(idx, e.target.value)}
-                          className="h-[34px] w-[96px] rounded-md px-2.5 text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
-                          style={{
-                            backgroundColor: 'var(--tv-bg-panel)',
-                            color: 'var(--tv-text-bright)',
-                            border: '1px solid var(--tv-border-strong)',
-                          }}
-                          data-testid={`coord-bar-${idx}`}
-                        />
+                {(() => {
+                  const ptLabels = getPatternPointLabels(drawing.tool);
+                  return drawing.points.map((pt, idx) => {
+                    const prec = getPricePrecision(pt.price);
+                    const step = Number((1 / Math.pow(10, prec)).toFixed(prec));
+                    const barVal = timeToBarIndex(drawing.symbol, pt.time);
+                    const labelText = ptLabels?.[idx] ?? `#${idx + 1}`;
+                    return (
+                      <div key={idx} className="flex items-center justify-between gap-3">
+                        <span className="shrink-0" style={{ color: 'var(--tv-text-secondary)' }}>
+                          {labelText} (price, bar)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            step={step}
+                            value={Number(pt.price.toFixed(prec))}
+                            onChange={(e) => updatePointPrice(idx, e.target.value)}
+                            className="h-[34px] w-[108px] rounded-md px-2.5 text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
+                            style={{
+                              backgroundColor: 'var(--tv-bg-panel)',
+                              color: 'var(--tv-text-bright)',
+                              border: '1px solid var(--tv-border-strong)',
+                            }}
+                            data-testid={`coord-price-${idx}`}
+                          />
+                          <input
+                            type="number"
+                            step={1}
+                            value={barVal}
+                            onChange={(e) => updatePointBar(idx, e.target.value)}
+                            className="h-[34px] w-[96px] rounded-md px-2.5 text-[13px] tabular-nums outline-none focus:border-[#2962FF]"
+                            style={{
+                              backgroundColor: 'var(--tv-bg-panel)',
+                              color: 'var(--tv-text-bright)',
+                              border: '1px solid var(--tv-border-strong)',
+                            }}
+                            data-testid={`coord-bar-${idx}`}
+                          />
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
             ))}
 

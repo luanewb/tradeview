@@ -21,7 +21,9 @@ import {
   computePositionTargetForRR,
   getPositionRR,
   getResetToDefaultPatch,
+  isPatternGroupTool,
   isPositionTool,
+  toolSupportsBackground,
 } from '../../constants/drawingTools';
 import { executePositionDrawingOrder } from '../../services/binanceTrade';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -521,8 +523,9 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
         </>
       )}
 
-      {/* Background Color (Rectangle) */}
-      {drawing.tool === 'rectangle' && (() => {
+      {/* Background Color (Rectangle & Pattern/Cycle tools with fill) */}
+      {(drawing.tool === 'rectangle' ||
+        (isPatternGroupTool(drawing.tool) && toolSupportsBackground(drawing.tool))) && (() => {
         const bgColor = drawing.bgColor ?? drawing.color;
         const bgOpacity = drawing.bgOpacity ?? 16;
         return (

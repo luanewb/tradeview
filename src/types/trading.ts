@@ -206,6 +206,20 @@ export type DrawingTool =
   | 'arc'
   | 'curve'
   | 'double_curve'
+  | 'xabcd_pattern'
+  | 'cypher_pattern'
+  | 'head_and_shoulders'
+  | 'abcd_pattern'
+  | 'triangle_pattern'
+  | 'three_drives_pattern'
+  | 'elliott_impulse'
+  | 'elliott_correction'
+  | 'elliott_triangle'
+  | 'elliott_double_combo'
+  | 'elliott_triple_combo'
+  | 'cyclic_lines'
+  | 'time_cycles'
+  | 'sine_line'
   | 'fibonacci'
   | 'fib_extension'
   | 'fib_channel'
@@ -230,6 +244,17 @@ export type DrawingTool =
   | 'text';
 
 export type FavoriteDrawingTool = Exclude<DrawingTool, 'cursor'>;
+
+export type ElliottWaveDegree =
+  | 'grand_supercycle'
+  | 'supercycle'
+  | 'cycle'
+  | 'primary'
+  | 'intermediate'
+  | 'minor'
+  | 'minute'
+  | 'minuette'
+  | 'subminuette';
 
 export type MagnetStrength = 'weak' | 'strong';
 
@@ -257,6 +282,7 @@ export interface DrawingToolStyleDefaults {
   midlineWidth?: number;
   midlineStyle?: 'solid' | 'dashed' | 'dotted';
   showLabels?: boolean;
+  elliottDegree?: ElliottWaveDegree;
   reverse?: boolean;
   customLevels?: FibLevelConfig[];
   profitColor?: string;
@@ -352,6 +378,7 @@ export interface DrawingObject {
   midlineWidth?: number; // default 1
   midlineStyle?: 'solid' | 'dashed' | 'dotted'; // default 'dashed'
   showLabels?: boolean; // default true
+  elliottDegree?: ElliottWaveDegree; // default 'intermediate'
   reverse?: boolean; // default false
   customLevels?: FibLevelConfig[];
   profitColor?: string; // default '#089981'

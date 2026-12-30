@@ -2,6 +2,7 @@ import type {
   DrawingObject,
   DrawingTool,
   DrawingToolStyleDefaults,
+  ElliottWaveDegree,
   FavoriteDrawingTool,
   FibLevelConfig,
 } from '../types/trading';
@@ -69,9 +70,42 @@ export const GEOMETRIC_GROUP_TOOL_IDS: FavoriteDrawingTool[] = [
   ...SHAPE_TOOL_IDS,
 ];
 
+export const CHART_PATTERN_TOOL_IDS: FavoriteDrawingTool[] = [
+  'xabcd_pattern',
+  'cypher_pattern',
+  'head_and_shoulders',
+  'abcd_pattern',
+  'triangle_pattern',
+  'three_drives_pattern',
+];
+
+export const ELLIOTT_WAVE_TOOL_IDS: FavoriteDrawingTool[] = [
+  'elliott_impulse',
+  'elliott_correction',
+  'elliott_triangle',
+  'elliott_double_combo',
+  'elliott_triple_combo',
+];
+
+export const CYCLE_TOOL_IDS: FavoriteDrawingTool[] = [
+  'cyclic_lines',
+  'time_cycles',
+  'sine_line',
+];
+
+export const PATTERN_GROUP_TOOL_IDS: FavoriteDrawingTool[] = [
+  ...CHART_PATTERN_TOOL_IDS,
+  ...ELLIOTT_WAVE_TOOL_IDS,
+  ...CYCLE_TOOL_IDS,
+];
+
 const FIB_GANN_SET = new Set<string>(FIB_GANN_TOOL_IDS);
 const PROJECTION_GROUP_SET = new Set<string>(PROJECTION_GROUP_TOOL_IDS);
 const GEOMETRIC_GROUP_SET = new Set<string>(GEOMETRIC_GROUP_TOOL_IDS);
+const CHART_PATTERN_SET = new Set<string>(CHART_PATTERN_TOOL_IDS);
+const ELLIOTT_WAVE_SET = new Set<string>(ELLIOTT_WAVE_TOOL_IDS);
+const CYCLE_SET = new Set<string>(CYCLE_TOOL_IDS);
+const PATTERN_GROUP_SET = new Set<string>(PATTERN_GROUP_TOOL_IDS);
 const FREEHAND_SET = new Set<string>(BRUSH_TOOL_IDS);
 const MULTI_POINT_SET = new Set<string>(['path', 'polyline']);
 const BACKGROUND_TOOL_SET = new Set<string>([
@@ -82,6 +116,12 @@ const BACKGROUND_TOOL_SET = new Set<string>([
   'triangle',
   'arc',
   'polyline',
+  'xabcd_pattern',
+  'cypher_pattern',
+  'head_and_shoulders',
+  'triangle_pattern',
+  'three_drives_pattern',
+  'time_cycles',
 ]);
 
 export function isFibGannTool(tool: DrawingTool): boolean {
@@ -90,6 +130,22 @@ export function isFibGannTool(tool: DrawingTool): boolean {
 
 export function isGeometricGroupTool(tool: DrawingTool): boolean {
   return GEOMETRIC_GROUP_SET.has(tool);
+}
+
+export function isChartPatternTool(tool: DrawingTool): boolean {
+  return CHART_PATTERN_SET.has(tool);
+}
+
+export function isElliottWaveTool(tool: DrawingTool): boolean {
+  return ELLIOTT_WAVE_SET.has(tool);
+}
+
+export function isCycleTool(tool: DrawingTool): boolean {
+  return CYCLE_SET.has(tool);
+}
+
+export function isPatternGroupTool(tool: DrawingTool): boolean {
+  return PATTERN_GROUP_SET.has(tool);
 }
 
 export function isFreehandTool(tool: DrawingTool): tool is 'brush' | 'highlighter' {
@@ -154,7 +210,9 @@ export function computePositionTargetForRR(d: DrawingObject, rr: number): number
   return d.tool === 'long_position' ? entry + risk * rr : entry - risk * rr;
 }
 
-export function getRequiredPointCount(tool: Exclude<DrawingTool, 'cursor'>): 1 | 2 | 3 {
+export function getRequiredPointCount(
+  tool: Exclude<DrawingTool, 'cursor'>
+): 1 | 2 | 3 | 4 | 5 | 6 | 7 {
   if (
     tool === 'hline' ||
     tool === 'hray' ||
@@ -181,6 +239,27 @@ export function getRequiredPointCount(tool: Exclude<DrawingTool, 'cursor'>): 1 |
     tool === 'pitchfan'
   ) {
     return 3;
+  }
+  if (
+    tool === 'abcd_pattern' ||
+    tool === 'triangle_pattern' ||
+    tool === 'elliott_correction' ||
+    tool === 'elliott_double_combo'
+  ) {
+    return 4;
+  }
+  if (tool === 'xabcd_pattern' || tool === 'cypher_pattern') {
+    return 5;
+  }
+  if (
+    tool === 'elliott_impulse' ||
+    tool === 'elliott_triangle' ||
+    tool === 'elliott_triple_combo'
+  ) {
+    return 6;
+  }
+  if (tool === 'head_and_shoulders' || tool === 'three_drives_pattern') {
+    return 7;
   }
   return 2;
 }
@@ -211,6 +290,20 @@ export const DRAWING_TOOL_NAMES: Record<Exclude<DrawingTool, 'cursor'>, string> 
   arc: 'Arc',
   curve: 'Curve',
   double_curve: 'Double curve',
+  xabcd_pattern: 'XABCD pattern',
+  cypher_pattern: 'Cypher pattern',
+  head_and_shoulders: 'Head and shoulders',
+  abcd_pattern: 'ABCD pattern',
+  triangle_pattern: 'Triangle pattern',
+  three_drives_pattern: 'Three drives pattern',
+  elliott_impulse: 'Elliott impulse wave (1·2·3·4·5)',
+  elliott_correction: 'Elliott correction wave (A·B·C)',
+  elliott_triangle: 'Elliott triangle wave (A·B·C·D·E)',
+  elliott_double_combo: 'Elliott double combo wave (W·X·Y)',
+  elliott_triple_combo: 'Elliott triple combo wave (W·X·Y·X·Z)',
+  cyclic_lines: 'Cyclic lines',
+  time_cycles: 'Time cycles',
+  sine_line: 'Sine line',
   fibonacci: 'Fib retracement',
   fib_extension: 'Trend-based fib extension',
   fib_channel: 'Fib channel',
@@ -421,6 +514,7 @@ export function toolSupportsExtend(tool: DrawingTool): boolean {
     tool === 'trendangle' ||
     tool === 'arrow' ||
     tool === 'rectangle' ||
+    tool === 'head_and_shoulders' ||
     tool === 'fibonacci' ||
     tool === 'fib_extension' ||
     tool === 'fib_channel' ||
@@ -458,6 +552,7 @@ const DRAWING_STYLE_KEYS: ReadonlyArray<keyof DrawingToolStyleDefaults> = [
   'midlineWidth',
   'midlineStyle',
   'showLabels',
+  'elliottDegree',
   'reverse',
   'customLevels',
   'profitColor',
@@ -566,6 +661,102 @@ export function getFactoryDrawingDefaults(tool: FavoriteDrawingTool): ResolvedDr
       midlineStyle: 'dashed',
       extendLeft: false,
       extendRight: false,
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'xabcd_pattern' || tool === 'cypher_pattern') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showBackground: true,
+      bgColor: '#2962FF',
+      bgOpacity: 20,
+      showLabels: true,
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'head_and_shoulders') {
+    return {
+      color: '#089981',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showBackground: true,
+      bgColor: '#089981',
+      bgOpacity: 20,
+      showLabels: true,
+      showPriceLabel: false,
+      extendLeft: false,
+      extendRight: false,
+    };
+  }
+  if (tool === 'abcd_pattern') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showLabels: true,
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'triangle_pattern') {
+    return {
+      color: '#9C27B0',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showBackground: true,
+      bgColor: '#9C27B0',
+      bgOpacity: 20,
+      showLabels: true,
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'three_drives_pattern') {
+    return {
+      color: '#7E57C2',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showBackground: true,
+      bgColor: '#7E57C2',
+      bgOpacity: 20,
+      showLabels: true,
+      showPriceLabel: false,
+    };
+  }
+  if (isElliottWaveTool(tool)) {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 2,
+      lineStyle: 'solid',
+      showLabels: true,
+      elliottDegree: 'intermediate',
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'time_cycles') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 1.5,
+      lineStyle: 'solid',
+      showBackground: true,
+      bgColor: '#2962FF',
+      bgOpacity: 14,
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'cyclic_lines' || tool === 'sine_line') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 1.5,
+      lineStyle: 'solid',
       showPriceLabel: false,
     };
   }
@@ -696,9 +887,109 @@ export function getResetToDefaultPatch(tool: FavoriteDrawingTool): Partial<Drawi
     midlineOpacity: 100,
     midlineWidth: 1,
     midlineStyle: 'dashed',
+    elliottDegree: undefined,
     reverse: false,
     customLevels: undefined,
     visibility: undefined,
     ...getFactoryDrawingDefaults(tool),
   };
+}
+
+export const ELLIOTT_DEGREE_OPTIONS: ReadonlyArray<{
+  id: ElliottWaveDegree;
+  label: string;
+}> = [
+  { id: 'grand_supercycle', label: 'Grand Supercycle ((I))' },
+  { id: 'supercycle', label: 'Supercycle (I)' },
+  { id: 'cycle', label: 'Cycle I' },
+  { id: 'primary', label: 'Primary ①' },
+  { id: 'intermediate', label: 'Intermediate (1)' },
+  { id: 'minor', label: 'Minor 1' },
+  { id: 'minute', label: 'Minute (i)' },
+  { id: 'minuette', label: 'Minuette i' },
+  { id: 'subminuette', label: 'Subminuette (1)' },
+];
+
+const ROMAN_MAP: Record<string, string> = {
+  '1': 'I',
+  '2': 'II',
+  '3': 'III',
+  '4': 'IV',
+  '5': 'V',
+};
+
+const CIRCLED_MAP: Record<string, string> = {
+  '1': '①',
+  '2': '②',
+  '3': '③',
+  '4': '④',
+  '5': '⑤',
+  A: 'Ⓐ',
+  B: 'Ⓑ',
+  C: 'Ⓒ',
+  D: 'Ⓓ',
+  E: 'Ⓔ',
+  W: 'Ⓦ',
+  X: 'Ⓧ',
+  Y: 'Ⓨ',
+  Z: 'Ⓩ',
+};
+
+export function formatElliottWaveLabel(
+  raw: string,
+  degree: ElliottWaveDegree = 'intermediate'
+): string {
+  const key = raw.toUpperCase();
+  if (raw === '0') return '0';
+  switch (degree) {
+    case 'grand_supercycle':
+      return `((${ROMAN_MAP[key] ?? key}))`;
+    case 'supercycle':
+      return `(${ROMAN_MAP[key] ?? key})`;
+    case 'cycle':
+      return ROMAN_MAP[key] ?? key;
+    case 'primary':
+      return CIRCLED_MAP[key] ?? key;
+    case 'intermediate':
+      return `(${key})`;
+    case 'minor':
+      return key;
+    case 'minute': {
+      const lower = (ROMAN_MAP[key] ?? key).toLowerCase();
+      return `(${lower})`;
+    }
+    case 'minuette':
+      return (ROMAN_MAP[key] ?? key).toLowerCase();
+    case 'subminuette':
+      return `(${key.toLowerCase()})`;
+    default:
+      return `(${key})`;
+  }
+}
+
+export function getPatternPointLabels(tool: DrawingTool): string[] | null {
+  switch (tool) {
+    case 'xabcd_pattern':
+    case 'cypher_pattern':
+      return ['X', 'A', 'B', 'C', 'D'];
+    case 'head_and_shoulders':
+      return ['Start', 'Left Shoulder', 'Neckline 1', 'Head', 'Neckline 2', 'Right Shoulder', 'End'];
+    case 'abcd_pattern':
+    case 'triangle_pattern':
+      return ['A', 'B', 'C', 'D'];
+    case 'three_drives_pattern':
+      return ['Start', '1', 'A', '2', 'B', '3', 'End'];
+    case 'elliott_impulse':
+      return ['0', '1', '2', '3', '4', '5'];
+    case 'elliott_correction':
+      return ['0', 'A', 'B', 'C'];
+    case 'elliott_triangle':
+      return ['0', 'A', 'B', 'C', 'D', 'E'];
+    case 'elliott_double_combo':
+      return ['0', 'W', 'X', 'Y'];
+    case 'elliott_triple_combo':
+      return ['0', 'W', 'X', 'Y', 'X', 'Z'];
+    default:
+      return null;
+  }
 }

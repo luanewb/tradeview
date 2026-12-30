@@ -840,3 +840,172 @@ export const DoubleCurveIcon: React.FC<IconProps> = ({ size = 28, className }) =
     <circle cx="14" cy="14" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
   </svg>
 );
+
+export const XabcdPatternIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.4 18.6L9.4 9.6L14 15.2L19.6 7.4L22.2 19.6" />
+    <path d="M7 19.6L13 16.4M10.8 8.8L18.4 7.3M15.4 16.5L20.8 19.8" strokeDasharray="1.6 1.5" opacity="0.7" />
+    <circle cx="5.8" cy="20" r="1.6" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="9.6" cy="8.2" r="1.6" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="14" cy="16.2" r="1.6" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="19.8" cy="6.6" r="1.6" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="22.4" cy="20.8" r="1.6" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const CypherPatternIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.4 18.6L9.4 9.6L14 15.2L19.6 6.8L22.2 18.2" />
+    <path d="M7.2 19.1L12.6 16M10.8 8.8L18.2 6.8M6.9 19.6L20.9 19.1" strokeDasharray="1.6 1.5" opacity="0.7" />
+    <circle cx="5.8" cy="20" r="1.55" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="9.6" cy="8.2" r="1.55" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="14" cy="16.1" r="1.55" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="19.8" cy="6.2" r="1.55" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="22.4" cy="19.6" r="1.55" fill="var(--tv-bg-elevated, #131722)" />
+    <text x="14" y="24.2" textAnchor="middle" fontSize="6.4" fontWeight="700" fill="currentColor" stroke="none" fontFamily="sans-serif">C</text>
+  </svg>
+);
+
+export const HeadAndShouldersIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4.8 18.2L8.4 11.4L11.2 17.8L14 6.8L16.8 17.8L19.6 11.4L23.2 18.2" />
+    <path d="M4.2 18.2L23.8 18.2" strokeDasharray="1.8 1.5" opacity="0.75" />
+    <circle cx="4.8" cy="18.2" r="1.45" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="8.4" cy="11.2" r="1.45" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="11.2" cy="18.2" r="1.45" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="14" cy="6.6" r="1.45" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="16.8" cy="18.2" r="1.45" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="19.6" cy="11.2" r="1.45" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="23.2" cy="18.2" r="1.45" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const AbcdPatternIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.8 18.8L10.8 7.8L16.8 19.6L21.4 8.6" />
+    <path d="M7.8 19.2L15.6 19.6M12.2 7.8L20 8.5" strokeDasharray="1.7 1.5" opacity="0.7" />
+    <circle cx="6.5" cy="19.8" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="10.8" cy="7.2" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="17" cy="20.4" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="21.6" cy="8" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const TrianglePatternIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M6.2 7.4L22.2 13.8L6.2 20.6Z" opacity="0.55" />
+    <path d="M6.2 7.4L10.2 18.8L15.2 11.2L22.2 13.8" />
+    <circle cx="6.2" cy="7.4" r="1.6" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="6.2" cy="20.6" r="1.6" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="15.2" cy="11.2" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="22.2" cy="13.8" r="1.6" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const ThreeDrivesPatternIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4.8 17.8L7.4 10.6L10.2 16.4L13.4 8.2L16.2 15.2L19.4 6.6L22.8 19.6" />
+    <path d="M5.6 17.6L9.4 16.6M8.2 10.2L12.6 8.4M11.2 16.2L15.4 15.4M14.2 8L18.4 6.8" strokeDasharray="1.4 1.3" opacity="0.7" />
+    <circle cx="4.8" cy="18.4" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="7.4" cy="10.2" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="10.2" cy="16.8" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="13.4" cy="7.8" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="16.2" cy="15.4" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="19.4" cy="6.2" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="22.8" cy="20.2" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const ElliottImpulseIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5.5 21L9.5 14.2L12.5 17.4L17 9.8L19.5 12.6L22.8 7.6" />
+    <circle cx="5.2" cy="21.4" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="9.5" cy="14" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="12.5" cy="17.6" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="17" cy="9.6" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="19.5" cy="12.8" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="22.8" cy="7.4" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <text x="8.8" y="9.5" fontSize="6.5" fontWeight="600" fill="currentColor" stroke="none" fontFamily="sans-serif">1</text>
+    <text x="16" y="7.2" fontSize="6.5" fontWeight="600" fill="currentColor" stroke="none" fontFamily="sans-serif">5</text>
+  </svg>
+);
+
+export const ElliottCorrectionIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5.8 18.8L10.8 12.8L15.4 17.8L21.8 9.2" />
+    <circle cx="5.5" cy="19.2" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="10.8" cy="12.6" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="15.4" cy="18.2" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="22" cy="9" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
+    <text x="8.2" y="9.2" fontSize="6.5" fontWeight="600" fill="currentColor" stroke="none" fontFamily="sans-serif">A</text>
+    <text x="16.2" y="9.2" fontSize="6.5" fontWeight="600" fill="currentColor" stroke="none" fontFamily="sans-serif">C</text>
+  </svg>
+);
+
+export const ElliottTriangleIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5.8 19.6L9.4 12.2L13.2 18.4L16.6 13L19.6 16.4L22.4 13.8" />
+    <path d="M9.4 12.2L22.4 13.8M13.2 18.4L19.6 16.4" strokeDasharray="1.5 1.4" opacity="0.65" />
+    <circle cx="5.5" cy="20" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="9.4" cy="12" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="13.2" cy="18.6" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="16.6" cy="12.8" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="19.6" cy="16.6" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="22.4" cy="13.6" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <text x="7.8" y="9.2" fontSize="6.5" fontWeight="600" fill="currentColor" stroke="none" fontFamily="sans-serif">A</text>
+    <text x="16" y="9.2" fontSize="6.5" fontWeight="600" fill="currentColor" stroke="none" fontFamily="sans-serif">E</text>
+  </svg>
+);
+
+export const ElliottDoubleComboIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5.8 18.8L10.8 12.8L15.4 17.8L21.8 9.2" />
+    <circle cx="5.5" cy="19.2" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="10.8" cy="12.6" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="15.4" cy="18.2" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="22" cy="9" r="1.5" fill="var(--tv-bg-elevated, #131722)" />
+    <text x="6.8" y="9.2" fontSize="6.4" fontWeight="600" fill="currentColor" stroke="none" fontFamily="sans-serif">W</text>
+    <text x="16" y="9.2" fontSize="6.4" fontWeight="600" fill="currentColor" stroke="none" fontFamily="sans-serif">Y</text>
+  </svg>
+);
+
+export const ElliottTripleComboIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5.5 21L9.5 14.2L12.5 17.4L17 9.8L19.5 12.6L22.8 7.6" />
+    <circle cx="5.2" cy="21.4" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="9.5" cy="14" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="12.5" cy="17.6" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="17" cy="9.6" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="19.5" cy="12.8" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="22.8" cy="7.4" r="1.4" fill="var(--tv-bg-elevated, #131722)" />
+    <text x="6.8" y="9.2" fontSize="6.4" fontWeight="600" fill="currentColor" stroke="none" fontFamily="sans-serif">W</text>
+    <text x="16.2" y="7.4" fontSize="6.4" fontWeight="600" fill="currentColor" stroke="none" fontFamily="sans-serif">Z</text>
+  </svg>
+);
+
+export const CyclicLinesIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round">
+    <path d="M6.5 6V22" />
+    <path d="M11.5 6V22" />
+    <path d="M16.5 6V22" />
+    <path d="M21.5 6V22" />
+    <circle cx="6.5" cy="15.5" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="11.5" cy="11.5" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const TimeCyclesIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round">
+    <path d="M4.5 11.5C6.5 11.5 9.2 13.6 9.2 17.5C9.2 13.6 11.9 11.5 14 11.5C16.1 11.5 18.8 13.6 18.8 17.5C18.8 13.6 21.5 11.5 23.5 11.5" />
+    <circle cx="9.2" cy="18.2" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="18.8" cy="18.2" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);
+
+export const SineLineIcon: React.FC<IconProps> = ({ size = 28, className }) => (
+  <svg {...baseProps(size, className)} stroke="currentColor" strokeWidth="1.25" strokeLinecap="round">
+    <path d="M5.5 16.5C7 9.5 10.5 6 12.2 6C14 6 14 22 17.8 22C20.2 22 21.8 16.5 22.8 12" />
+    <circle cx="10.4" cy="6.8" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+    <circle cx="17.6" cy="21.2" r="1.65" fill="var(--tv-bg-elevated, #131722)" />
+  </svg>
+);

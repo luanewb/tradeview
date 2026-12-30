@@ -4,6 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 import {
   isFibGannTool,
   isGeometricGroupTool,
+  isPatternGroupTool,
   isProjectionGroupTool,
 } from '../../constants/drawingTools';
 import { getSymbolInfo } from '../../constants/markets';
@@ -12,6 +13,7 @@ import { useTradeStore } from '../../store/useTradeStore';
 import type { DrawingTool, FavoriteDrawingTool } from '../../types/trading';
 import { CoinIntelPopover } from './CoinIntelPopover';
 import {
+  AbcdPatternIcon,
   ArcIcon,
   ArrowMarkDownIcon,
   ArrowMarkerIcon,
@@ -22,8 +24,15 @@ import {
   CrossLineIcon,
   CrosshairIcon,
   CurveIcon,
+  CyclicLinesIcon,
+  CypherPatternIcon,
   DateRangeIcon,
   DoubleCurveIcon,
+  ElliottCorrectionIcon,
+  ElliottDoubleComboIcon,
+  ElliottImpulseIcon,
+  ElliottTriangleIcon,
+  ElliottTripleComboIcon,
   EllipseIcon,
   ExtendedLineIcon,
   EyeIcon,
@@ -41,6 +50,7 @@ import {
   GannFanIcon,
   GannSquareFixedIcon,
   GannSquareIcon,
+  HeadAndShouldersIcon,
   HighlighterIcon,
   HorizontalLineIcon,
   HorizontalRayIcon,
@@ -57,16 +67,21 @@ import {
   RectangleIcon,
   RotatedRectangleIcon,
   ShortPositionIcon,
+  SineLineIcon,
   StarIcon,
   StayInDrawingIcon,
   TextToolIcon,
+  ThreeDrivesPatternIcon,
+  TimeCyclesIcon,
   TrashIcon,
   TrendAngleIcon,
   TrendLineIcon,
   TriangleIcon,
+  TrianglePatternIcon,
   TvChevronRightSmallIcon,
   VerticalLineIcon,
   VolumeProfileIcon,
+  XabcdPatternIcon,
 } from '../icons/TvIcons';
 
 interface FlyoutToolItem {
@@ -110,6 +125,35 @@ const GANN_MENU_ITEMS: FlyoutToolItem[] = [
 ];
 
 const ALL_FIB_GANN_ITEMS: FlyoutToolItem[] = [...FIB_MENU_ITEMS, ...GANN_MENU_ITEMS];
+
+const CHART_PATTERN_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'xabcd_pattern', label: 'XABCD pattern', renderIcon: (s) => <XabcdPatternIcon size={s} /> },
+  { tool: 'cypher_pattern', label: 'Cypher pattern', renderIcon: (s) => <CypherPatternIcon size={s} /> },
+  { tool: 'head_and_shoulders', label: 'Head and shoulders', renderIcon: (s) => <HeadAndShouldersIcon size={s} /> },
+  { tool: 'abcd_pattern', label: 'ABCD pattern', renderIcon: (s) => <AbcdPatternIcon size={s} /> },
+  { tool: 'triangle_pattern', label: 'Triangle pattern', renderIcon: (s) => <TrianglePatternIcon size={s} /> },
+  { tool: 'three_drives_pattern', label: 'Three drives pattern', renderIcon: (s) => <ThreeDrivesPatternIcon size={s} /> },
+];
+
+const ELLIOTT_WAVE_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'elliott_impulse', label: 'Elliott impulse wave (1·2·3·4·5)', renderIcon: (s) => <ElliottImpulseIcon size={s} /> },
+  { tool: 'elliott_correction', label: 'Elliott correction wave (A·B·C)', renderIcon: (s) => <ElliottCorrectionIcon size={s} /> },
+  { tool: 'elliott_triangle', label: 'Elliott triangle wave (A·B·C·D·E)', renderIcon: (s) => <ElliottTriangleIcon size={s} /> },
+  { tool: 'elliott_double_combo', label: 'Elliott double combo wave (W·X·Y)', renderIcon: (s) => <ElliottDoubleComboIcon size={s} /> },
+  { tool: 'elliott_triple_combo', label: 'Elliott triple combo wave (W·X·Y·X·Z)', renderIcon: (s) => <ElliottTripleComboIcon size={s} /> },
+];
+
+const CYCLE_MENU_ITEMS: FlyoutToolItem[] = [
+  { tool: 'cyclic_lines', label: 'Cyclic lines', renderIcon: (s) => <CyclicLinesIcon size={s} /> },
+  { tool: 'time_cycles', label: 'Time cycles', renderIcon: (s) => <TimeCyclesIcon size={s} /> },
+  { tool: 'sine_line', label: 'Sine line', renderIcon: (s) => <SineLineIcon size={s} /> },
+];
+
+const ALL_PATTERN_ITEMS: FlyoutToolItem[] = [
+  ...CHART_PATTERN_MENU_ITEMS,
+  ...ELLIOTT_WAVE_MENU_ITEMS,
+  ...CYCLE_MENU_ITEMS,
+];
 
 const FORECASTING_MENU_ITEMS: FlyoutToolItem[] = [
   { tool: 'long_position', label: 'Long position', renderIcon: (s) => <LongPositionIcon size={s} /> },
@@ -250,10 +294,11 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
 
   const [lastLineTool, setLastLineTool] = useState<DrawingTool>('trendline');
   const [lastFibGannTool, setLastFibGannTool] = useState<DrawingTool>('fibonacci');
+  const [lastPatternTool, setLastPatternTool] = useState<DrawingTool>('xabcd_pattern');
   const [lastProjectionTool, setLastProjectionTool] = useState<DrawingTool>('long_position');
   const [lastGeometricTool, setLastGeometricTool] = useState<DrawingTool>('brush');
   const [openFlyout, setOpenFlyout] = useState<
-    'lines' | 'fibgann' | 'projection' | 'geometric' | 'magnet' | 'trash' | 'coin_intel' | null
+    'lines' | 'fibgann' | 'patterns' | 'projection' | 'geometric' | 'magnet' | 'trash' | 'coin_intel' | null
   >(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
 
@@ -262,6 +307,8 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
       setLastLineTool(activeTool);
     } else if (isFibGannTool(activeTool)) {
       setLastFibGannTool(activeTool);
+    } else if (isPatternGroupTool(activeTool)) {
+      setLastPatternTool(activeTool);
     } else if (isProjectionGroupTool(activeTool)) {
       setLastProjectionTool(activeTool);
     } else if (isGeometricGroupTool(activeTool)) {
@@ -286,6 +333,10 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
   const fibGannMeta = ALL_FIB_GANN_ITEMS.find((l) => l.tool === lastFibGannTool);
   const fibGannIcon = fibGannMeta ? fibGannMeta.renderIcon(28) : <FibRetracementIcon size={28} />;
   const isFibGannActive = isFibGannTool(activeTool);
+
+  const patternMeta = ALL_PATTERN_ITEMS.find((l) => l.tool === lastPatternTool);
+  const patternIcon = patternMeta ? patternMeta.renderIcon(28) : <XabcdPatternIcon size={28} />;
+  const isPatternActive = isPatternGroupTool(activeTool);
 
   const projectionMeta = ALL_PROJECTION_ITEMS.find((l) => l.tool === lastProjectionTool);
   const projectionIcon = projectionMeta ? projectionMeta.renderIcon(28) : <LongPositionIcon size={28} />;
@@ -540,6 +591,99 @@ export const DrawingToolbar: React.FC<DrawingToolbarProps> = ({
                   setOpenFlyout(null);
                 },
                 'fibgann-tool'
+              )
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Patterns, Elliott Waves & Cycles Group (14 TradingView tools) */}
+      <div className="group relative flex h-[40px] w-[52px] items-center justify-center">
+        <button
+          className={btnCls(isPatternActive)}
+          onClick={() => setActiveTool(lastPatternTool)}
+          title={patternMeta?.label ?? 'XABCD pattern'}
+          data-testid="tool-patterns-group"
+        >
+          {patternIcon}
+        </button>
+        <button
+          className="absolute right-[1px] flex h-[34px] w-[11px] items-center justify-center rounded-sm opacity-0 transition-opacity hover:bg-[var(--tv-bg-hover)] group-hover:opacity-100"
+          style={{
+            color: 'var(--tv-text-secondary)',
+            opacity: openFlyout === 'patterns' ? 1 : undefined,
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpenFlyout(openFlyout === 'patterns' ? null : 'patterns');
+          }}
+          title="Patterns, Elliott Waves & Cycles menu"
+          data-testid="tool-patterns-flyout-btn"
+        >
+          <TvChevronRightSmallIcon size={8} />
+        </button>
+
+        {openFlyout === 'patterns' && (
+          <div
+            className="tv-modal-enter absolute left-[54px] top-[-60px] z-50 max-h-[calc(100vh-80px)] w-[332px] overflow-y-auto rounded-[6px] py-1.5"
+            style={{
+              backgroundColor: 'var(--tv-bg-elevated)',
+              border: '1px solid var(--tv-border)',
+              boxShadow: 'var(--tv-shadow)',
+            }}
+            data-testid="patterns-flyout-menu"
+          >
+            <div
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
+            >
+              CHART PATTERNS
+            </div>
+            {CHART_PATTERN_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastPatternTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'pattern-tool'
+              )
+            )}
+            <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+            <div
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
+            >
+              ELLIOTT WAVES
+            </div>
+            {ELLIOTT_WAVE_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastPatternTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'pattern-tool'
+              )
+            )}
+            <div className="my-1.5 h-px" style={{ backgroundColor: 'var(--tv-border)' }} />
+            <div
+              className="px-3 pb-1 pt-0.5 text-[11px] font-normal uppercase tracking-wider"
+              style={{ color: 'var(--tv-text-secondary)' }}
+            >
+              CYCLES
+            </div>
+            {CYCLE_MENU_ITEMS.map((item) =>
+              renderFlyoutRow(
+                item,
+                () => {
+                  setLastPatternTool(item.tool);
+                  setActiveTool(item.tool);
+                  setOpenFlyout(null);
+                },
+                'pattern-tool'
               )
             )}
           </div>

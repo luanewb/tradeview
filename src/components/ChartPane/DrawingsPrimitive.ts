@@ -17,6 +17,7 @@ import {
   isFibGannTool,
   isFreehandTool,
   isGeometricGroupTool,
+  isPatternGroupTool,
   isPositionTool,
 } from '../../constants/drawingTools';
 import type {
@@ -33,6 +34,7 @@ import { formatPrice, formatVolume } from '../../utils/indicators';
 import { formatChartCrosshairTime } from '../../utils/timezones';
 import { drawFibGannCanvas } from './canvasFibGannRenderer';
 import { drawGeometricCanvas } from './canvasGeometricRenderer';
+import { drawPatternsCanvas } from './canvasPatternsRenderer';
 import {
   applyColorOpacity,
   computeDrawingAlertBadges,
@@ -1285,6 +1287,23 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     }
 
     if (coords.length < 2) return;
+
+    if (isPatternGroupTool(d.tool)) {
+      drawPatternsCanvas({
+        ctx,
+        d,
+        coords,
+        width,
+        height,
+        strokeOpacity,
+        dash,
+        isSelected,
+        isDraft,
+        theme: this._state.theme,
+        drawHandles,
+      });
+      return;
+    }
 
     if (isFibGannTool(d.tool)) {
       drawFibGannCanvas({

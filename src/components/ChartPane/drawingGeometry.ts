@@ -2,6 +2,8 @@ import type { IChartApi, ISeriesApi, SeriesType } from 'lightweight-charts';
 import {
   getDefaultLevelsForTool,
   getRequiredPointCount,
+  isChartPatternTool,
+  isElliottWaveTool,
   isFreehandTool,
 } from '../../constants/drawingTools';
 import type {
@@ -855,6 +857,15 @@ export function getHandlePositions(
       cursor: 'nwse-resize',
     }));
   }
+  if (d.tool === 'time_cycles') {
+    const hy = Math.max(12, height - 10);
+    return coords.slice(0, 2).map((c, idx) => ({
+      x: c.x,
+      y: hy,
+      idx,
+      cursor: 'ew-resize',
+    }));
+  }
   if (d.tool === 'measure') {
     if (coords.length < 2) return [];
     return [{ x: coords[1].x, y: coords[1].y, idx: 1, cursor: 'grab' }];
@@ -1514,6 +1525,113 @@ function getDrawingBodyHitDistance(
       }
     }
     return best <= fineTol ? best : null;
+  }
+
+  if (isChartPatternTool(d.tool) || isElliottWaveTool(d.tool)) {
+    let best = Infinity;
+    for (let i = 0; i < coords.length - 1; i++) {
+      best = Math.min(
+        best,
+        distToSegment(x, y, coords[i].x, coords[i].y, coords[i + 1].x, coords[i + 1].y)
+      );
+    }
+    if (d.tool === 'xabcd_pattern' || d.tool === 'cypher_pattern') {
+      if (coords.length >= 3 && pointInTriangle(x, y, coords[0], coords[1], coords[2])) return 2;
+      if (coords.length >= 5 && pointInTriangle(x, y, coords[2], coords[3], coords[4])) return 2;
+    } else if (d.tool === 'head_and_shoulders') {
+      if (coords.length >= 3 && pointInTriangle(x, y, coords[0], coords[1], coords[2])) return 2;
+      if (coords.length >= 5) {
+        if (pointInTriangle(x, y, coords[2], coords[3], coords[4])) return 2;
+        const n1 = coords[2];
+        const n2 = coords[4];
+        const dx = n2.x - n1.x;
+        const dy = n2.y - n1.y;
+        const xLeft = d.extendLeft ? 0 : Math.min(coords[0].x, coords[coords.length - 1].x) - 24;
+        const xRight = d.extendRight ? width : Math.max(coords[0].x, coords[coords.length - 1].x) + 24;
+        const slope = Math.abs(dx) > 0.5 ? dy / dx : 0;
+        const yLeft = n1.y + slope * (xLeft - n1.x);
+        const yRight = n1.y + slope * (xRight - n1.x);
+        best = Math.min(best, distToSegment(x, y, xLeft, yLeft, xRight, yRight));
+      }
+      if (coords.length >= 7 && pointInTriangle(x, y, coords[4], coords[5], coords[6])) return 2;
+    } else if (d.tool === 'triangle_pattern') {
+      if (coords.length >= 3) {
+        if (pointInTriangle(x, y, coords[0], coords[1], coords[2])) return 2;
+        best = Math.min(best, distToSegment(x, y, coords[0].x, coords[0].y, coords[2].x, coords[2].y));
+      }
+      if (coords.length >= 4) {
+        if (pointInTriangle(x, y, coords[1], coords[2], coords[3])) return 2;
+        best = Math.min(best, distToSegment(x, y, coords[1].x, coords[1].y, coords[3].x, coords[3].y));
+      }
+    } else if (d.tool === 'three_drives_pattern') {
+      if (coords.length >= 3 && pointInTriangle(x, y, coords[0], coords[1], coords[2])) return 2;
+      if (coords.length >= 5 && pointInTriangle(x, y, coords[2], coords[3], coords[4])) return 2;
+      if (coords.length >= 7 && pointInTriangle(x, y, coords[4], coords[5], coords[6])) return 2;
+    } else if (d.tool === 'elliott_triangle') {
+      if (coords.length >= 4) {
+        const upperEnd = coords.length >= 6 ? coords[5] : coords[3];
+        best = Math.min(best, distToSegment(x, y, coords[1].x, coords[1].y, upperEnd.x, upperEnd.y));
+      }
+      if (coords.length >= 5) {
+        best = Math.min(best, distToSegment(x, y, coords[2].x, coords[2].y, coords[4].x, coords[4].y));
+      }
+    }
+    return best <= lineTol ? best : null;
+  }
+
+  if (d.tool === 'cyclic_lines') {
+    const dx = Math.abs(p2.x - p1.x);
+    if (dx < 4) {
+      const dist = Math.min(Math.abs(x - p1.x), Math.abs(x - p2.x));
+      return dist <= lineTol ? dist : null;
+    }
+    const kNear = Math.round((x - p1.x) / dx);
+    const dist = Math.abs(x - (p1.x + kNear * dx));
+    return dist <= lineTol ? dist : null;
+  }
+
+  if (d.tool === 'time_cycles') {
+    const x0 = Math.min(p1.x, p2.x);
+    const dx = Math.abs(p2.x - p1.x);
+    if (dx < 4) {
+      if (y < height - 24) return null;
+      const dist = Math.min(Math.abs(x - p1.x), Math.abs(x - p2.x));
+      return dist <= lineTol ? dist : null;
+    }
+    const rx = dx / 2;
+    const ry = Math.min(dx / 2, height * 0.45);
+    if (y > height + lineTol || y < height - ry - lineTol) return null;
+    const k = Math.floor((x - x0) / dx);
+    const cx = x0 + k * dx + rx;
+    const nx = (x - cx) / rx;
+    const ny = (height - y) / ry;
+    if (ny < -0.08) return null;
+    const r = Math.hypot(nx, ny);
+    const edgeDist = Math.abs(r - 1) * Math.min(rx, ry);
+    if (edgeDist <= lineTol) return edgeDist;
+    if (d.showBackground !== false && r <= 1 && ny >= 0) return 3;
+    return null;
+  }
+
+  if (d.tool === 'sine_line') {
+    const halfPeriod = p2.x - p1.x;
+    if (Math.abs(halfPeriod) < 4) {
+      const dist = distToSegment(x, y, p1.x, p1.y, p2.x, p2.y);
+      return dist <= lineTol ? dist : null;
+    }
+    const yMid = (p1.y + p2.y) / 2;
+    const amp = (p1.y - p2.y) / 2;
+    const evalY = (px: number) => yMid + amp * Math.cos((Math.PI * (px - p1.x)) / halfPeriod);
+    let best = Infinity;
+    const sampleStart = x - 6;
+    const sampleEnd = x + 6;
+    let prev: XY = { x: sampleStart, y: evalY(sampleStart) };
+    for (let sx = sampleStart + 2; sx <= sampleEnd; sx += 2) {
+      const cur: XY = { x: sx, y: evalY(sx) };
+      best = Math.min(best, distToSegment(x, y, prev.x, prev.y, cur.x, cur.y));
+      prev = cur;
+    }
+    return best <= wideTol ? best : null;
   }
 
   return null;

@@ -86,6 +86,20 @@ const TOOL_LABELS: Partial<Record<DrawingTool, string>> = {
   arc: 'Arc',
   curve: 'Curve',
   double_curve: 'Double curve',
+  xabcd_pattern: 'XABCD pattern',
+  cypher_pattern: 'Cypher pattern',
+  head_and_shoulders: 'Head and shoulders',
+  abcd_pattern: 'ABCD pattern',
+  triangle_pattern: 'Triangle pattern',
+  three_drives_pattern: 'Three drives',
+  elliott_impulse: 'Elliott 1-2-3-4-5',
+  elliott_correction: 'Elliott A-B-C',
+  elliott_triangle: 'Elliott A-B-C-D-E',
+  elliott_double_combo: 'Elliott W-X-Y',
+  elliott_triple_combo: 'Elliott W-X-Y-X-Z',
+  cyclic_lines: 'Cyclic lines',
+  time_cycles: 'Time cycles',
+  sine_line: 'Sine line',
   fibonacci: 'Fib retracement',
   fib_extension: 'Fib extension',
   fib_channel: 'Fib channel',
@@ -1605,7 +1619,12 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
         activeTool === 'short_position' ||
         activeTool === 'text';
 
-      if (!isSinglePoint && !isMultiPointTool(activeTool) && draftPointsRef.current.length === 0) {
+      if (
+        !isSinglePoint &&
+        !isMultiPointTool(activeTool) &&
+        getRequiredPointCount(activeTool) <= 3 &&
+        draftPointsRef.current.length === 0
+      ) {
         placePointAt(xy, false);
         touchPlacedOnDownRef.current = true;
       }
