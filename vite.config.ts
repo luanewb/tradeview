@@ -103,6 +103,10 @@ export default defineConfig({
     proxy: yahooProxy,
     watch: {
       ignored: ['**/mt5_bridge/**', '**/logs/**', '**/data/**', '**/screenshot/**'],
+      awaitWriteFinish: {
+        stabilityThreshold: 120,
+        pollInterval: 40,
+      },
     },
   },
   preview: {
