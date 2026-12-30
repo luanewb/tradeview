@@ -229,6 +229,7 @@ export function drawPatternsCanvas(params: PatternsCanvasDrawParams): void {
   const bgAlpha = Math.max(0, Math.min(0.85, (d.bgOpacity ?? 20) / 100)) * strokeOpacity;
   const fillRgba = hexToRgba(fillBase, bgAlpha);
   const pts = d.points;
+  const hasExactPrices = pts.length === coords.length;
 
   // --- CHART PATTERNS ---
   if (d.tool === 'xabcd_pattern') {
@@ -237,17 +238,17 @@ export function drawPatternsCanvas(params: PatternsCanvasDrawParams): void {
       if (coords.length >= 5) drawFilledTriangle(ctx, coords[2], coords[3], coords[4], fillRgba);
     }
     if (coords.length >= 3) {
-      const r = safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price);
+      const r = hasExactPrices ? safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price) : null;
       drawRatioLine(ctx, coords[0], coords[2], r, d.color, strokeOpacity, theme, showLabels);
     }
     if (coords.length >= 4) {
-      const r = safeRatio(pts[3].price - pts[2].price, pts[2].price - pts[1].price);
+      const r = hasExactPrices ? safeRatio(pts[3].price - pts[2].price, pts[2].price - pts[1].price) : null;
       drawRatioLine(ctx, coords[1], coords[3], r, d.color, strokeOpacity, theme, showLabels);
     }
     if (coords.length >= 5) {
-      const rBd = safeRatio(pts[4].price - pts[3].price, pts[3].price - pts[2].price);
+      const rBd = hasExactPrices ? safeRatio(pts[4].price - pts[3].price, pts[3].price - pts[2].price) : null;
       drawRatioLine(ctx, coords[2], coords[4], rBd, d.color, strokeOpacity, theme, showLabels);
-      const rXd = safeRatio(pts[4].price - pts[1].price, pts[1].price - pts[0].price);
+      const rXd = hasExactPrices ? safeRatio(pts[4].price - pts[1].price, pts[1].price - pts[0].price) : null;
       drawRatioLine(ctx, coords[0], coords[4], rXd, d.color, strokeOpacity, theme, showLabels);
     }
     drawPolyline(ctx, coords, d.color, d.lineWidth, dash, strokeOpacity);
@@ -267,15 +268,15 @@ export function drawPatternsCanvas(params: PatternsCanvasDrawParams): void {
       if (coords.length >= 5) drawFilledTriangle(ctx, coords[2], coords[3], coords[4], fillRgba);
     }
     if (coords.length >= 3) {
-      const r = safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price);
+      const r = hasExactPrices ? safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price) : null;
       drawRatioLine(ctx, coords[0], coords[2], r, d.color, strokeOpacity, theme, showLabels);
     }
     if (coords.length >= 4) {
-      const rXc = safeRatio(pts[3].price - pts[0].price, pts[1].price - pts[0].price);
+      const rXc = hasExactPrices ? safeRatio(pts[3].price - pts[0].price, pts[1].price - pts[0].price) : null;
       drawRatioLine(ctx, coords[0], coords[3], rXc, d.color, strokeOpacity, theme, showLabels);
     }
     if (coords.length >= 5) {
-      const rXd = safeRatio(pts[4].price - pts[3].price, pts[3].price - pts[0].price);
+      const rXd = hasExactPrices ? safeRatio(pts[4].price - pts[3].price, pts[3].price - pts[0].price) : null;
       drawRatioLine(ctx, coords[0], coords[4], rXd, d.color, strokeOpacity, theme, showLabels);
     }
     drawPolyline(ctx, coords, d.color, d.lineWidth, dash, strokeOpacity);
@@ -353,11 +354,11 @@ export function drawPatternsCanvas(params: PatternsCanvasDrawParams): void {
 
   if (d.tool === 'abcd_pattern') {
     if (coords.length >= 3) {
-      const r = safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price);
+      const r = hasExactPrices ? safeRatio(pts[2].price - pts[1].price, pts[1].price - pts[0].price) : null;
       drawRatioLine(ctx, coords[0], coords[2], r, d.color, strokeOpacity, theme, showLabels);
     }
     if (coords.length >= 4) {
-      const r = safeRatio(pts[3].price - pts[2].price, pts[2].price - pts[1].price);
+      const r = hasExactPrices ? safeRatio(pts[3].price - pts[2].price, pts[2].price - pts[1].price) : null;
       drawRatioLine(ctx, coords[1], coords[3], r, d.color, strokeOpacity, theme, showLabels);
     }
     drawPolyline(ctx, coords, d.color, d.lineWidth, dash, strokeOpacity);
@@ -409,10 +410,9 @@ export function drawPatternsCanvas(params: PatternsCanvasDrawParams): void {
     ];
     for (const [aIdx, bIdx] of ratioPairs) {
       if (coords.length > bIdx) {
-        const r = safeRatio(
-          pts[bIdx].price - pts[bIdx - 1].price,
-          pts[bIdx - 1].price - pts[aIdx].price
-        );
+        const r = hasExactPrices
+          ? safeRatio(pts[bIdx].price - pts[bIdx - 1].price, pts[bIdx - 1].price - pts[aIdx].price)
+          : null;
         drawRatioLine(ctx, coords[aIdx], coords[bIdx], r, d.color, strokeOpacity, theme, showLabels);
       }
     }

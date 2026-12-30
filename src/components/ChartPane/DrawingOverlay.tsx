@@ -228,6 +228,8 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
   );
 
   const primitiveRef = useRef<DrawingsPrimitive | null>(null);
+  const PrimitiveCtor = DrawingsPrimitive;
+  const hitTestDrawingsFn = hitTestDrawings;
   const drawLayerRef = useRef<HTMLDivElement>(null);
   const draftPointsRef = useRef<DrawingPoint[]>([]);
   const hoverPointRef = useRef<DrawingPoint | null>(null);
@@ -436,10 +438,10 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
     [resolveDrawPoint, setDrawingCursor, setSnapIndicator]
   );
 
-  // Attach/detach native Canvas2D primitive when mainSeries changes
+  // Attach/detach native Canvas2D primitive when mainSeries or PrimitiveCtor changes (ensures Vite HMR updates render immediately)
   useEffect(() => {
     if (!chart || !mainSeries) return;
-    const primitive = new DrawingsPrimitive();
+    const primitive = new PrimitiveCtor();
     mainSeries.attachPrimitive(primitive);
     primitiveRef.current = primitive;
     const cur = latestRef.current;
@@ -478,7 +480,7 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
         primitiveRef.current = null;
       }
     };
-  }, [chart, chartRef, mainSeries, candlesRef]);
+  }, [chart, chartRef, mainSeries, candlesRef, PrimitiveCtor]);
 
   // Sync React state -> primitive when drawings, alerts, selection, visibility, tool, interval, or theme change
   useEffect(() => {
@@ -1311,6 +1313,7 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
     chart,
     mainSeries,
     candlesRef,
+    hitTestDrawingsFn,
     setSelectedDrawingId,
     setEditingDrawingId,
     openEditAlertModal,
