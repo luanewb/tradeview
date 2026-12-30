@@ -4305,7 +4305,7 @@ export const useTradeStore = create<TradeStore>()(
             // Detect newly filled Binance Futures positions
             for (const [key, nextPos] of nextMap.entries()) {
               if (prevMap.has(key)) continue;
-              if (consumeBinanceBotFill(nextPos.symbol, nextPos.side)) continue;
+              if (consumeBinanceBotFill(nextPos.symbol, nextPos.side, nextPos.updateTime)) continue;
               const symU = nextPos.symbol.toUpperCase();
               const hadLimitDrop = prevSnap.openOrders.some(
                 (o) =>
@@ -4329,6 +4329,11 @@ export const useTradeStore = create<TradeStore>()(
                   !o.type.includes('TAKE_PROFIT') &&
                   matchesPosSide(o.positionSide, nextPos.positionSide)
               );
+              const hasUpdateTime = typeof nextPos.updateTime === 'number' && nextPos.updateTime > 0;
+              const fillId = hasUpdateTime
+                ? String(nextPos.updateTime)
+                : `${nextPos.entryPrice}:${nextPos.qty}`;
+              const fillDedupKey = `bn-order:fill:${snap.mode}:${symU}:${(nextPos.positionSide || 'BOTH').toUpperCase()}:${nextPos.side}:${fillId}`;
               sendTelegramOrderNotification(tg, {
                 event: hadLimitDrop ? 'fill_limit' : 'fill_market',
                 broker: 'binance',
@@ -4340,6 +4345,8 @@ export const useTradeStore = create<TradeStore>()(
                 takeProfit: tpOrd ? tpOrd.stopPrice || tpOrd.price : undefined,
                 stopLoss: slOrd ? slOrd.stopPrice || slOrd.price : undefined,
                 timestamp: nextPos.updateTime || Date.now(),
+                dedupKey: fillDedupKey,
+                dedupTtlMs: hasUpdateTime ? 86_400_000 : 600_000,
               });
             }
 
@@ -4348,7 +4355,11 @@ export const useTradeStore = create<TradeStore>()(
             const latestTickers = get().tickers;
             for (const [key, prevPos] of prevMap.entries()) {
               if (nextMap.has(key)) continue;
-              if (consumeBinanceManualClose(prevPos.symbol, prevPos.positionSide)) continue;
+              if (
+                consumeBinanceManualClose(prevPos.symbol, prevPos.positionSide, prevPos.updateTime)
+              ) {
+                continue;
+              }
               const symU = prevPos.symbol.toUpperCase();
               const prevTpOrd = prevSnap.openOrders.find(
                 (o) =>
@@ -4422,6 +4433,12 @@ export const useTradeStore = create<TradeStore>()(
                         prevPos.entryPrice) *
                       100
                     : 0;
+                const hasPrevUpdateTime =
+                  typeof prevPos.updateTime === 'number' && prevPos.updateTime > 0;
+                const closeId = hasPrevUpdateTime
+                  ? String(prevPos.updateTime)
+                  : `${prevPos.entryPrice}:${prevPos.qty}`;
+                const closeDedupKey = `bn-order:close:${snap.mode}:${symU}:${(prevPos.positionSide || 'BOTH').toUpperCase()}:${prevPos.side}:${closeId}`;
                 sendTelegramOrderNotification(tg, {
                   event: hitEvent,
                   broker: 'binance',
@@ -4434,6 +4451,8 @@ export const useTradeStore = create<TradeStore>()(
                   pnl,
                   pnlPct,
                   timestamp: nowMs,
+                  dedupKey: closeDedupKey,
+                  dedupTtlMs: hasPrevUpdateTime ? 86_400_000 : 600_000,
                 });
               }
             }
@@ -4571,6 +4590,8 @@ export const useTradeStore = create<TradeStore>()(
               takeProfit: tpVal,
               stopLoss: slVal,
               timestamp: openedAt,
+              dedupKey: `paper-order:fill:${posId}`,
+              dedupTtlMs: 60_000,
             });
           }
         } else {
@@ -4674,6 +4695,8 @@ export const useTradeStore = create<TradeStore>()(
             pnl,
             pnlPct,
             timestamp: Date.now(),
+            dedupKey: `paper-order:close:${pos.id}`,
+            dedupTtlMs: 86_400_000,
           });
         }
       },
@@ -5134,6 +5157,8 @@ export const useTradeStore = create<TradeStore>()(
                 takeProfit: o.takeProfit,
                 stopLoss: o.stopLoss,
                 timestamp: Date.now(),
+                dedupKey: `paper-order:fill:${o.id}`,
+                dedupTtlMs: 86_400_000,
               });
             }
           }

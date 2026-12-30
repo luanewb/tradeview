@@ -1,6 +1,7 @@
 import type { AlertSourceKind, Interval, OrderSide, TelegramConfig } from '../types/trading';
 import { formatAlertInterval } from '../utils/alerts';
 import { formatPrice } from '../utils/indicators';
+import { claimAlertTriggerOnServer } from './accountSync';
 
 export type BrowserNotificationPermission = NotificationPermission | 'unsupported';
 
@@ -335,6 +336,8 @@ export interface TelegramOrderPayload {
   pnl?: number;
   pnlPct?: number;
   timestamp?: number;
+  dedupKey?: string;
+  dedupTtlMs?: number;
 }
 
 export function formatTelegramOrderHtml(payload: TelegramOrderPayload): string {
@@ -403,48 +406,223 @@ export function formatTelegramOrderHtml(payload: TelegramOrderPayload): string {
   return lines.join('\n');
 }
 
+const ORDER_NOTIF_CLAIMS_KEY = 'tradeview-order-notif-claims-v1';
+const MAX_ORDER_NOTIF_CLAIMS = 300;
+const DEFAULT_ORDER_NOTIF_TTL_MS = 6 * 60 * 60 * 1000;
+const MAX_ORDER_NOTIF_TTL_MS = 86_400_000;
+const localOrderNotifClaims = new Map<string, number>();
+
+function readOrderNotifClaims(): Record<string, number> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(ORDER_NOTIF_CLAIMS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+
+function writeOrderNotifClaims(claims: Record<string, number>, now: number): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const entries = Object.entries(claims)
+      .filter(([, exp]) => typeof exp === 'number' && Number.isFinite(exp) && exp > now)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAX_ORDER_NOTIF_CLAIMS);
+    const compacted: Record<string, number> = {};
+    for (const [key, exp] of entries) {
+      compacted[key] = exp;
+    }
+    localStorage.setItem(ORDER_NOTIF_CLAIMS_KEY, JSON.stringify(compacted));
+  } catch {
+    // Ignore storage quota or access errors
+  }
+}
+
+function claimLocalOrderNotification(key: string, ttlMs: number): boolean {
+  const now = Date.now();
+  for (const [k, exp] of localOrderNotifClaims.entries()) {
+    if (exp <= now) localOrderNotifClaims.delete(k);
+  }
+  const localExp = localOrderNotifClaims.get(key);
+  if (localExp && localExp > now) {
+    return false;
+  }
+
+  const stored = readOrderNotifClaims();
+  const storedExp = stored[key];
+  if (typeof storedExp === 'number' && Number.isFinite(storedExp) && storedExp > now) {
+    localOrderNotifClaims.set(key, storedExp);
+    return false;
+  }
+
+  const exp = now + ttlMs;
+  localOrderNotifClaims.set(key, exp);
+  stored[key] = exp;
+  writeOrderNotifClaims(stored, now);
+  return true;
+}
+
 export function sendTelegramOrderNotification(
   tg: TelegramConfig | null | undefined,
   payload: TelegramOrderPayload
 ): void {
   if (!tg || !tg.botToken.trim() || !tg.chatId.trim() || tg.notifyOrders === false) return;
   const html = formatTelegramOrderHtml(payload);
+  if (payload.dedupKey) {
+    const dedupKey = payload.dedupKey;
+    const ttlMs = Math.max(
+      5_000,
+      Math.min(MAX_ORDER_NOTIF_TTL_MS, Math.round(payload.dedupTtlMs ?? DEFAULT_ORDER_NOTIF_TTL_MS))
+    );
+    if (!claimLocalOrderNotification(dedupKey, ttlMs)) return;
+    void (async () => {
+      const claimed = await claimAlertTriggerOnServer(dedupKey, ttlMs);
+      if (!claimed) return;
+      await sendTelegramMessage(tg.botToken, tg.chatId, html);
+    })().catch(() => null);
+    return;
+  }
   void sendTelegramMessage(tg.botToken, tg.chatId, html).catch(() => null);
 }
 
-const BINANCE_DEDUP_TTL_MS = 60_000;
-const binanceManualCloseMarks = new Map<string, number>();
-const binanceBotFillMarks = new Map<string, number>();
+interface BinanceDedupMark {
+  markedAt: number;
+  exp: number;
+}
 
-function pruneExpiredMarks(map: Map<string, number>, now: number): void {
-  for (const [k, exp] of map.entries()) {
-    if (exp <= now) map.delete(k);
+const BINANCE_DEDUP_TTL_MS = 120_000;
+const BINANCE_MANUAL_CLOSE_STORAGE_KEY = 'tradeview-binance-manual-close-v1';
+const BINANCE_BOT_FILL_STORAGE_KEY = 'tradeview-binance-bot-fill-v1';
+const binanceManualCloseMarks = new Map<string, BinanceDedupMark>();
+const binanceBotFillMarks = new Map<string, BinanceDedupMark>();
+
+function pruneExpiredMarks(map: Map<string, BinanceDedupMark>, now: number): void {
+  for (const [k, mark] of map.entries()) {
+    if (!mark || mark.exp <= now) map.delete(k);
   }
+}
+
+function readStoredMarks(storageKey: string, now: number): Record<string, BinanceDedupMark> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, BinanceDedupMark> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (
+        v &&
+        typeof v === 'object' &&
+        typeof (v as BinanceDedupMark).markedAt === 'number' &&
+        typeof (v as BinanceDedupMark).exp === 'number' &&
+        (v as BinanceDedupMark).exp > now
+      ) {
+        result[k] = {
+          markedAt: (v as BinanceDedupMark).markedAt,
+          exp: (v as BinanceDedupMark).exp,
+        };
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredMarks(
+  storageKey: string,
+  marks: Record<string, BinanceDedupMark>,
+  now: number
+): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const valid: Record<string, BinanceDedupMark> = {};
+    for (const [k, m] of Object.entries(marks)) {
+      if (m && m.exp > now) valid[k] = m;
+    }
+    localStorage.setItem(storageKey, JSON.stringify(valid));
+  } catch {
+    // Ignore storage quota or access errors
+  }
+}
+
+function setBinanceDedupMark(
+  map: Map<string, BinanceDedupMark>,
+  storageKey: string,
+  key: string,
+  now: number
+): void {
+  pruneExpiredMarks(map, now);
+  const mark: BinanceDedupMark = { markedAt: now, exp: now + BINANCE_DEDUP_TTL_MS };
+  map.set(key, mark);
+  const stored = readStoredMarks(storageKey, now);
+  stored[key] = mark;
+  writeStoredMarks(storageKey, stored, now);
+}
+
+function getBinanceDedupMark(
+  map: Map<string, BinanceDedupMark>,
+  storageKey: string,
+  key: string,
+  now: number
+): BinanceDedupMark | null {
+  pruneExpiredMarks(map, now);
+  const mem = map.get(key);
+  if (mem && mem.exp > now) return mem;
+  const stored = readStoredMarks(storageKey, now);
+  const fromStorage = stored[key];
+  if (fromStorage && fromStorage.exp > now) {
+    map.set(key, fromStorage);
+    return fromStorage;
+  }
+  return null;
 }
 
 export function markBinanceManualClose(symbol: string, positionSide?: string): void {
   const now = Date.now();
-  pruneExpiredMarks(binanceManualCloseMarks, now);
   const key = `${symbol.toUpperCase()}:${(positionSide || 'BOTH').toUpperCase()}`;
-  binanceManualCloseMarks.set(key, now + BINANCE_DEDUP_TTL_MS);
+  setBinanceDedupMark(binanceManualCloseMarks, BINANCE_MANUAL_CLOSE_STORAGE_KEY, key, now);
 }
 
-export function consumeBinanceManualClose(symbol: string, positionSide?: string): boolean {
+export function consumeBinanceManualClose(
+  symbol: string,
+  positionSide?: string,
+  posUpdateTime?: number
+): boolean {
   const now = Date.now();
-  pruneExpiredMarks(binanceManualCloseMarks, now);
   const symU = symbol.toUpperCase();
   const sideU = (positionSide || 'BOTH').toUpperCase();
+  const matches = (mark: BinanceDedupMark | null): boolean =>
+    Boolean(
+      mark &&
+        mark.exp > now &&
+        (!posUpdateTime || posUpdateTime <= 0 || mark.markedAt >= posUpdateTime - 5_000)
+    );
   const exactKey = `${symU}:${sideU}`;
-  const exactExp = binanceManualCloseMarks.get(exactKey);
-  if (exactExp && exactExp > now) {
-    binanceManualCloseMarks.delete(exactKey);
+  if (
+    matches(
+      getBinanceDedupMark(binanceManualCloseMarks, BINANCE_MANUAL_CLOSE_STORAGE_KEY, exactKey, now)
+    )
+  ) {
     return true;
   }
   if (sideU !== 'BOTH') {
     const bothKey = `${symU}:BOTH`;
-    const bothExp = binanceManualCloseMarks.get(bothKey);
-    if (bothExp && bothExp > now) {
-      binanceManualCloseMarks.delete(bothKey);
+    if (
+      matches(
+        getBinanceDedupMark(
+          binanceManualCloseMarks,
+          BINANCE_MANUAL_CLOSE_STORAGE_KEY,
+          bothKey,
+          now
+        )
+      )
+    ) {
       return true;
     }
   }
@@ -453,19 +631,21 @@ export function consumeBinanceManualClose(symbol: string, positionSide?: string)
 
 export function markBinanceBotFill(symbol: string, side: OrderSide): void {
   const now = Date.now();
-  pruneExpiredMarks(binanceBotFillMarks, now);
   const key = `${symbol.toUpperCase()}:${side}`;
-  binanceBotFillMarks.set(key, now + BINANCE_DEDUP_TTL_MS);
+  setBinanceDedupMark(binanceBotFillMarks, BINANCE_BOT_FILL_STORAGE_KEY, key, now);
 }
 
-export function consumeBinanceBotFill(symbol: string, side: OrderSide): boolean {
+export function consumeBinanceBotFill(
+  symbol: string,
+  side: OrderSide,
+  posUpdateTime?: number
+): boolean {
   const now = Date.now();
-  pruneExpiredMarks(binanceBotFillMarks, now);
   const key = `${symbol.toUpperCase()}:${side}`;
-  const exp = binanceBotFillMarks.get(key);
-  if (exp && exp > now) {
-    binanceBotFillMarks.delete(key);
-    return true;
-  }
-  return false;
+  const mark = getBinanceDedupMark(binanceBotFillMarks, BINANCE_BOT_FILL_STORAGE_KEY, key, now);
+  return Boolean(
+    mark &&
+      mark.exp > now &&
+      (!posUpdateTime || posUpdateTime <= 0 || posUpdateTime <= mark.markedAt + 30_000)
+  );
 }

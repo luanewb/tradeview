@@ -201,6 +201,7 @@ export async function placeBinanceOrder(payload: {
     body: JSON.stringify(body),
   });
   if (res.ok && payload.market === 'spot' && payload.type === 'MARKET' && !skipOrderTelegram) {
+    const spotOrderId = res.order?.orderId ?? res.order?.clientOrderId;
     sendTelegramOrderNotification(useTradeStore.getState().telegramConfig, {
       event: 'fill_market',
       broker: 'binance',
@@ -212,6 +213,12 @@ export async function placeBinanceOrder(payload: {
       takeProfit: payload.takeProfit,
       stopLoss: payload.stopLoss,
       timestamp: Date.now(),
+      ...(spotOrderId !== undefined && spotOrderId !== null && String(spotOrderId).trim()
+        ? {
+            dedupKey: `bn-order:spot:${res.mode}:${res.symbol.toUpperCase()}:${String(spotOrderId)}`,
+            dedupTtlMs: 86_400_000,
+          }
+        : {}),
     });
   }
   return res;
