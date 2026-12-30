@@ -21,6 +21,7 @@ import {
   runWithRemoteSnapshotGuard,
   type AlertSyncData,
   type IndicatorSyncData,
+  type PaperTradingSyncData,
   type PositionDrawingSyncData,
   type RightPanelSyncData,
   type WatchlistSyncData,
@@ -155,8 +156,14 @@ const ALERT_SYNC_STORAGE_KEY = 'tradeview-alert-sync-v1';
 const INDICATOR_SYNC_STORAGE_KEY = 'tradeview-indicator-sync-v1';
 const RIGHT_PANEL_SYNC_STORAGE_KEY = 'tradeview-right-panel-sync-v1';
 const POSITION_DRAWING_SYNC_STORAGE_KEY = 'tradeview-position-drawing-sync-v1';
+const PAPER_TRADING_SYNC_STORAGE_KEY = 'tradeview-paper-trading-sync-v1';
 
 function nextPositionDrawingsUpdatedAt(current: number): number {
+  const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
+  return Math.max(Date.now(), safe + 1);
+}
+
+function nextPaperTradingUpdatedAt(current: number): number {
   const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
   return Math.max(Date.now(), safe + 1);
 }
@@ -985,6 +992,7 @@ interface TradeStore {
   positions: PaperPosition[];
   openOrders: PaperOrder[];
   orderHistory: PaperTradeHistory[];
+  paperTradingUpdatedAt: number;
 
   // Actions
   setTheme: (theme: ThemeMode) => void;
@@ -1192,6 +1200,10 @@ interface TradeStore {
     incoming: Partial<PositionDrawingSyncData>,
     options?: { force?: boolean }
   ) => boolean;
+  syncPaperTradingFromRemote: (
+    incoming: Partial<PaperTradingSyncData>,
+    options?: { force?: boolean }
+  ) => boolean;
   setTelegramConfig: (patch: Partial<TelegramConfig>) => void;
   evaluateIndicatorAlertsForCandles: (
     symbol: string,
@@ -1320,6 +1332,7 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     positions: state.positions,
     openOrders: state.openOrders,
     orderHistory: state.orderHistory,
+    paperTradingUpdatedAt: state.paperTradingUpdatedAt,
   };
 }
 
@@ -1573,6 +1586,45 @@ function normalizePersistedSnapshot(
       canonicalSyncedOrderDrawings
     ),
   }));
+
+  merged.paperTradingUpdatedAt =
+    typeof persisted.paperTradingUpdatedAt === 'number' &&
+    Number.isFinite(persisted.paperTradingUpdatedAt) &&
+    persisted.paperTradingUpdatedAt >= 0
+      ? persisted.paperTradingUpdatedAt
+      : 0;
+
+  if (!options.fromAccountSnapshot && typeof localStorage !== 'undefined') {
+    try {
+      const rawPaperSync = localStorage.getItem(PAPER_TRADING_SYNC_STORAGE_KEY);
+      if (rawPaperSync) {
+        const packet = JSON.parse(rawPaperSync) as Partial<PaperTradingSyncData>;
+        if (
+          packet &&
+          typeof packet === 'object' &&
+          typeof packet.balance === 'number' &&
+          Number.isFinite(packet.balance) &&
+          typeof packet.realizedPnl === 'number' &&
+          Number.isFinite(packet.realizedPnl) &&
+          Array.isArray(packet.positions) &&
+          Array.isArray(packet.openOrders) &&
+          Array.isArray(packet.orderHistory) &&
+          typeof packet.paperTradingUpdatedAt === 'number' &&
+          Number.isFinite(packet.paperTradingUpdatedAt) &&
+          packet.paperTradingUpdatedAt > merged.paperTradingUpdatedAt
+        ) {
+          merged.balance = packet.balance;
+          merged.realizedPnl = packet.realizedPnl;
+          merged.positions = packet.positions.map((p) => ({ ...p }));
+          merged.openOrders = packet.openOrders.map((o) => ({ ...o }));
+          merged.orderHistory = packet.orderHistory.slice(0, 200).map((h) => ({ ...h }));
+          merged.paperTradingUpdatedAt = packet.paperTradingUpdatedAt;
+        }
+      }
+    } catch {
+      // Ignore malformed paper trading sync cache
+    }
+  }
 
   if (!merged.panes.some((p) => p.id === merged.activePaneId)) {
     merged.activePaneId = merged.panes[0].id;
@@ -1866,6 +1918,7 @@ export const useTradeStore = create<TradeStore>()(
       positions: [],
       openOrders: [],
       orderHistory: [],
+      paperTradingUpdatedAt: 0,
 
       setTheme: (theme) => {
         document.documentElement.setAttribute('data-theme', theme);
@@ -3006,6 +3059,63 @@ export const useTradeStore = create<TradeStore>()(
               ...(editingStillExists
                 ? {}
                 : { editingDrawingId: null, editingDrawingInitialTab: null }),
+            });
+          });
+        } finally {
+          suppressPersistWrite = false;
+        }
+        return true;
+      },
+      syncPaperTradingFromRemote: (incoming, options) => {
+        if (
+          !incoming ||
+          typeof incoming.balance !== 'number' ||
+          !Number.isFinite(incoming.balance) ||
+          typeof incoming.realizedPnl !== 'number' ||
+          !Number.isFinite(incoming.realizedPnl) ||
+          !Array.isArray(incoming.positions) ||
+          !Array.isArray(incoming.openOrders) ||
+          !Array.isArray(incoming.orderHistory)
+        ) {
+          return false;
+        }
+        const state = get();
+        const incomingTs =
+          typeof incoming.paperTradingUpdatedAt === 'number' &&
+          Number.isFinite(incoming.paperTradingUpdatedAt)
+            ? incoming.paperTradingUpdatedAt
+            : 0;
+        if (!options?.force && incomingTs <= state.paperTradingUpdatedAt) {
+          return false;
+        }
+
+        const nextPositions = incoming.positions.map((p) => ({ ...p }));
+        const nextOpenOrders = incoming.openOrders.map((o) => ({ ...o }));
+        const nextOrderHistory = incoming.orderHistory.slice(0, 200).map((h) => ({ ...h }));
+        const nextTs = options?.force
+          ? Math.max(incomingTs, state.paperTradingUpdatedAt)
+          : incomingTs;
+
+        const changed =
+          incoming.balance !== state.balance ||
+          incoming.realizedPnl !== state.realizedPnl ||
+          JSON.stringify(nextPositions) !== JSON.stringify(state.positions) ||
+          JSON.stringify(nextOpenOrders) !== JSON.stringify(state.openOrders) ||
+          JSON.stringify(nextOrderHistory) !== JSON.stringify(state.orderHistory);
+        if (!changed && nextTs === state.paperTradingUpdatedAt) {
+          return false;
+        }
+
+        suppressPersistWrite = true;
+        try {
+          runWithRemoteSnapshotGuard(() => {
+            set({
+              balance: incoming.balance,
+              realizedPnl: incoming.realizedPnl,
+              positions: nextPositions,
+              openOrders: nextOpenOrders,
+              orderHistory: nextOrderHistory,
+              paperTradingUpdatedAt: nextTs,
             });
           });
         } finally {
@@ -4851,6 +4961,7 @@ export const useTradeStore = create<TradeStore>()(
           set((s) =>
             withLayoutSync(s, {
               positions: [position, ...s.positions],
+              paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt),
               drawings: [...s.drawings, linkedDrawing],
               ...(shouldOpenPanel
                 ? {
@@ -4897,10 +5008,14 @@ export const useTradeStore = create<TradeStore>()(
             shouldOpenPanel
               ? {
                   openOrders: [order, ...s.openOrders],
+                  paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt),
                   bottomPanelOpen: true,
                   bottomPanelTab: 'orders',
                 }
-              : { openOrders: [order, ...s.openOrders] }
+              : {
+                  openOrders: [order, ...s.openOrders],
+                  paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt),
+                }
           );
           get().pushNotification(
             `${side === 'buy' ? 'BUY' : 'SELL'} Limit placed · ${sym}`,
@@ -4956,6 +5071,7 @@ export const useTradeStore = create<TradeStore>()(
             orderHistory: [record, ...s.orderHistory].slice(0, 200),
             balance: s.balance + pnl,
             realizedPnl: s.realizedPnl + pnl,
+            paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt),
           };
           return drawingsChanged ? withLayoutSync(s, { ...basePatch, drawings: nextDrawings }) : basePatch;
         });
@@ -4992,14 +5108,32 @@ export const useTradeStore = create<TradeStore>()(
         }
       },
       cancelOrder: (orderId) =>
-        set((s) => ({ openOrders: s.openOrders.filter((o) => o.id !== orderId) })),
+        set((s) => {
+          const nextOpenOrders = s.openOrders.filter((o) => o.id !== orderId);
+          if (nextOpenOrders.length === s.openOrders.length) return {};
+          return {
+            openOrders: nextOpenOrders,
+            paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt),
+          };
+        }),
       updateOrderPrice: (orderId, newPrice) => {
         if (!Number.isFinite(newPrice) || newPrice <= 0) return;
-        set((s) => ({
-          openOrders: s.openOrders.map((o) =>
-            o.id === orderId ? { ...o, price: newPrice } : o
-          ),
-        }));
+        set((s) => {
+          let changed = false;
+          const nextOpenOrders = s.openOrders.map((o) => {
+            if (o.id === orderId) {
+              if (o.price === newPrice) return o;
+              changed = true;
+              return { ...o, price: newPrice };
+            }
+            return o;
+          });
+          if (!changed) return {};
+          return {
+            openOrders: nextOpenOrders,
+            paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt),
+          };
+        });
       },
       updatePositionTpSl: (positionId, patch) => {
         set((s) => {
@@ -5056,9 +5190,16 @@ export const useTradeStore = create<TradeStore>()(
             return d;
           });
           if (drawingsChanged) {
-            return withLayoutSync(s, { positions: nextPositions, drawings: nextDrawings });
+            return withLayoutSync(s, {
+              positions: nextPositions,
+              paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt),
+              drawings: nextDrawings,
+            });
           }
-          return { positions: nextPositions };
+          return {
+            positions: nextPositions,
+            paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt),
+          };
         });
       },
       ensurePositionDrawing: ({
@@ -5135,12 +5276,23 @@ export const useTradeStore = create<TradeStore>()(
                   ],
                 };
               });
+              let paperLinkedChanged = false;
               const nextPositions = linkedPositionId.startsWith('binance:')
                 ? s.positions
-                : s.positions.map((p) =>
-                    p.id === linkedPositionId ? { ...p, linkedDrawingId: existing.id } : p
-                  );
-              return withLayoutSync(s, { drawings: nextDrawings, positions: nextPositions });
+                : s.positions.map((p) => {
+                    if (p.id === linkedPositionId && p.linkedDrawingId !== existing.id) {
+                      paperLinkedChanged = true;
+                      return { ...p, linkedDrawingId: existing.id };
+                    }
+                    return p;
+                  });
+              return withLayoutSync(s, {
+                drawings: nextDrawings,
+                positions: nextPositions,
+                ...(paperLinkedChanged
+                  ? { paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt) }
+                  : {}),
+              });
             });
           }
           return existing.id;
@@ -5183,14 +5335,22 @@ export const useTradeStore = create<TradeStore>()(
           locked: false,
         };
         set((s) => {
+          let paperLinkedChanged = false;
           const nextPositions = linkedPositionId.startsWith('binance:')
             ? s.positions
-            : s.positions.map((p) =>
-                p.id === linkedPositionId ? { ...p, linkedDrawingId: newId } : p
-              );
+            : s.positions.map((p) => {
+                if (p.id === linkedPositionId && p.linkedDrawingId !== newId) {
+                  paperLinkedChanged = true;
+                  return { ...p, linkedDrawingId: newId };
+                }
+                return p;
+              });
           return withLayoutSync(s, {
             drawings: [...s.drawings, drawing],
             positions: nextPositions,
+            ...(paperLinkedChanged
+              ? { paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt) }
+              : {}),
           });
         });
         return newId;
@@ -5245,6 +5405,7 @@ export const useTradeStore = create<TradeStore>()(
           positions: [],
           openOrders: [],
           orderHistory: [],
+          paperTradingUpdatedAt: nextPaperTradingUpdatedAt(get().paperTradingUpdatedAt),
         });
         get().pushNotification('Paper account reset', 'Balance restored to $100,000.00', 'info');
       },
@@ -5425,6 +5586,9 @@ export const useTradeStore = create<TradeStore>()(
             const fillBuy = o.side === 'buy' && price <= o.price;
             const fillSell = o.side === 'sell' && price >= o.price;
             if (fillBuy || fillSell) {
+              if (!claimAlertTrigger(`paper-fill:${o.id}`, 30_000)) {
+                continue;
+              }
               const posId = `pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
               const drwId = `drw-pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
               const tool: 'long_position' | 'short_position' =
@@ -5478,6 +5642,7 @@ export const useTradeStore = create<TradeStore>()(
                     },
                     ...s.positions,
                   ],
+                  paperTradingUpdatedAt: nextPaperTradingUpdatedAt(s.paperTradingUpdatedAt),
                   drawings: [...s.drawings, linkedDrawing],
                 })
               );
@@ -5508,14 +5673,18 @@ export const useTradeStore = create<TradeStore>()(
         for (const p of positions) {
           if (p.side === 'buy') {
             if (p.takeProfit && price >= p.takeProfit) {
+              if (!claimAlertTrigger(`paper-tpsl:${p.id}`, 30_000)) continue;
               get().closePosition(p.id, p.takeProfit, 'tp');
             } else if (p.stopLoss && price <= p.stopLoss) {
+              if (!claimAlertTrigger(`paper-tpsl:${p.id}`, 30_000)) continue;
               get().closePosition(p.id, p.stopLoss, 'sl');
             }
           } else {
             if (p.takeProfit && price <= p.takeProfit) {
+              if (!claimAlertTrigger(`paper-tpsl:${p.id}`, 30_000)) continue;
               get().closePosition(p.id, p.takeProfit, 'tp');
             } else if (p.stopLoss && price >= p.stopLoss) {
+              if (!claimAlertTrigger(`paper-tpsl:${p.id}`, 30_000)) continue;
               get().closePosition(p.id, p.stopLoss, 'sl');
             }
           }
@@ -5812,6 +5981,7 @@ export const useTradeStore = create<TradeStore>()(
           positions: [],
           openOrders: [],
           orderHistory: [],
+          paperTradingUpdatedAt: nextPaperTradingUpdatedAt(get().paperTradingUpdatedAt),
         });
         syncLayoutIdInUrl(defaultLayout.id);
       },

@@ -60,6 +60,11 @@ import {
   startPositionDrawingSync,
 } from './services/positionDrawingSync';
 import {
+  flushPendingPaperTradingPatch,
+  publishLocalPaperTradingChange,
+  startPaperTradingSync,
+} from './services/paperTradingSync';
+import {
   flushPendingWatchlistPatch,
   publishLocalWatchlistChange,
   startWatchlistSync,
@@ -483,6 +488,9 @@ export const App: React.FC = () => {
   // Keep filled-order SL/Entry/TP position boxes synchronized across layouts, tabs & devices
   useEffect(() => startPositionDrawingSync(), []);
 
+  // Keep paper trading positions/orders/history/balance synchronized across tabs & devices
+  useEffect(() => startPaperTradingSync(), []);
+
   // Automatically sync persisted chart settings to the signed-in account
   useEffect(() => {
     const WATCHLIST_SYNC_KEYS = new Set([
@@ -517,6 +525,14 @@ export const App: React.FC = () => {
     const POSITION_DRAWING_SYNC_KEYS = new Set([
       'positionDrawingsUpdatedAt',
     ]);
+    const PAPER_TRADING_SYNC_KEYS = new Set([
+      'balance',
+      'realizedPnl',
+      'positions',
+      'openOrders',
+      'orderHistory',
+      'paperTradingUpdatedAt',
+    ]);
     let prevSnapshot = extractPersistedTradeSnapshot(useTradeStore.getState());
     const keys = Object.keys(prevSnapshot);
 
@@ -527,6 +543,7 @@ export const App: React.FC = () => {
       let indicatorChanged = false;
       let rightPanelChanged = false;
       let positionDrawingsChanged = false;
+      let paperTradingChanged = false;
       let otherChanged = false;
       for (let i = 0; i < keys.length; i += 1) {
         const k = keys[i];
@@ -541,6 +558,8 @@ export const App: React.FC = () => {
             rightPanelChanged = true;
           } else if (POSITION_DRAWING_SYNC_KEYS.has(k)) {
             positionDrawingsChanged = true;
+          } else if (PAPER_TRADING_SYNC_KEYS.has(k)) {
+            paperTradingChanged = true;
           } else {
             otherChanged = true;
           }
@@ -552,6 +571,7 @@ export const App: React.FC = () => {
         !indicatorChanged &&
         !rightPanelChanged &&
         !positionDrawingsChanged &&
+        !paperTradingChanged &&
         !otherChanged
       )
         return;
@@ -572,6 +592,9 @@ export const App: React.FC = () => {
       if (positionDrawingsChanged) {
         publishLocalPositionDrawingChange();
       }
+      if (paperTradingChanged) {
+        publishLocalPaperTradingChange();
+      }
       if (otherChanged) {
         useAuthStore.getState().scheduleAutoSync();
       }
@@ -590,6 +613,7 @@ export const App: React.FC = () => {
         flushPendingIndicatorPatch();
         flushPendingRightPanelPatch();
         flushPendingPositionDrawingPatch();
+        flushPendingPaperTradingPatch();
         useAuthStore.getState().flushBeaconSync();
       }
     };
@@ -600,6 +624,7 @@ export const App: React.FC = () => {
       flushPendingIndicatorPatch();
       flushPendingRightPanelPatch();
       flushPendingPositionDrawingPatch();
+      flushPendingPaperTradingPatch();
       useAuthStore.getState().flushBeaconSync();
     };
 

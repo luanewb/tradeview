@@ -20,6 +20,9 @@ import type {
   AlertSortKey,
   AlertStatusFilter,
   DrawingObject,
+  PaperOrder,
+  PaperPosition,
+  PaperTradeHistory,
   PineScriptItem,
   PriceAlert,
   RightPanelTab,
@@ -143,6 +146,27 @@ export interface PositionDrawingPatchResponse {
   positionDrawingsUpdatedAt?: number;
   updatedAt?: number;
   positionDrawingSync?: PositionDrawingSyncData;
+}
+
+export interface PaperTradingSyncData {
+  balance: number;
+  realizedPnl: number;
+  positions: PaperPosition[];
+  openOrders: PaperOrder[];
+  orderHistory: PaperTradeHistory[];
+  paperTradingUpdatedAt: number;
+}
+
+export interface PaperTradingPatchRequest extends PaperTradingSyncData {
+  clientId: string;
+}
+
+export interface PaperTradingPatchResponse {
+  ok: boolean;
+  stale?: boolean;
+  paperTradingUpdatedAt?: number;
+  updatedAt?: number;
+  paperTradingSync?: PaperTradingSyncData;
 }
 
 interface SessionResponse {
@@ -419,6 +443,31 @@ export function beaconPatchAccountPositionDrawings(
       type: 'application/json',
     });
     return navigator.sendBeacon('/api/profile/position-drawings', blob);
+  } catch {
+    return false;
+  }
+}
+
+export function patchAccountPaperTrading(
+  payload: PaperTradingPatchRequest
+): Promise<PaperTradingPatchResponse> {
+  return requestJson<PaperTradingPatchResponse>('/api/profile/paper-trading', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function beaconPatchAccountPaperTrading(
+  payload: PaperTradingPatchRequest
+): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
+    return false;
+  }
+  try {
+    const blob = new Blob([JSON.stringify(payload)], {
+      type: 'application/json',
+    });
+    return navigator.sendBeacon('/api/profile/paper-trading', blob);
   } catch {
     return false;
   }

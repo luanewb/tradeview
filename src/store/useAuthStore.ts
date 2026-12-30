@@ -37,6 +37,11 @@ import {
   syncStoredPositionDrawingCacheFromStore,
 } from '../services/positionDrawingSync';
 import {
+  clearStoredPaperTradingSyncPacket,
+  reconcileLocalPaperTradingAfterBootstrap,
+  syncStoredPaperTradingCacheFromStore,
+} from '../services/paperTradingSync';
+import {
   clearStoredWatchlistSyncPacket,
   reconcileLocalWatchlistAfterBootstrap,
   syncStoredWatchlistCacheFromStore,
@@ -192,6 +197,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
             reconcileLocalIndicatorsAfterBootstrap(session.user.id);
             reconcileLocalRightPanelAfterBootstrap(session.user.id);
             reconcileLocalPositionDrawingsAfterBootstrap(session.user.id);
+            reconcileLocalPaperTradingAfterBootstrap(session.user.id);
             return;
           }
         } catch (err) {
@@ -217,6 +223,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         syncStoredIndicatorCacheFromStore(session.user.id, false);
         syncStoredRightPanelCacheFromStore(session.user.id, false);
         syncStoredPositionDrawingCacheFromStore(session.user.id, false);
+        syncStoredPaperTradingCacheFromStore(session.user.id, false);
       } else if (!session.hasProfile) {
         await get().syncNow(true);
         syncStoredWatchlistCacheFromStore(session.user.id, false);
@@ -224,6 +231,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         syncStoredIndicatorCacheFromStore(session.user.id, false);
         syncStoredRightPanelCacheFromStore(session.user.id, false);
         syncStoredPositionDrawingCacheFromStore(session.user.id, false);
+        syncStoredPaperTradingCacheFromStore(session.user.id, false);
       } else {
         set({ syncStatus: 'synced', lastSyncedAt: session.profileUpdatedAt ?? Date.now() });
         reconcileLocalWatchlistAfterBootstrap(session.user.id);
@@ -231,6 +239,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         reconcileLocalIndicatorsAfterBootstrap(session.user.id);
         reconcileLocalRightPanelAfterBootstrap(session.user.id);
         reconcileLocalPositionDrawingsAfterBootstrap(session.user.id);
+        reconcileLocalPaperTradingAfterBootstrap(session.user.id);
       }
     } catch {
       set({
@@ -281,6 +290,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         syncStoredIndicatorCacheFromStore(res.user.id, false);
         syncStoredRightPanelCacheFromStore(res.user.id, false);
         syncStoredPositionDrawingCacheFromStore(res.user.id, false);
+        syncStoredPaperTradingCacheFromStore(res.user.id, false);
       } else {
         await get().syncNow(true);
         syncStoredWatchlistCacheFromStore(res.user.id, true);
@@ -288,6 +298,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         syncStoredIndicatorCacheFromStore(res.user.id, true);
         syncStoredRightPanelCacheFromStore(res.user.id, true);
         syncStoredPositionDrawingCacheFromStore(res.user.id, true);
+        syncStoredPaperTradingCacheFromStore(res.user.id, true);
       }
 
       useTradeStore
@@ -341,6 +352,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         syncStoredIndicatorCacheFromStore(res.user.id, true);
         syncStoredRightPanelCacheFromStore(res.user.id, true);
         syncStoredPositionDrawingCacheFromStore(res.user.id, true);
+        syncStoredPaperTradingCacheFromStore(res.user.id, true);
         set({
           syncStatus: 'synced',
           lastSyncedAt: profileRes.updatedAt ?? Date.now(),
@@ -403,12 +415,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       clearStoredIndicatorSyncPacket();
       clearStoredRightPanelSyncPacket();
       clearStoredPositionDrawingSyncPacket();
+      clearStoredPaperTradingSyncPacket();
     } else {
       syncStoredWatchlistCacheFromStore(null, false);
       syncStoredAlertCacheFromStore(null, false);
       syncStoredIndicatorCacheFromStore(null, false);
       syncStoredRightPanelCacheFromStore(null, false);
       syncStoredPositionDrawingCacheFromStore(null, false);
+      syncStoredPaperTradingCacheFromStore(null, false);
     }
 
     useTradeStore.getState().setAdminSession(false);
@@ -512,6 +526,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       syncStoredIndicatorCacheFromStore(user.id, true);
       syncStoredRightPanelCacheFromStore(user.id, true);
       syncStoredPositionDrawingCacheFromStore(user.id, true);
+      syncStoredPaperTradingCacheFromStore(user.id, true);
       set({
         syncStatus: 'synced',
         lastSyncedAt: res.updatedAt ?? Date.now(),

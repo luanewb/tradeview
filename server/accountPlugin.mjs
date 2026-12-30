@@ -614,6 +614,161 @@ function extractPositionDrawingSyncFromProfile(profileData) {
   };
 }
 
+function normalizePaperPositions(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    if (typeof item.id !== 'string' || !item.id.trim()) continue;
+    if (typeof item.symbol !== 'string' || !item.symbol.trim()) continue;
+    if (item.side !== 'buy' && item.side !== 'sell') continue;
+    if (typeof item.qty !== 'number' || !Number.isFinite(item.qty) || item.qty <= 0) continue;
+    if (
+      typeof item.entryPrice !== 'number' ||
+      !Number.isFinite(item.entryPrice) ||
+      item.entryPrice <= 0
+    ) {
+      continue;
+    }
+    if (typeof item.openedAt !== 'number' || !Number.isFinite(item.openedAt)) continue;
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    const clean = {
+      id: item.id,
+      symbol: item.symbol,
+      side: item.side,
+      qty: item.qty,
+      entryPrice: item.entryPrice,
+      openedAt: item.openedAt,
+    };
+    if (typeof item.takeProfit === 'number' && Number.isFinite(item.takeProfit)) {
+      clean.takeProfit = item.takeProfit;
+    }
+    if (typeof item.stopLoss === 'number' && Number.isFinite(item.stopLoss)) {
+      clean.stopLoss = item.stopLoss;
+    }
+    if (typeof item.linkedDrawingId === 'string' && item.linkedDrawingId.trim()) {
+      clean.linkedDrawingId = item.linkedDrawingId;
+    }
+    out.push(clean);
+  }
+  return out;
+}
+
+function normalizePaperOrders(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    if (typeof item.id !== 'string' || !item.id.trim()) continue;
+    if (typeof item.symbol !== 'string' || !item.symbol.trim()) continue;
+    if (item.side !== 'buy' && item.side !== 'sell') continue;
+    if (item.type !== 'market' && item.type !== 'limit') continue;
+    if (typeof item.qty !== 'number' || !Number.isFinite(item.qty) || item.qty <= 0) continue;
+    if (typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price <= 0) continue;
+    if (typeof item.createdAt !== 'number' || !Number.isFinite(item.createdAt)) continue;
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    const clean = {
+      id: item.id,
+      symbol: item.symbol,
+      side: item.side,
+      type: item.type,
+      qty: item.qty,
+      price: item.price,
+      createdAt: item.createdAt,
+    };
+    if (typeof item.takeProfit === 'number' && Number.isFinite(item.takeProfit)) {
+      clean.takeProfit = item.takeProfit;
+    }
+    if (typeof item.stopLoss === 'number' && Number.isFinite(item.stopLoss)) {
+      clean.stopLoss = item.stopLoss;
+    }
+    out.push(clean);
+  }
+  return out;
+}
+
+function normalizePaperOrderHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    if (typeof item.id !== 'string' || !item.id.trim()) continue;
+    if (typeof item.symbol !== 'string' || !item.symbol.trim()) continue;
+    if (item.side !== 'buy' && item.side !== 'sell') continue;
+    if (item.reason !== 'manual' && item.reason !== 'tp' && item.reason !== 'sl') continue;
+    if (typeof item.qty !== 'number' || !Number.isFinite(item.qty)) continue;
+    if (typeof item.entryPrice !== 'number' || !Number.isFinite(item.entryPrice)) continue;
+    if (typeof item.exitPrice !== 'number' || !Number.isFinite(item.exitPrice)) continue;
+    if (typeof item.pnl !== 'number' || !Number.isFinite(item.pnl)) continue;
+    if (typeof item.openedAt !== 'number' || !Number.isFinite(item.openedAt)) continue;
+    if (typeof item.closedAt !== 'number' || !Number.isFinite(item.closedAt)) continue;
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    out.push({
+      id: item.id,
+      symbol: item.symbol,
+      side: item.side,
+      qty: item.qty,
+      entryPrice: item.entryPrice,
+      exitPrice: item.exitPrice,
+      pnl: item.pnl,
+      reason: item.reason,
+      openedAt: item.openedAt,
+      closedAt: item.closedAt,
+    });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+function extractPaperTradingSyncFromProfile(profileData) {
+  if (!isPlainObject(profileData) || !isPlainObject(profileData.storeState)) return null;
+  const st = profileData.storeState;
+  const hasTs =
+    typeof st.paperTradingUpdatedAt === 'number' && Number.isFinite(st.paperTradingUpdatedAt);
+  const hasFields =
+    Array.isArray(st.positions) ||
+    Array.isArray(st.openOrders) ||
+    Array.isArray(st.orderHistory) ||
+    typeof st.balance === 'number' ||
+    typeof st.realizedPnl === 'number';
+  if (!hasTs && !hasFields) {
+    return null;
+  }
+  return {
+    balance: typeof st.balance === 'number' && Number.isFinite(st.balance) ? st.balance : 100000,
+    realizedPnl:
+      typeof st.realizedPnl === 'number' && Number.isFinite(st.realizedPnl) ? st.realizedPnl : 0,
+    positions: normalizePaperPositions(st.positions),
+    openOrders: normalizePaperOrders(st.openOrders),
+    orderHistory: normalizePaperOrderHistory(st.orderHistory),
+    paperTradingUpdatedAt: hasTs ? st.paperTradingUpdatedAt : 0,
+  };
+}
+
+function broadcastPaperTradingEvent(userId, payload, excludeClientId) {
+  const clients = sseClientsByUser.get(userId);
+  if (!clients || clients.size === 0) return;
+  const frame = `event: paperTrading\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of Array.from(clients)) {
+    if (excludeClientId && client.clientId === excludeClientId) continue;
+    try {
+      if (client.res.destroyed || client.res.writableEnded) {
+        removeSseClient(userId, client);
+        continue;
+      }
+      client.res.write(frame);
+    } catch {
+      removeSseClient(userId, client);
+    }
+  }
+}
+
 function broadcastPositionDrawingsEvent(userId, payload, excludeClientId) {
   const clients = sseClientsByUser.get(userId);
   if (!clients || clients.size === 0) return;
@@ -953,6 +1108,7 @@ export function createAccountMiddleware() {
         const indicatorSync = extractIndicatorSyncFromProfile(meta.data);
         const rightPanelSync = extractRightPanelSyncFromProfile(meta.data);
         const positionDrawingSync = extractPositionDrawingSyncFromProfile(meta.data);
+        const paperTradingSync = extractPaperTradingSyncFromProfile(meta.data);
 
         const client = {
           res,
@@ -987,7 +1143,7 @@ export function createAccountMiddleware() {
         res.on('close', cleanup);
 
         res.write(
-          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync, alertSync, indicatorSync, rightPanelSync, positionDrawingSync })}\n\n`
+          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync, alertSync, indicatorSync, rightPanelSync, positionDrawingSync, paperTradingSync })}\n\n`
         );
         return;
       }
@@ -1474,6 +1630,92 @@ export function createAccountMiddleware() {
         return;
       }
 
+      if (
+        pathname === '/api/profile/paper-trading' &&
+        (method === 'PATCH' || method === 'POST' || method === 'PUT')
+      ) {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (
+          typeof body.balance !== 'number' ||
+          !Number.isFinite(body.balance) ||
+          typeof body.realizedPnl !== 'number' ||
+          !Number.isFinite(body.realizedPnl) ||
+          !Array.isArray(body.positions) ||
+          !Array.isArray(body.openOrders) ||
+          !Array.isArray(body.orderHistory)
+        ) {
+          sendJson(res, 400, {
+            error: 'Invalid paper trading payload.',
+          });
+          return;
+        }
+
+        const incomingTs =
+          typeof body.paperTradingUpdatedAt === 'number' &&
+          Number.isFinite(body.paperTradingUpdatedAt)
+            ? body.paperTradingUpdatedAt
+            : Date.now();
+        const clientId = typeof body.clientId === 'string' ? body.clientId : '';
+
+        const userId = auth.user.id;
+        const meta = loadProfileMeta(userId);
+        const existingPaper = extractPaperTradingSyncFromProfile(meta.data);
+        if (existingPaper && existingPaper.paperTradingUpdatedAt > incomingTs) {
+          sendJson(res, 200, {
+            ok: true,
+            stale: true,
+            paperTradingUpdatedAt: existingPaper.paperTradingUpdatedAt,
+            paperTradingSync: existingPaper,
+          });
+          return;
+        }
+
+        const existingProfile = isPlainObject(meta.data) ? meta.data : {};
+        const existingStoreState = isPlainObject(existingProfile.storeState)
+          ? existingProfile.storeState
+          : {};
+        const nextPaperFields = {
+          balance: body.balance,
+          realizedPnl: body.realizedPnl,
+          positions: normalizePaperPositions(body.positions),
+          openOrders: normalizePaperOrders(body.openOrders),
+          orderHistory: normalizePaperOrderHistory(body.orderHistory),
+          paperTradingUpdatedAt: incomingTs,
+        };
+
+        const nextProfile = {
+          ...existingProfile,
+          storeState: {
+            ...existingStoreState,
+            ...nextPaperFields,
+          },
+        };
+
+        const updatedAt = saveProfileData(userId, nextProfile);
+        broadcastPaperTradingEvent(
+          userId,
+          {
+            ...nextPaperFields,
+            senderId: clientId,
+            userId,
+          },
+          clientId
+        );
+
+        sendJson(res, 200, {
+          ok: true,
+          stale: false,
+          paperTradingUpdatedAt: incomingTs,
+          updatedAt,
+        });
+        return;
+      }
+
       if (pathname === '/api/profile' && method === 'GET') {
         const auth = getAuthenticatedSession(req);
         if (!auth) {
@@ -1508,6 +1750,7 @@ export function createAccountMiddleware() {
         const existingInd = extractIndicatorSyncFromProfile(existingMeta.data);
         const existingRightPanel = extractRightPanelSyncFromProfile(existingMeta.data);
         const existingPos = extractPositionDrawingSyncFromProfile(existingMeta.data);
+        const existingPaper = extractPaperTradingSyncFromProfile(existingMeta.data);
         const incomingStoreState = isPlainObject(profileData.storeState)
           ? profileData.storeState
           : null;
@@ -1536,12 +1779,18 @@ export function createAccountMiddleware() {
           Number.isFinite(incomingStoreState.positionDrawingsUpdatedAt)
             ? incomingStoreState.positionDrawingsUpdatedAt
             : 0;
+        const incomingPaperTs =
+          typeof incomingStoreState?.paperTradingUpdatedAt === 'number' &&
+          Number.isFinite(incomingStoreState.paperTradingUpdatedAt)
+            ? incomingStoreState.paperTradingUpdatedAt
+            : 0;
 
         let shouldBroadcastWatchlist = false;
         let shouldBroadcastAlerts = false;
         let shouldBroadcastIndicators = false;
         let shouldBroadcastRightPanel = false;
         let shouldBroadcastPositionDrawings = false;
+        let shouldBroadcastPaperTrading = false;
         let nextProfile = profileData;
         let nextStoreState = incomingStoreState ? { ...incomingStoreState } : null;
 
@@ -1668,6 +1917,33 @@ export function createAccountMiddleware() {
           shouldBroadcastPositionDrawings = true;
         }
 
+        if (
+          existingPaper &&
+          nextStoreState &&
+          existingPaper.paperTradingUpdatedAt > incomingPaperTs
+        ) {
+          nextStoreState.balance = existingPaper.balance;
+          nextStoreState.realizedPnl = existingPaper.realizedPnl;
+          nextStoreState.positions = existingPaper.positions;
+          nextStoreState.openOrders = existingPaper.openOrders;
+          nextStoreState.orderHistory = existingPaper.orderHistory;
+          nextStoreState.paperTradingUpdatedAt = existingPaper.paperTradingUpdatedAt;
+          nextProfile = {
+            ...nextProfile,
+            storeState: nextStoreState,
+          };
+        } else if (
+          nextStoreState &&
+          (Array.isArray(nextStoreState.positions) ||
+            Array.isArray(nextStoreState.openOrders) ||
+            Array.isArray(nextStoreState.orderHistory) ||
+            typeof nextStoreState.balance === 'number' ||
+            typeof nextStoreState.realizedPnl === 'number') &&
+          (!existingPaper || incomingPaperTs > existingPaper.paperTradingUpdatedAt)
+        ) {
+          shouldBroadcastPaperTrading = true;
+        }
+
         const updatedAt = saveProfileData(userId, nextProfile);
 
         if (shouldBroadcastWatchlist) {
@@ -1737,6 +2013,21 @@ export function createAccountMiddleware() {
               userId,
               {
                 ...broadcastPos,
+                senderId: '',
+                userId,
+              },
+              ''
+            );
+          }
+        }
+
+        if (shouldBroadcastPaperTrading) {
+          const broadcastPaper = extractPaperTradingSyncFromProfile(nextProfile);
+          if (broadcastPaper) {
+            broadcastPaperTradingEvent(
+              userId,
+              {
+                ...broadcastPaper,
                 senderId: '',
                 userId,
               },

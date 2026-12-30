@@ -8,7 +8,8 @@ export type ProfileEventName =
   | 'alerts'
   | 'indicators'
   | 'rightPanel'
-  | 'positionDrawings';
+  | 'positionDrawings'
+  | 'paperTrading';
 export type ProfileEventHandler = (rawData: string, userId: string) => void;
 
 function createClientId(): string {
@@ -27,6 +28,7 @@ const listeners: Record<ProfileEventName, Set<ProfileEventHandler>> = {
   indicators: new Set(),
   rightPanel: new Set(),
   positionDrawings: new Set(),
+  paperTrading: new Set(),
 };
 
 let refCount = 0;
@@ -123,6 +125,13 @@ function openStreamForUser(userId: string, signal: AbortSignal): Promise<void> {
       const msg = ev as MessageEvent<string>;
       if (msg.data) {
         dispatch('positionDrawings', msg.data, userId);
+      }
+    });
+
+    es.addEventListener('paperTrading', (ev) => {
+      const msg = ev as MessageEvent<string>;
+      if (msg.data) {
+        dispatch('paperTrading', msg.data, userId);
       }
     });
 
