@@ -62,10 +62,12 @@ function defaultExpirationMs(): number {
 }
 
 const DEFAULT_STRATEGY_MSG =
-  '{{strategy.order.action}} {{strategy.order.contracts}} @ {{strategy.order.price}} — {{strategy.order.comment}} ({{ticker}}, {{interval}})';
+  '{{strategy.order.signal}} @ {{strategy.order.price}} — {{strategy.order.comment}} ({{ticker}}, {{interval}})';
 
 const PRICE_PLACEHOLDERS = ['{{ticker}}', '{{interval}}', '{{close}}', '{{time}}'];
 const STRATEGY_PLACEHOLDERS = [
+  '{{strategy.order.signal}}',
+  '{{strategy.order.reason}}',
   '{{strategy.order.action}}',
   '{{strategy.order.contracts}}',
   '{{strategy.order.price}}',

@@ -142,6 +142,8 @@ export interface PineAlertCallOutput {
   freq: 'once_per_bar' | 'once_per_bar_close' | 'all';
 }
 
+export type PineStrategyExitReason = 'tp' | 'sl' | 'be' | 'signal' | 'reverse';
+
 export interface PineStrategyEvent {
   time: number;
   barIndex: number;
@@ -154,6 +156,11 @@ export interface PineStrategyEvent {
   qty: number;
   marketPosition: 'long' | 'short' | 'flat';
   marketPositionSize: number;
+  exitReason?: PineStrategyExitReason;
+  entryPrice?: number;
+  pnl?: number;
+  stopLoss?: number;
+  takeProfit?: number;
 }
 
 export interface PineLineOutput {
@@ -3036,6 +3043,12 @@ export function executePineScript(
   const shapes: PineShapeSeriesOutput[] = [];
   const tradeMarkers: PineTradeMarker[] = [];
   const strategyEvents: PineStrategyEvent[] = [];
+  const barEventCounts = new Map<number, number>();
+  const nextBarEventKey = (barTime: number, suffix: string): string => {
+    const seq = barEventCounts.get(barTime) ?? 0;
+    barEventCounts.set(barTime, seq + 1);
+    return `${barTime}:${seq}:${suffix}`;
+  };
   const alertConditionMap = new Map<string, PineAlertConditionOutput>();
   const alertCalls: PineAlertCallOutput[] = [];
   const fills: PineFillOutput[] = [];
@@ -3302,6 +3315,8 @@ export function executePineScript(
       stop?: number;
       limit?: number;
       comment: string;
+      commentProfit?: string;
+      commentLoss?: string;
       placedBar: number;
     } | null = null;
     const stratSeenMarkers = new Set<string>();
@@ -4998,7 +5013,9 @@ export function executePineScript(
               const prevDir = stratPos.dir;
               const prevQty = stratPos.qty;
               const prevId = stratPos.id;
+              const prevEntryPrice = stratPos.entryPrice;
               closeStratPos(i, closes[i], commentStr);
+              const closedTrade = stratRawTrades[stratRawTrades.length - 1];
               tradeMarkers.push({
                 time: times[i],
                 price: closes[i],
@@ -5009,7 +5026,7 @@ export function executePineScript(
               strategyEvents.push({
                 time: times[i],
                 barIndex: i,
-                eventKey: `${times[i]}:${strategyEvents.length}:${prevDir === 1 ? 'close_long' : 'close_short'}:${prevId}`,
+                eventKey: nextBarEventKey(times[i], `${prevDir === 1 ? 'close_long' : 'close_short'}:${prevId}:reverse`),
                 kind: prevDir === 1 ? 'close_long' : 'close_short',
                 action: prevDir === 1 ? 'sell' : 'buy',
                 id: prevId,
@@ -5018,6 +5035,9 @@ export function executePineScript(
                 qty: prevQty,
                 marketPosition: 'flat',
                 marketPositionSize: 0,
+                exitReason: 'reverse',
+                entryPrice: prevEntryPrice,
+                pnl: closedTrade?.pnl,
               });
             }
             const rawQty = qtyExpr ? toNum(evalExpr(qtyExpr, i)) : NaN;
@@ -5035,7 +5055,7 @@ export function executePineScript(
               strategyEvents.push({
                 time: times[i],
                 barIndex: i,
-                eventKey: `${times[i]}:${strategyEvents.length}:${dir === 1 ? 'entry_long' : 'entry_short'}:${id}`,
+                eventKey: nextBarEventKey(times[i], `${dir === 1 ? 'entry_long' : 'entry_short'}:${id}`),
                 kind: dir === 1 ? 'entry_long' : 'entry_short',
                 action: dir === 1 ? 'buy' : 'sell',
                 id,
@@ -5044,6 +5064,7 @@ export function executePineScript(
                 qty: curPos.qty,
                 marketPosition: dir === 1 ? 'long' : 'short',
                 marketPositionSize: dir * curPos.qty,
+                entryPrice: closes[i],
               });
             }
             if (stratPos && !stratSeenMarkers.has(mKey)) {
@@ -5106,7 +5127,9 @@ export function executePineScript(
             const closeDir = stratPos.dir;
             const closedQty = stratPos.qty;
             const closedId = stratPos.id;
+            const prevEntryPrice = stratPos.entryPrice;
             closeStratPos(i, closes[i], commentStr);
+            const closedTrade = stratRawTrades[stratRawTrades.length - 1];
             tradeMarkers.push({
               time: times[i],
               price: closes[i],
@@ -5117,7 +5140,7 @@ export function executePineScript(
             strategyEvents.push({
               time: times[i],
               barIndex: i,
-              eventKey: `${times[i]}:${strategyEvents.length}:${closeDir === 1 ? 'close_long' : 'close_short'}:${closedId}:${commentStr}`,
+              eventKey: nextBarEventKey(times[i], `${closeDir === 1 ? 'close_long' : 'close_short'}:${closedId}:signal`),
               kind: closeDir === 1 ? 'close_long' : 'close_short',
               action: closeDir === 1 ? 'sell' : 'buy',
               id: closedId,
@@ -5126,6 +5149,9 @@ export function executePineScript(
               qty: closedQty,
               marketPosition: 'flat',
               marketPositionSize: 0,
+              exitReason: 'signal',
+              entryPrice: prevEntryPrice,
+              pnl: closedTrade?.pnl,
             });
             markers.push({
               time: times[i],
@@ -5157,12 +5183,18 @@ export function executePineScript(
         const limitVal = call.namedArgs.limit !== undefined ? toNum(ev(call.namedArgs.limit)) : NaN;
         const commentRaw = call.namedArgs.comment !== undefined ? ev(call.namedArgs.comment) : undefined;
         const commentStr = typeof commentRaw === 'string' && commentRaw ? commentRaw : id;
+        const commentProfitRaw = call.namedArgs.comment_profit !== undefined ? ev(call.namedArgs.comment_profit) : undefined;
+        const commentProfit = typeof commentProfitRaw === 'string' && commentProfitRaw ? commentProfitRaw : undefined;
+        const commentLossRaw = call.namedArgs.comment_loss !== undefined ? ev(call.namedArgs.comment_loss) : undefined;
+        const commentLoss = typeof commentLossRaw === 'string' && commentLossRaw ? commentLossRaw : undefined;
         if (barIdx !== null && !isAfterStratWindow(barIdx) && (Number.isFinite(stopVal) || Number.isFinite(limitVal))) {
           stratPendingExit = {
             fromEntry,
             stop: Number.isFinite(stopVal) ? stopVal : undefined,
             limit: Number.isFinite(limitVal) ? limitVal : undefined,
             comment: commentStr,
+            commentProfit,
+            commentLoss,
             placedBar: barIdx,
           };
         }
@@ -6671,49 +6703,97 @@ export function executePineScript(
                 const pe = stratPendingExit;
                 if (!pe.fromEntry || pe.fromEntry === stratPos.id) {
                   let exitPrice: number | null = null;
+                  let hitType: 'stop' | 'limit' | null = null;
                   if (stratPos.dir === 1) {
-                    if (pe.stop !== undefined && lows[i] <= pe.stop) exitPrice = pe.stop;
-                    else if (pe.limit !== undefined && highs[i] >= pe.limit) exitPrice = pe.limit;
+                    if (pe.stop !== undefined && lows[i] <= pe.stop) {
+                      exitPrice = pe.stop;
+                      hitType = 'stop';
+                    } else if (pe.limit !== undefined && highs[i] >= pe.limit) {
+                      exitPrice = pe.limit;
+                      hitType = 'limit';
+                    }
                   } else {
-                    if (pe.stop !== undefined && highs[i] >= pe.stop) exitPrice = pe.stop;
-                    else if (pe.limit !== undefined && lows[i] <= pe.limit) exitPrice = pe.limit;
+                    if (pe.stop !== undefined && highs[i] >= pe.stop) {
+                      exitPrice = pe.stop;
+                      hitType = 'stop';
+                    } else if (pe.limit !== undefined && lows[i] <= pe.limit) {
+                      exitPrice = pe.limit;
+                      hitType = 'limit';
+                    }
                   }
                   if (exitPrice !== null) {
                     const closeDir = stratPos.dir;
                     const closedQty = stratPos.qty;
                     const closedId = stratPos.id;
-                    closeStratPos(i, exitPrice, pe.comment);
+                    const prevEntryPrice = stratPos.entryPrice;
+                    let exitReason: PineStrategyExitReason;
+                    if (hitType === 'limit') {
+                      exitReason = 'tp';
+                    } else {
+                      const beTol = Math.max(symInfo.mintick * 2, Math.abs(prevEntryPrice) * 1e-6);
+                      if (Math.abs(exitPrice - prevEntryPrice) <= beTol) {
+                        exitReason = 'be';
+                      } else if ((exitPrice - prevEntryPrice) * closeDir > 0) {
+                        exitReason = 'tp';
+                      } else {
+                        exitReason = 'sl';
+                      }
+                    }
+                    const resolvedComment =
+                      exitReason === 'tp' && pe.commentProfit
+                        ? pe.commentProfit
+                        : exitReason === 'sl' && pe.commentLoss
+                        ? pe.commentLoss
+                        : pe.comment;
+                    closeStratPos(i, exitPrice, resolvedComment);
+                    const closedTrade = stratRawTrades[stratRawTrades.length - 1];
                     tradeMarkers.push({
                       time: times[i],
                       price: exitPrice,
                       kind: closeDir === 1 ? 'close_long' : 'close_short',
-                      text: pe.comment,
+                      text: resolvedComment,
                       qty: closedQty,
                     });
                     strategyEvents.push({
                       time: times[i],
                       barIndex: i,
-                      eventKey: `${times[i]}:${strategyEvents.length}:${closeDir === 1 ? 'close_long' : 'close_short'}:${closedId}:${pe.comment}`,
+                      eventKey: nextBarEventKey(times[i], `${closeDir === 1 ? 'close_long' : 'close_short'}:${closedId}:${exitReason}`),
                       kind: closeDir === 1 ? 'close_long' : 'close_short',
                       action: closeDir === 1 ? 'sell' : 'buy',
                       id: closedId,
-                      comment: pe.comment,
+                      comment: resolvedComment,
                       price: exitPrice,
                       qty: closedQty,
                       marketPosition: 'flat',
                       marketPositionSize: 0,
+                      exitReason,
+                      entryPrice: prevEntryPrice,
+                      pnl: closedTrade?.pnl,
                     });
                     markers.push({
                       time: times[i],
                       position: closeDir === 1 ? 'aboveBar' : 'belowBar',
                       shape: closeDir === 1 ? 'arrowDown' : 'arrowUp',
                       color: '#B535F6',
-                      text: pe.comment,
+                      text: resolvedComment,
                     });
                   }
                 }
               }
               for (const bs of block) execStmtBar(bs, i);
+              if (hasStratOrders && stratPendingExit && stratPendingExit.placedBar === i) {
+                for (let k = strategyEvents.length - 1; k >= 0; k--) {
+                  const ev = strategyEvents[k];
+                  if (ev.barIndex !== i) break;
+                  if (
+                    (ev.kind === 'entry_long' || ev.kind === 'entry_short') &&
+                    (!stratPendingExit.fromEntry || stratPendingExit.fromEntry === ev.id)
+                  ) {
+                    ev.stopLoss = stratPendingExit.stop;
+                    ev.takeProfit = stratPendingExit.limit;
+                  }
+                }
+              }
               if (hasStratOrders) {
                 if (afterTo) {
                   const prevEq = i > 0 ? barEquityArr[i - 1] : stratEquity;

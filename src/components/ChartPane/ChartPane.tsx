@@ -4799,7 +4799,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           const st = useTradeStore.getState();
           st.processPriceTick(pane.symbol, liveCandle.close);
           const nowEval = Date.now();
-          if (isBarClose || nowEval - lastAlertEvalRef.current >= 1500) {
+          if (isBarClose || Boolean(isClosed) || nowEval - lastAlertEvalRef.current >= 1500) {
             lastAlertEvalRef.current = nowEval;
             const hasIndAlert = st.alerts.some(
               (a) =>

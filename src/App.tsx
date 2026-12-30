@@ -35,7 +35,7 @@ import { TopBar } from './components/TopBar/TopBar';
 import { TradingPanel } from './components/TradingPanel/TradingPanel';
 import { MultiChartGrid } from './components/Workspace/MultiChartGrid';
 import { INTERVAL_SECONDS } from './constants/defaults';
-import { fetch24hTickers, fetchExchangeSymbols, fetchKlines, klineWS, prefetchKlines, tickerWS } from './services/binance';
+import { fetch24hTickers, fetchExchangeSymbols, fetchKlines, klineWS, prefetchKlines, readDiskCachedKlines, syncKlinesDelta, tickerWS } from './services/binance';
 import { evaluateAndExecuteAutoTradeBots } from './services/autoTradeEngine';
 import { isApplyingRemoteSnapshot } from './services/accountSync';
 import {
@@ -347,12 +347,27 @@ export const App: React.FC = () => {
         );
       };
 
-      void fetchKlines(sym, tf, 300).then((hist) => {
-        if (cancelled || hist.candles.length === 0) return;
-        activeExchange = hist.activeExchange ?? '';
-        candles = hist.candles;
+      const applyLoadedCandles = (loaded: Candle[], exchange?: string) => {
+        if (cancelled || loaded.length === 0) return;
+        activeExchange = exchange ?? '';
+        candles = loaded.length > 2000 ? loaded.slice(-2000) : loaded;
         setSymbolCandles(sym, candles, tf, resolveBgLastBarConfirmed(candles));
-      });
+      };
+
+      void (async () => {
+        const diskHit = await readDiskCachedKlines(sym, tf).catch(() => null);
+        if (cancelled) return;
+        if (diskHit && diskHit.candles.length > 0) {
+          applyLoadedCandles(diskHit.candles, diskHit.activeExchange);
+          const updated = await syncKlinesDelta(sym, tf, diskHit).catch(() => null);
+          if (cancelled || !updated || updated.candles.length === 0) return;
+          applyLoadedCandles(updated.candles, updated.activeExchange);
+          return;
+        }
+        const hist = await fetchKlines(sym, tf, 500).catch(() => null);
+        if (cancelled || !hist || hist.candles.length === 0) return;
+        applyLoadedCandles(hist.candles, hist.activeExchange);
+      })();
 
       const unsub = klineWS.subscribe(sym, tf, (liveCandle, isClosed, isDemoTick) => {
         if (cancelled || candles.length === 0 || isDemoTick) return;
@@ -369,13 +384,13 @@ export const App: React.FC = () => {
         const isBarClose = liveCandle.time > last.time;
         if (isBarClose) {
           candles.push(liveCandle);
-          if (candles.length > 500) candles.shift();
+          if (candles.length > 2000) candles.shift();
         } else {
           candles[candles.length - 1] = liveCandle;
         }
         setSymbolCandles(sym, candles, tf, resolveBgLastBarConfirmed(candles));
         const now = Date.now();
-        if (isBarClose || now - lastEval >= 2000) {
+        if (isBarClose || isClosed || now - lastEval >= 2000) {
           lastEval = now;
           useTradeStore.getState().evaluateIndicatorAlertsForCandles(sym, tf, candles, isBarClose);
           void evaluateAndExecuteAutoTradeBots(sym, tf, candles, isBarClose);

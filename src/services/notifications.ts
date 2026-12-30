@@ -66,20 +66,15 @@ export interface TelegramAlertPayload {
   message: string;
   triggeredAt: number;
   strategyAction?: 'buy' | 'sell';
+  strategyEventKind?: 'entry_long' | 'entry_short' | 'close_long' | 'close_short';
+  strategyExitReason?: 'tp' | 'sl' | 'be' | 'signal' | 'reverse';
+  strategyEntryPrice?: number;
+  strategyStopLoss?: number;
+  strategyTakeProfit?: number;
+  strategyPnl?: number;
 }
 
 export function formatTelegramAlertHtml(payload: TelegramAlertPayload): string {
-  const emoji =
-    payload.strategyAction === 'buy'
-      ? '📈'
-      : payload.strategyAction === 'sell'
-      ? '📉'
-      : payload.sourceKind === 'strategy'
-      ? '⚡'
-      : payload.sourceKind === 'indicator'
-      ? '📊'
-      : '🔔';
-
   const tf = formatAlertInterval(payload.interval);
   const symbolLine = tf ? `${payload.symbol}, ${tf}` : payload.symbol;
   const ts = new Date(payload.triggeredAt).toLocaleString('en-GB', {
@@ -91,6 +86,83 @@ export function formatTelegramAlertHtml(payload: TelegramAlertPayload): string {
     second: '2-digit',
     hour12: false,
   });
+
+  if (payload.strategyEventKind) {
+    const kind = payload.strategyEventKind;
+    const isEntry = kind === 'entry_long' || kind === 'entry_short';
+    const side = kind.endsWith('long') ? 'LONG' : 'SHORT';
+    const sourceLabel = escapeHtml(payload.indicatorTitle || payload.title);
+
+    let header: string;
+    if (kind === 'entry_long') {
+      header = `🟢 <b>VÀO LỆNH LONG</b> · ${sourceLabel}`;
+    } else if (kind === 'entry_short') {
+      header = `🔴 <b>VÀO LỆNH SHORT</b> · ${sourceLabel}`;
+    } else if (payload.strategyExitReason === 'tp') {
+      header = `🎯 <b>CHỐT LỜI (TP) · ${side}</b> · ${sourceLabel}`;
+    } else if (payload.strategyExitReason === 'sl') {
+      header = `🛑 <b>DỪNG LỖ (SL) · ${side}</b> · ${sourceLabel}`;
+    } else if (payload.strategyExitReason === 'be') {
+      header = `⚖️ <b>HÒA VỐN (BE) · ${side}</b> · ${sourceLabel}`;
+    } else if (payload.strategyExitReason === 'reverse') {
+      header = `🔄 <b>ĐẢO CHIỀU · ĐÓNG ${side}</b> · ${sourceLabel}`;
+    } else {
+      header = `⚪ <b>ĐÓNG LỆNH ${side}</b> · ${sourceLabel}`;
+    }
+
+    const lines: string[] = [
+      header,
+      `<b>Symbol:</b> ${escapeHtml(symbolLine)}`,
+    ];
+
+    if (isEntry) {
+      if (Number.isFinite(payload.triggerPrice) && payload.triggerPrice > 0) {
+        lines.push(`<b>Entry:</b> ${escapeHtml(formatPrice(payload.triggerPrice, payload.symbol))}`);
+      }
+      if (payload.strategyStopLoss !== undefined && Number.isFinite(payload.strategyStopLoss)) {
+        lines.push(`<b>SL:</b> ${escapeHtml(formatPrice(payload.strategyStopLoss, payload.symbol))}`);
+      }
+      if (payload.strategyTakeProfit !== undefined && Number.isFinite(payload.strategyTakeProfit)) {
+        lines.push(`<b>TP:</b> ${escapeHtml(formatPrice(payload.strategyTakeProfit, payload.symbol))}`);
+      }
+    } else {
+      const hasEntry =
+        payload.strategyEntryPrice !== undefined &&
+        Number.isFinite(payload.strategyEntryPrice) &&
+        payload.strategyEntryPrice > 0;
+      const hasExit = Number.isFinite(payload.triggerPrice) && payload.triggerPrice > 0;
+      if (hasEntry && hasExit) {
+        lines.push(
+          `<b>Entry:</b> ${escapeHtml(formatPrice(payload.strategyEntryPrice!, payload.symbol))} → <b>Exit:</b> ${escapeHtml(formatPrice(payload.triggerPrice, payload.symbol))}`
+        );
+      } else if (hasExit) {
+        lines.push(`<b>Exit:</b> ${escapeHtml(formatPrice(payload.triggerPrice, payload.symbol))}`);
+      }
+      if (typeof payload.strategyPnl === 'number' && Number.isFinite(payload.strategyPnl)) {
+        const sign = payload.strategyPnl >= 0 ? '+' : '-';
+        lines.push(`<b>P&amp;L:</b> ${escapeHtml(`${sign}$${Math.abs(payload.strategyPnl).toFixed(2)}`)}`);
+      }
+    }
+
+    if (payload.message?.trim()) {
+      lines.push('');
+      lines.push(escapeHtml(payload.message.trim()));
+    }
+    lines.push('');
+    lines.push(`<i>${escapeHtml(ts)}</i>`);
+    return lines.join('\n');
+  }
+
+  const emoji =
+    payload.strategyAction === 'buy'
+      ? '📈'
+      : payload.strategyAction === 'sell'
+      ? '📉'
+      : payload.sourceKind === 'strategy'
+      ? '⚡'
+      : payload.sourceKind === 'indicator'
+      ? '📊'
+      : '🔔';
 
   const lines: string[] = [
     `${emoji} <b>${escapeHtml(payload.title)}</b>`,

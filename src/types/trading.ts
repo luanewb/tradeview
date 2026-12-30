@@ -463,6 +463,7 @@ export interface PriceAlert {
   // Runtime deduplication state:
   lastTriggeredBarTime?: number;
   lastEventKey?: string;
+  lastTriggeredEventKeys?: string[];
   // Per-alert notification channel settings:
   notifications?: AlertNotificationsConfig;
   message: string;

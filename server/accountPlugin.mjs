@@ -631,6 +631,26 @@ function broadcastAlertEvent(userId, payload, excludeClientId) {
   }
 }
 
+const alertTriggerClaims = new Map();
+const MAX_ALERT_TRIGGER_CLAIMS = 5000;
+
+function pruneAlertTriggerClaims(now) {
+  for (const [key, exp] of alertTriggerClaims.entries()) {
+    if (typeof exp !== 'number' || exp <= now) {
+      alertTriggerClaims.delete(key);
+    }
+  }
+  if (alertTriggerClaims.size > MAX_ALERT_TRIGGER_CLAIMS) {
+    const excess = alertTriggerClaims.size - MAX_ALERT_TRIGGER_CLAIMS;
+    let removed = 0;
+    for (const key of alertTriggerClaims.keys()) {
+      alertTriggerClaims.delete(key);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
+}
+
 export function closeAllProfileEventStreams() {
   for (const [userId, clients] of Array.from(sseClientsByUser.entries())) {
     for (const client of Array.from(clients)) {
@@ -991,6 +1011,36 @@ export function createAccountMiddleware() {
           watchlistsUpdatedAt: incomingTs,
           updatedAt,
         });
+        return;
+      }
+
+      if (pathname === '/api/profile/alerts/claim' && method === 'POST') {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const rawKey = typeof body.claimKey === 'string' ? body.claimKey.trim() : '';
+        if (!rawKey || rawKey.length > 300) {
+          sendJson(res, 400, { error: 'Invalid claimKey.' });
+          return;
+        }
+        const rawTtl =
+          typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs)
+            ? body.ttlMs
+            : 900_000;
+        const ttlMs = Math.max(5_000, Math.min(86_400_000, Math.round(rawTtl)));
+        const now = Date.now();
+        pruneAlertTriggerClaims(now);
+        const scopedKey = `${auth.user.id}:${rawKey}`;
+        const existingExp = alertTriggerClaims.get(scopedKey);
+        if (typeof existingExp === 'number' && existingExp > now) {
+          sendJson(res, 200, { ok: true, claimed: false });
+          return;
+        }
+        alertTriggerClaims.set(scopedKey, now + ttlMs);
+        sendJson(res, 200, { ok: true, claimed: true });
         return;
       }
 

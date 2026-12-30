@@ -179,14 +179,21 @@ function lastFinite(pts: LinePoint[] | { time: number; value: number }[]): numbe
 }
 
 function buildBuiltinStrategyEvents(
-  ind: IndicatorConfig,
+  _ind: IndicatorConfig,
   markers: { time: number; text?: string; shape: string }[],
   candles: Candle[]
 ): PineStrategyEvent[] {
   const closeByTime = new Map(candles.map((c) => [c.time, c.close]));
   const idxByTime = new Map(candles.map((c, i) => [c.time, i]));
   const events: PineStrategyEvent[] = [];
+  const barEventCounts = new Map<number, number>();
+  const nextKey = (barTime: number, suffix: string) => {
+    const seq = barEventCounts.get(barTime) ?? 0;
+    barEventCounts.set(barTime, seq + 1);
+    return `${barTime}:${seq}:${suffix}`;
+  };
   let posDir: 1 | -1 | 0 = 0;
+  let posEntryPrice = 0;
 
   for (let k = 0; k < markers.length; k++) {
     const m = markers[k];
@@ -196,26 +203,33 @@ function buildBuiltinStrategyEvents(
     const barIndex = idxByTime.get(m.time) ?? k;
     const id = isLong ? 'Long' : 'Short';
     if (posDir !== 0 && posDir !== dir) {
+      const prevId = posDir === 1 ? 'Long' : 'Short';
+      const prevKind = posDir === 1 ? 'close_long' : 'close_short';
       events.push({
         time: m.time,
         barIndex,
-        eventKey: `${m.time}:${events.length}:${posDir === 1 ? 'close_long' : 'close_short'}:${ind.type}`,
-        kind: posDir === 1 ? 'close_long' : 'close_short',
+        eventKey: nextKey(m.time, `${prevKind}:${prevId}:reverse`),
+        kind: prevKind,
         action: posDir === 1 ? 'sell' : 'buy',
-        id: posDir === 1 ? 'Long' : 'Short',
+        id: prevId,
         comment: 'Close position order',
         price,
         qty: 1,
         marketPosition: 'flat',
         marketPositionSize: 0,
+        exitReason: 'reverse',
+        entryPrice: posEntryPrice > 0 ? posEntryPrice : undefined,
+        pnl: posEntryPrice > 0 ? (price - posEntryPrice) * posDir : undefined,
       });
     }
     posDir = dir;
+    posEntryPrice = price;
+    const entryKind = dir === 1 ? 'entry_long' : 'entry_short';
     events.push({
       time: m.time,
       barIndex,
-      eventKey: `${m.time}:${events.length}:${dir === 1 ? 'entry_long' : 'entry_short'}:${ind.type}`,
-      kind: dir === 1 ? 'entry_long' : 'entry_short',
+      eventKey: nextKey(m.time, `${entryKind}:${id}`),
+      kind: entryKind,
       action: dir === 1 ? 'buy' : 'sell',
       id,
       comment: m.text || id,
@@ -223,6 +237,7 @@ function buildBuiltinStrategyEvents(
       qty: 1,
       marketPosition: dir === 1 ? 'long' : 'short',
       marketPositionSize: dir,
+      entryPrice: price,
     });
   }
   return events;
@@ -699,6 +714,82 @@ export interface AlertPlaceholderContext {
   strategyEvent?: PineStrategyEvent;
 }
 
+const LEGACY_DEFAULT_STRATEGY_MSG =
+  '{{strategy.order.action}} {{strategy.order.contracts}} @ {{strategy.order.price}} — {{strategy.order.comment}} ({{ticker}}, {{interval}})';
+
+export function describeStrategyEvent(ev: PineStrategyEvent): {
+  side: 'LONG' | 'SHORT';
+  conditionSummary: string;
+  reasonText: string;
+} {
+  const side: 'LONG' | 'SHORT' =
+    ev.kind === 'entry_long' || ev.kind === 'close_long' ? 'LONG' : 'SHORT';
+  if (ev.kind === 'entry_long' || ev.kind === 'entry_short') {
+    return {
+      side,
+      conditionSummary: `ENTRY · ${side}`,
+      reasonText: 'Entry',
+    };
+  }
+  switch (ev.exitReason) {
+    case 'tp':
+      return { side, conditionSummary: `TP · ${side}`, reasonText: 'Take Profit (TP)' };
+    case 'sl':
+      return { side, conditionSummary: `SL · ${side}`, reasonText: 'Stop Loss (SL)' };
+    case 'be':
+      return { side, conditionSummary: `BE · ${side}`, reasonText: 'Breakeven (BE)' };
+    case 'reverse':
+      return { side, conditionSummary: `REVERSE · ${side}`, reasonText: 'Reverse' };
+    default:
+      return { side, conditionSummary: `CLOSE · ${side}`, reasonText: 'Close' };
+  }
+}
+
+function buildDefaultStrategyMessage(
+  ev: PineStrategyEvent,
+  symbol: string,
+  interval?: Interval,
+  fallbackPrice = 0
+): string {
+  const { side } = describeStrategyEvent(ev);
+  const tf = formatAlertInterval(interval);
+  const ctxTag = tf ? `(${symbol}, ${tf})` : `(${symbol})`;
+  const price = ev.price > 0 ? ev.price : fallbackPrice;
+  const priceStr = formatPrice(price, symbol);
+
+  if (ev.kind === 'entry_long' || ev.kind === 'entry_short') {
+    const parts = [`Vào lệnh ${side} @ ${priceStr}`];
+    if (ev.stopLoss !== undefined && Number.isFinite(ev.stopLoss)) {
+      parts.push(`SL: ${formatPrice(ev.stopLoss, symbol)}`);
+    }
+    if (ev.takeProfit !== undefined && Number.isFinite(ev.takeProfit)) {
+      parts.push(`TP: ${formatPrice(ev.takeProfit, symbol)}`);
+    }
+    return `${parts.join(' | ')} ${ctxTag}`;
+  }
+
+  let label = `Đóng lệnh ${side}`;
+  if (ev.exitReason === 'tp') label = `Chốt lời (TP) ${side}`;
+  else if (ev.exitReason === 'sl') label = `Dừng lỗ (SL) ${side}`;
+  else if (ev.exitReason === 'be') label = `Hòa vốn (BE) ${side}`;
+  else if (ev.exitReason === 'reverse') label = `Đảo chiều đóng ${side}`;
+
+  const entryPart =
+    ev.entryPrice !== undefined && Number.isFinite(ev.entryPrice) && ev.entryPrice > 0
+      ? ` (Entry: ${formatPrice(ev.entryPrice, symbol)})`
+      : '';
+  return `${label} @ ${priceStr}${entryPart} ${ctxTag}`;
+}
+
+function matchesLegacyEventKey(lastEventKey: string | undefined, ev: PineStrategyEvent): boolean {
+  if (!lastEventKey) return false;
+  const parts = lastEventKey.split(':');
+  if (parts.length < 4) return false;
+  const barTime = Number(parts[0]);
+  if (!Number.isFinite(barTime) || barTime !== ev.time) return false;
+  return parts[2] === ev.kind && parts[3] === ev.id;
+}
+
 export function resolveAlertPlaceholders(
   template: string,
   ctx: AlertPlaceholderContext
@@ -723,12 +814,15 @@ export function resolveAlertPlaceholders(
 
   if (ctx.strategyEvent) {
     const ev = ctx.strategyEvent;
+    const desc = describeStrategyEvent(ev);
     out = out
       .replace(/\{\{strategy\.order\.action\}\}/g, ev.action)
       .replace(/\{\{strategy\.order\.contracts\}\}/g, String(Number(ev.qty.toFixed(6))))
       .replace(/\{\{strategy\.order\.price\}\}/g, formatPrice(ev.price, ctx.symbol))
       .replace(/\{\{strategy\.order\.id\}\}/g, ev.id)
       .replace(/\{\{strategy\.order\.comment\}\}/g, ev.comment)
+      .replace(/\{\{strategy\.order\.signal\}\}/g, desc.conditionSummary)
+      .replace(/\{\{strategy\.order\.reason\}\}/g, desc.reasonText)
       .replace(/\{\{strategy\.market_position\}\}/g, ev.marketPosition)
       .replace(
         /\{\{strategy\.market_position_size\}\}/g,
@@ -761,6 +855,12 @@ export interface EvaluatedAlertTrigger {
   resolvedMessage: string;
   conditionSummary: string;
   strategyAction?: 'buy' | 'sell';
+  strategyEventKind?: PineStrategyEvent['kind'];
+  strategyExitReason?: PineStrategyEvent['exitReason'];
+  strategyEntryPrice?: number;
+  strategyStopLoss?: number;
+  strategyTakeProfit?: number;
+  strategyPnl?: number;
 }
 
 function checkNumericCondition(
@@ -832,7 +932,7 @@ export function seedIndicatorAlertState(
   > &
     Partial<Pick<PriceAlert, 'symbol' | 'interval'>>,
   candles: Candle[]
-): { lastTriggeredBarTime?: number; lastEventKey?: string } {
+): { lastTriggeredBarTime?: number; lastEventKey?: string; lastTriggeredEventKeys?: string[] } {
   if (!alert.indicatorSnapshot || candles.length === 0) return {};
   const lastCandle = candles[candles.length - 1];
   const evalRes = computeIndicatorEvaluation(
@@ -845,26 +945,38 @@ export function seedIndicatorAlertState(
   const mode = alert.indicatorMode ?? 'plot_condition';
 
   if (mode === 'strategy_order_fills' || mode === 'strategy_all') {
+    const prevCandle = candles.length >= 2 ? candles[candles.length - 2] : lastCandle;
+    const prevEvents =
+      prevCandle.time !== lastCandle.time
+        ? evalRes.strategyEvents.filter((e) => e.time === prevCandle.time)
+        : [];
     const stratAtLast = evalRes.strategyEvents.filter((e) => e.time === lastCandle.time);
+    const seededKeys = [...prevEvents, ...stratAtLast].map((e) => e.eventKey).slice(-30);
     const lastStrat = stratAtLast[stratAtLast.length - 1];
     if (lastStrat) {
       return {
         lastTriggeredBarTime: lastCandle.time,
         lastEventKey: lastStrat.eventKey,
+        lastTriggeredEventKeys: seededKeys,
       };
     }
     if (mode === 'strategy_all') {
       const callsAtLast = evalRes.alertCalls.filter((c) => c.time === lastCandle.time);
       if (callsAtLast.length > 0) {
+        const acKey = `alertcall:${lastCandle.time}:${callsAtLast.length - 1}`;
         return {
           lastTriggeredBarTime: lastCandle.time,
-          lastEventKey: `alertcall:${lastCandle.time}:${callsAtLast.length - 1}`,
+          lastEventKey: acKey,
+          lastTriggeredEventKeys: [...seededKeys, acKey].slice(-30),
         };
       }
     }
     // Seed to previous completed bar so future signals on the current forming bar can still fire
-    const prevTime = candles.length >= 2 ? candles[candles.length - 2].time : lastCandle.time;
-    return { lastTriggeredBarTime: prevTime, lastEventKey: undefined };
+    return {
+      lastTriggeredBarTime: prevCandle.time,
+      lastEventKey: undefined,
+      lastTriggeredEventKeys: seededKeys,
+    };
   }
 
   if (mode === 'pine_alert_calls') {
@@ -968,35 +1080,35 @@ export function evaluateIndicatorAlertOnCandles(
   const triggers: EvaluatedAlertTrigger[] = [];
 
   if (mode === 'strategy_order_fills' || mode === 'strategy_all') {
+    const seenKeys = new Set<string>(alert.lastTriggeredEventKeys ?? []);
+    if (alert.lastEventKey) seenKeys.add(alert.lastEventKey);
+
     const barEvents = evalRes.strategyEvents.filter((e) => e.time === evalBar.time);
     for (const ev of barEvents) {
-      if (alert.lastEventKey && ev.eventKey === alert.lastEventKey) continue;
-      if (
-        freq === 'once_per_bar' &&
-        alert.lastTriggeredBarTime === evalBar.time &&
-        alert.lastEventKey?.startsWith(`${evalBar.time}:`)
-      ) {
-        continue;
-      }
-      if (freq === 'once_per_bar_close' && alert.lastTriggeredBarTime === evalBar.time) {
-        continue;
-      }
-      // Also avoid re-firing an event already seen in the exact same bar timestamp before lastEventKey index
-      if (alert.lastTriggeredBarTime === evalBar.time && alert.lastEventKey) {
-        const lastIdx = Number(alert.lastEventKey.split(':')[1]);
-        const curIdx = Number(ev.eventKey.split(':')[1]);
-        if (Number.isFinite(lastIdx) && Number.isFinite(curIdx) && curIdx <= lastIdx) {
-          continue;
-        }
-      }
-      const defaultMsg = `{{strategy.order.action}} {{strategy.order.contracts}} @ {{strategy.order.price}} — {{strategy.order.comment}} ({{ticker}}, {{interval}})`;
+      if (seenKeys.has(ev.eventKey)) continue;
+      if (matchesLegacyEventKey(alert.lastEventKey, ev)) continue;
+      seenKeys.add(ev.eventKey);
+
+      const desc = describeStrategyEvent(ev);
+      const rawTemplate = alert.message?.trim() ?? '';
+      const resolvedMessage =
+        !rawTemplate || rawTemplate === LEGACY_DEFAULT_STRATEGY_MSG
+          ? buildDefaultStrategyMessage(ev, alert.symbol, alert.interval, evalBar.close)
+          : resolveAlertPlaceholders(alert.message, makeCtx(ev));
+
       triggers.push({
         barTime: evalBar.time,
         eventKey: ev.eventKey,
         triggerPrice: ev.price > 0 ? ev.price : evalBar.close,
-        resolvedMessage: resolveAlertPlaceholders(alert.message || defaultMsg, makeCtx(ev)),
-        conditionSummary: `${ev.action.toUpperCase()} · ${ev.comment}`,
+        resolvedMessage,
+        conditionSummary: desc.conditionSummary,
         strategyAction: ev.action,
+        strategyEventKind: ev.kind,
+        strategyExitReason: ev.exitReason,
+        strategyEntryPrice: ev.entryPrice,
+        strategyStopLoss: ev.stopLoss,
+        strategyTakeProfit: ev.takeProfit,
+        strategyPnl: ev.pnl,
       });
     }
 
@@ -1004,8 +1116,7 @@ export function evaluateIndicatorAlertOnCandles(
       const calls = evalRes.alertCalls.filter((c) => c.time === evalBar.time);
       calls.forEach((c, idx) => {
         const eKey = `alertcall:${evalBar.time}:${idx}`;
-        if (eKey === alert.lastEventKey) return;
-        if (freq !== 'every_time' && alert.lastTriggeredBarTime === evalBar.time) return;
+        if (seenKeys.has(eKey)) return;
         triggers.push({
           barTime: evalBar.time,
           eventKey: eKey,

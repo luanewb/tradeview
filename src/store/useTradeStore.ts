@@ -13,6 +13,7 @@ import { PINE_TEMPLATES } from '../constants/pineTemplates';
 import { extractDrawingStyleDefaults, resolveDrawingStyle } from '../constants/drawingTools';
 import { getSymbolInfo, mergePersistedCustomSymbols, resolveUserSymbolInput } from '../constants/markets';
 import {
+  claimAlertTriggerOnServer,
   runWithRemoteSnapshotGuard,
   type AlertSyncData,
   type IndicatorSyncData,
@@ -3539,7 +3540,11 @@ export const useTradeStore = create<TradeStore>()(
       addAlert: (alertInput) => {
         const upperSym = alertInput.symbol.toUpperCase();
         const isIndStrat = isIndicatorOrStrategyAlert(alertInput);
-        let seed: { lastTriggeredBarTime?: number; lastEventKey?: string } = {};
+        let seed: {
+          lastTriggeredBarTime?: number;
+          lastEventKey?: string;
+          lastTriggeredEventKeys?: string[];
+        } = {};
         if (isIndStrat && alertInput.indicatorSnapshot) {
           const entry = getSymbolCandles(upperSym, alertInput.interval);
           if (entry && entry.candles.length > 0) {
@@ -3552,6 +3557,8 @@ export const useTradeStore = create<TradeStore>()(
           frequency: alertInput.frequency ?? (isIndStrat ? 'once_per_bar' : 'once'),
           lastTriggeredBarTime: alertInput.lastTriggeredBarTime ?? seed.lastTriggeredBarTime,
           lastEventKey: alertInput.lastEventKey ?? seed.lastEventKey,
+          lastTriggeredEventKeys:
+            alertInput.lastTriggeredEventKeys ?? seed.lastTriggeredEventKeys,
           id: `alert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           active: true,
           createdAt: Date.now(),
@@ -3582,7 +3589,11 @@ export const useTradeStore = create<TradeStore>()(
             ? null
             : existing.expiration;
         const mergedAlert = { ...existing, ...patch, symbol: nextSymbol };
-        let seed: { lastTriggeredBarTime?: number; lastEventKey?: string } = {};
+        let seed: {
+          lastTriggeredBarTime?: number;
+          lastEventKey?: string;
+          lastTriggeredEventKeys?: string[];
+        } = {};
         if (
           shouldClearTriggered &&
           isIndicatorOrStrategyAlert(mergedAlert) &&
@@ -3609,6 +3620,9 @@ export const useTradeStore = create<TradeStore>()(
                   lastEventKey: shouldClearTriggered
                     ? seed.lastEventKey
                     : (patch.lastEventKey ?? a.lastEventKey),
+                  lastTriggeredEventKeys: shouldClearTriggered
+                    ? seed.lastTriggeredEventKeys
+                    : (patch.lastTriggeredEventKeys ?? a.lastTriggeredEventKeys),
                 }
               : a
           );
@@ -3665,7 +3679,11 @@ export const useTradeStore = create<TradeStore>()(
             alerts: s.alerts.map((a) => {
               if (a.id !== id) return a;
               const nextActive = !a.active;
-              let seed: { lastTriggeredBarTime?: number; lastEventKey?: string } = {};
+              let seed: {
+                lastTriggeredBarTime?: number;
+                lastEventKey?: string;
+                lastTriggeredEventKeys?: string[];
+              } = {};
               if (nextActive && isIndicatorOrStrategyAlert(a) && a.indicatorSnapshot) {
                 const entry = getSymbolCandles(a.symbol, a.interval);
                 if (entry && entry.candles.length > 0) {
@@ -3680,6 +3698,9 @@ export const useTradeStore = create<TradeStore>()(
                   ? seed.lastTriggeredBarTime
                   : a.lastTriggeredBarTime,
                 lastEventKey: nextActive ? seed.lastEventKey : a.lastEventKey,
+                lastTriggeredEventKeys: nextActive
+                  ? seed.lastTriggeredEventKeys
+                  : a.lastTriggeredEventKeys,
                 expiration:
                   nextActive && a.expiration && now >= a.expiration ? null : a.expiration,
               };
@@ -3703,7 +3724,11 @@ export const useTradeStore = create<TradeStore>()(
           return {
             alerts: s.alerts.map((a) => {
               if (a.active) return a;
-              let seed: { lastTriggeredBarTime?: number; lastEventKey?: string } = {};
+              let seed: {
+                lastTriggeredBarTime?: number;
+                lastEventKey?: string;
+                lastTriggeredEventKeys?: string[];
+              } = {};
               if (isIndicatorOrStrategyAlert(a) && a.indicatorSnapshot) {
                 const entry = getSymbolCandles(a.symbol, a.interval);
                 if (entry && entry.candles.length > 0) {
@@ -3716,6 +3741,8 @@ export const useTradeStore = create<TradeStore>()(
                 triggeredAt: undefined,
                 lastTriggeredBarTime: seed.lastTriggeredBarTime ?? a.lastTriggeredBarTime,
                 lastEventKey: seed.lastEventKey ?? a.lastEventKey,
+                lastTriggeredEventKeys:
+                  seed.lastTriggeredEventKeys ?? a.lastTriggeredEventKeys,
                 expiration: a.expiration && now >= a.expiration ? null : a.expiration,
               };
             }),
@@ -3949,93 +3976,115 @@ export const useTradeStore = create<TradeStore>()(
           const freq = alert.frequency ?? 'once_per_bar';
           for (const trig of triggers) {
             const claimKey = `ind:${alert.id}:${trig.barTime}:${trig.eventKey ?? ''}`;
-            if (!claimAlertTrigger(claimKey, 60_000, now)) {
+            if (!claimAlertTrigger(claimKey, 120_000, now)) {
               continue;
             }
-            const latest = get();
-            const isViewingLog =
-              latest.rightPanelTab === 'alerts' && latest.alertsPanelTab === 'log';
             const title = getAlertDisplayTitle(alert);
-            const logEntry: AlertLogEntry = {
-              id: `alog-${now}-${Math.random().toString(36).slice(2, 6)}`,
-              alertId: alert.id,
-              symbol: alert.symbol,
-              interval: alert.interval ?? interval,
-              name: alert.name,
-              condition: alert.condition,
-              targetPrice: alert.price,
-              triggerPrice: trig.triggerPrice,
-              sourceKind: alert.sourceKind,
-              indicatorTitle: alert.indicatorTitle,
-              conditionSummary: trig.conditionSummary,
-              message: trig.resolvedMessage,
-              triggeredAt: now,
-              read: isViewingLog,
-            };
             set((s) => ({
-              alerts: s.alerts.map((a) =>
-                a.id === alert.id
-                  ? {
-                      ...a,
-                      active: freq !== 'once',
-                      triggeredAt: now,
-                      lastTriggeredBarTime: trig.barTime,
-                      lastEventKey: trig.eventKey,
-                    }
-                  : a
-              ),
-              alertLogs: [logEntry, ...s.alertLogs].slice(0, 200),
+              alerts: s.alerts.map((a) => {
+                if (a.id !== alert.id) return a;
+                const prevKeys = a.lastTriggeredEventKeys ?? [];
+                const nextKeys = trig.eventKey
+                  ? [...prevKeys.filter((k) => k !== trig.eventKey), trig.eventKey].slice(-30)
+                  : prevKeys;
+                return {
+                  ...a,
+                  active: freq !== 'once',
+                  triggeredAt: now,
+                  lastTriggeredBarTime: trig.barTime,
+                  lastEventKey: trig.eventKey,
+                  lastTriggeredEventKeys: nextKeys,
+                };
+              }),
               alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
             }));
 
-            const notif = alert.notifications;
-            if (notif?.sound !== false) {
-              playChime('alert');
-            }
-            if (notif?.toast !== false) {
-              get().pushAlertPopup({
-                alertId: alert.id,
-                title: alert.name?.trim() || title,
-                symbol: upperSym,
-                interval: alert.interval ?? interval,
-                conditionSummary: trig.conditionSummary,
+            const alertSnapshot = alert;
+            void (async () => {
+              const claimed = await claimAlertTriggerOnServer(claimKey, 15 * 60_000);
+              if (!claimed) return;
+
+              const latest = get();
+              const isViewingLog =
+                latest.rightPanelTab === 'alerts' && latest.alertsPanelTab === 'log';
+              const logEntry: AlertLogEntry = {
+                id: `alog-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                alertId: alertSnapshot.id,
+                symbol: alertSnapshot.symbol,
+                interval: alertSnapshot.interval ?? interval,
+                name: alertSnapshot.name,
+                condition: alertSnapshot.condition,
+                targetPrice: alertSnapshot.price,
                 triggerPrice: trig.triggerPrice,
+                sourceKind: alertSnapshot.sourceKind,
+                indicatorTitle: alertSnapshot.indicatorTitle,
+                conditionSummary: trig.conditionSummary,
                 message: trig.resolvedMessage,
                 triggeredAt: now,
-                sourceKind: alert.sourceKind,
-              });
-            }
-            if (notif?.browser) {
-              sendBrowserNotification(
-                alert.name ? `${alert.name} (${upperSym})` : `${title} (${upperSym})`,
-                trig.resolvedMessage,
-                `tradeview-${alert.id}`
-              );
-            }
-            const tg = get().telegramConfig;
-            if (notif?.telegram && tg.botToken.trim() && tg.chatId.trim()) {
-              const html = formatTelegramAlertHtml({
-                title: alert.name?.trim() || title,
-                symbol: upperSym,
-                interval: alert.interval ?? interval,
-                sourceKind: alert.sourceKind,
-                indicatorTitle: alert.indicatorTitle,
-                conditionSummary: trig.conditionSummary,
-                triggerPrice: trig.triggerPrice,
-                message: trig.resolvedMessage,
-                triggeredAt: now,
-                strategyAction: trig.strategyAction,
-              });
-              void sendTelegramMessage(tg.botToken, tg.chatId, html).then((res) => {
-                if (!res.ok) {
-                  get().pushNotification(
-                    'Telegram delivery failed',
-                    res.error || 'Check Bot Token and Chat ID',
-                    'info'
-                  );
-                }
-              });
-            }
+                read: isViewingLog,
+              };
+              set((s) => ({
+                alertLogs: [logEntry, ...s.alertLogs].slice(0, 200),
+                alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+              }));
+
+              const notif = alertSnapshot.notifications;
+              if (notif?.sound !== false) {
+                playChime('alert');
+              }
+              if (notif?.toast !== false) {
+                get().pushAlertPopup({
+                  alertId: alertSnapshot.id,
+                  title: alertSnapshot.name?.trim() || title,
+                  symbol: upperSym,
+                  interval: alertSnapshot.interval ?? interval,
+                  conditionSummary: trig.conditionSummary,
+                  triggerPrice: trig.triggerPrice,
+                  message: trig.resolvedMessage,
+                  triggeredAt: now,
+                  sourceKind: alertSnapshot.sourceKind,
+                });
+              }
+              if (notif?.browser) {
+                sendBrowserNotification(
+                  alertSnapshot.name
+                    ? `${alertSnapshot.name} (${upperSym})`
+                    : `${title} (${upperSym})`,
+                  trig.resolvedMessage,
+                  `tradeview-${alertSnapshot.id}`
+                );
+              }
+              const tg = get().telegramConfig;
+              if (notif?.telegram && tg.botToken.trim() && tg.chatId.trim()) {
+                const html = formatTelegramAlertHtml({
+                  title: alertSnapshot.name?.trim() || title,
+                  symbol: upperSym,
+                  interval: alertSnapshot.interval ?? interval,
+                  sourceKind: alertSnapshot.sourceKind,
+                  indicatorTitle: alertSnapshot.indicatorTitle,
+                  conditionSummary: trig.conditionSummary,
+                  triggerPrice: trig.triggerPrice,
+                  message: trig.resolvedMessage,
+                  triggeredAt: now,
+                  strategyAction: trig.strategyAction,
+                  strategyEventKind: trig.strategyEventKind,
+                  strategyExitReason: trig.strategyExitReason,
+                  strategyEntryPrice: trig.strategyEntryPrice,
+                  strategyStopLoss: trig.strategyStopLoss,
+                  strategyTakeProfit: trig.strategyTakeProfit,
+                  strategyPnl: trig.strategyPnl,
+                });
+                void sendTelegramMessage(tg.botToken, tg.chatId, html).then((res) => {
+                  if (!res.ok) {
+                    get().pushNotification(
+                      'Telegram delivery failed',
+                      res.error || 'Check Bot Token and Chat ID',
+                      'info'
+                    );
+                  }
+                });
+              }
+            })();
 
             if (freq === 'once') break;
           }
@@ -4816,37 +4865,6 @@ export const useTradeStore = create<TradeStore>()(
               if (!claimAlertTrigger(claimKey, claimWindowMs, now)) {
                 continue;
               }
-              const latest = get();
-              const isViewingLog =
-                latest.rightPanelTab === 'alerts' && latest.alertsPanelTab === 'log';
-              const meta = getAlertConditionMeta(alert.condition);
-              const rawMessage =
-                alert.message || `${symbol} ${meta.verb} ${formatPrice(alert.price)}`;
-              const barEntry = getSymbolCandles(symbol, alert.interval);
-              const lastBar = barEntry?.candles[barEntry.candles.length - 1];
-              const message = lastBar
-                ? resolveAlertPlaceholders(rawMessage, {
-                    symbol,
-                    interval: alert.interval,
-                    candle: lastBar,
-                  })
-                : rawMessage;
-              const conditionSummary = getAlertConditionSummary(alert);
-              const logEntry: AlertLogEntry = {
-                id: `alog-${now}-${Math.random().toString(36).slice(2, 6)}`,
-                alertId: alert.id,
-                symbol: alert.symbol,
-                interval: alert.interval,
-                name: alert.name,
-                condition: alert.condition,
-                targetPrice: alert.price,
-                triggerPrice: price,
-                sourceKind: 'price',
-                conditionSummary,
-                message,
-                triggeredAt: now,
-                read: isViewingLog,
-              };
               set((s) => ({
                 alerts: s.alerts.map((a) =>
                   a.id === alert.id
@@ -4857,55 +4875,100 @@ export const useTradeStore = create<TradeStore>()(
                       }
                     : a
                 ),
-                alertLogs: [logEntry, ...s.alertLogs].slice(0, 200),
                 alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
               }));
-              const notif = alert.notifications;
-              if (notif?.sound !== false) {
-                playChime('alert');
-              }
-              if (notif?.toast !== false) {
-                get().pushAlertPopup({
-                  alertId: alert.id,
-                  title: alert.name?.trim() || getAlertDisplayTitle(alert),
-                  symbol,
-                  interval: alert.interval,
-                  conditionSummary,
+
+              const alertSnapshot = alert;
+              const serverClaimTtl = freq === 'once' ? 15 * 60_000 : 15_000;
+              void (async () => {
+                const claimed = await claimAlertTriggerOnServer(claimKey, serverClaimTtl);
+                if (!claimed) return;
+
+                const latest = get();
+                const isViewingLog =
+                  latest.rightPanelTab === 'alerts' && latest.alertsPanelTab === 'log';
+                const meta = getAlertConditionMeta(alertSnapshot.condition);
+                const rawMessage =
+                  alertSnapshot.message ||
+                  `${symbol} ${meta.verb} ${formatPrice(alertSnapshot.price)}`;
+                const barEntry = getSymbolCandles(symbol, alertSnapshot.interval);
+                const lastBar = barEntry?.candles[barEntry.candles.length - 1];
+                const message = lastBar
+                  ? resolveAlertPlaceholders(rawMessage, {
+                      symbol,
+                      interval: alertSnapshot.interval,
+                      candle: lastBar,
+                    })
+                  : rawMessage;
+                const conditionSummary = getAlertConditionSummary(alertSnapshot);
+                const logEntry: AlertLogEntry = {
+                  id: `alog-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                  alertId: alertSnapshot.id,
+                  symbol: alertSnapshot.symbol,
+                  interval: alertSnapshot.interval,
+                  name: alertSnapshot.name,
+                  condition: alertSnapshot.condition,
+                  targetPrice: alertSnapshot.price,
                   triggerPrice: price,
+                  sourceKind: 'price',
+                  conditionSummary,
                   message,
                   triggeredAt: now,
-                  sourceKind: 'price',
-                });
-              }
-              if (notif?.browser) {
-                sendBrowserNotification(
-                  alert.name ? `${alert.name} (${symbol})` : `Alert triggered (${symbol})`,
-                  message,
-                  `tradeview-${alert.id}`
-                );
-              }
-              const tg = get().telegramConfig;
-              if (notif?.telegram && tg.botToken.trim() && tg.chatId.trim()) {
-                const html = formatTelegramAlertHtml({
-                  title: alert.name?.trim() || `Alert triggered · ${symbol}`,
-                  symbol,
-                  interval: alert.interval,
-                  sourceKind: 'price',
-                  conditionSummary,
-                  triggerPrice: price,
-                  message,
-                  triggeredAt: now,
-                });
-                void sendTelegramMessage(tg.botToken, tg.chatId, html).then((res) => {
-                  if (!res.ok) {
-                    get().pushNotification(
-                      'Telegram delivery failed',
-                      res.error || 'Check Bot Token and Chat ID',
-                      'info'
-                    );
-                  }
-                });
-              }
+                  read: isViewingLog,
+                };
+                set((s) => ({
+                  alertLogs: [logEntry, ...s.alertLogs].slice(0, 200),
+                  alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
+                }));
+                const notif = alertSnapshot.notifications;
+                if (notif?.sound !== false) {
+                  playChime('alert');
+                }
+                if (notif?.toast !== false) {
+                  get().pushAlertPopup({
+                    alertId: alertSnapshot.id,
+                    title: alertSnapshot.name?.trim() || getAlertDisplayTitle(alertSnapshot),
+                    symbol,
+                    interval: alertSnapshot.interval,
+                    conditionSummary,
+                    triggerPrice: price,
+                    message,
+                    triggeredAt: now,
+                    sourceKind: 'price',
+                  });
+                }
+                if (notif?.browser) {
+                  sendBrowserNotification(
+                    alertSnapshot.name
+                      ? `${alertSnapshot.name} (${symbol})`
+                      : `Alert triggered (${symbol})`,
+                    message,
+                    `tradeview-${alertSnapshot.id}`
+                  );
+                }
+                const tg = get().telegramConfig;
+                if (notif?.telegram && tg.botToken.trim() && tg.chatId.trim()) {
+                  const html = formatTelegramAlertHtml({
+                    title: alertSnapshot.name?.trim() || `Alert triggered · ${symbol}`,
+                    symbol,
+                    interval: alertSnapshot.interval,
+                    sourceKind: 'price',
+                    conditionSummary,
+                    triggerPrice: price,
+                    message,
+                    triggeredAt: now,
+                  });
+                  void sendTelegramMessage(tg.botToken, tg.chatId, html).then((res) => {
+                    if (!res.ok) {
+                      get().pushNotification(
+                        'Telegram delivery failed',
+                        res.error || 'Check Bot Token and Chat ID',
+                        'info'
+                      );
+                    }
+                  });
+                }
+              })();
             }
           }
         }

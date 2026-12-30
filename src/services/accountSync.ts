@@ -380,3 +380,28 @@ export function beaconPatchAccountRightPanel(
     return false;
   }
 }
+
+export async function claimAlertTriggerOnServer(
+  claimKey: string,
+  ttlMs = 900_000
+): Promise<boolean> {
+  try {
+    const res = await fetch('/api/profile/alerts/claim', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ claimKey, ttlMs }),
+    });
+    if (!res.ok) {
+      // Fail-open for unauthenticated (401), static server (404), or transient errors
+      return true;
+    }
+    const data = (await res.json().catch(() => null)) as { claimed?: boolean } | null;
+    if (data && typeof data.claimed === 'boolean') {
+      return data.claimed;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
