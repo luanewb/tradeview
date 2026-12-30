@@ -9,7 +9,7 @@ import type {
   PriceAlert,
 } from '../types/trading';
 import { formatAlertInterval, getAlertConditionMeta } from './alerts';
-import { getSymbolCandles } from './activeCandlesRegistry';
+import { estimateLastBarConfirmed, getSymbolCandles } from './activeCandlesRegistry';
 import {
   applyIndicatorSource,
   calculateSmoothingOnPoints,
@@ -250,10 +250,18 @@ export function computeIndicatorEvaluation(
   }
 
   let effectiveContext = context;
-  if (context?.symbol && context?.interval && context.lastBarConfirmed === undefined) {
-    const confirmed = getSymbolCandles(context.symbol, context.interval as Interval)?.lastBarConfirmed;
+  if (context?.lastBarConfirmed === undefined) {
+    const confirmed =
+      context?.symbol && context?.interval
+        ? getSymbolCandles(context.symbol, context.interval as Interval)?.lastBarConfirmed
+        : undefined;
     if (confirmed !== undefined) {
       effectiveContext = { ...context, lastBarConfirmed: confirmed };
+    } else if (context?.interval) {
+      effectiveContext = {
+        ...context,
+        lastBarConfirmed: estimateLastBarConfirmed(candles, context.interval as Interval),
+      };
     }
   }
 
@@ -821,12 +829,19 @@ export function seedIndicatorAlertState(
     | 'compareTarget'
     | 'plotKey'
     | 'comparePlotKey'
-  >,
+  > &
+    Partial<Pick<PriceAlert, 'symbol' | 'interval'>>,
   candles: Candle[]
 ): { lastTriggeredBarTime?: number; lastEventKey?: string } {
   if (!alert.indicatorSnapshot || candles.length === 0) return {};
   const lastCandle = candles[candles.length - 1];
-  const evalRes = computeIndicatorEvaluation(alert.indicatorSnapshot, candles);
+  const evalRes = computeIndicatorEvaluation(
+    alert.indicatorSnapshot,
+    candles,
+    alert.symbol || alert.interval
+      ? { symbol: alert.symbol, interval: alert.interval }
+      : undefined
+  );
   const mode = alert.indicatorMode ?? 'plot_condition';
 
   if (mode === 'strategy_order_fills' || mode === 'strategy_all') {
@@ -918,9 +933,21 @@ export function evaluateIndicatorAlertOnCandles(
   const minAllowedBarTime = alert.lastTriggeredBarTime ?? 0;
   if (evalBar.time < minAllowedBarTime) return [];
 
+  const cachedConfirmed =
+    alert.interval !== undefined
+      ? getSymbolCandles(alert.symbol, alert.interval)?.lastBarConfirmed
+      : getSymbolCandles(alert.symbol)?.lastBarConfirmed;
+  const lastBarConfirmed = isBarClose
+    ? false
+    : cachedConfirmed !== undefined
+    ? cachedConfirmed
+    : alert.interval
+    ? estimateLastBarConfirmed(candles, alert.interval)
+    : false;
   const evalRes = computeIndicatorEvaluation(alert.indicatorSnapshot, candles, {
     symbol: alert.symbol,
     interval: alert.interval,
+    lastBarConfirmed,
   });
   const mode = alert.indicatorMode ?? 'plot_condition';
   const plotValues = evalRes.plots.map((pl) => evalRes.plotMaps.get(pl.key)?.get(evalBar.time) ?? NaN);

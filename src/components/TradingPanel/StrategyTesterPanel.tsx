@@ -43,6 +43,7 @@ import type {
   StrategyTestingPeriodPreset,
 } from '../../types/trading';
 import {
+  estimateLastBarConfirmed,
   getSymbolCandles,
   setSymbolCandles,
   subscribeCandles,
@@ -514,7 +515,12 @@ export const StrategyTesterPanel: React.FC = () => {
         .then((res) => {
           if (cancelled) return;
           if (res.candles && res.candles.length > 0) {
-            setSymbolCandles(sym, res.candles, tf as Interval);
+            setSymbolCandles(
+              sym,
+              res.candles,
+              tf as Interval,
+              estimateLastBarConfirmed(res.candles, tf as Interval)
+            );
           } else {
             mtfFetchedRef.current.delete(key);
           }
@@ -695,13 +701,14 @@ export const StrategyTesterPanel: React.FC = () => {
       if (isCancelled()) return;
 
       if (addedTotal > 0) {
-        const latestCurrent = getSymbolCandles(sym, interval)?.candles ?? initialCandles;
+        const latestEntry = getSymbolCandles(sym, interval);
+        const latestCurrent = latestEntry?.candles ?? initialCandles;
         const mergedMap = new Map<number, Candle>();
         fetchedByTime.forEach((c, t) => mergedMap.set(t, c));
         for (const c of latestCurrent) mergedMap.set(c.time, c);
         const merged = Array.from(mergedMap.values()).sort((a, b) => a.time - b.time);
 
-        setSymbolCandles(sym, merged, interval);
+        setSymbolCandles(sym, merged, interval, latestEntry?.lastBarConfirmed);
         mergeHistoricalKlinesToCache(sym, interval, merged);
 
         if (!isCancelled()) {
@@ -753,12 +760,13 @@ export const StrategyTesterPanel: React.FC = () => {
               }
 
               if (mtfAdded > 0 && !isCancelled()) {
-                const latestMtf = getSymbolCandles(sym, mtfInterval)?.candles ?? existingMtf;
+                const latestMtfEntry = getSymbolCandles(sym, mtfInterval);
+                const latestMtf = latestMtfEntry?.candles ?? existingMtf;
                 const mtfMap = new Map<number, Candle>();
                 mtfFetched.forEach((c, t) => mtfMap.set(t, c));
                 for (const c of latestMtf) mtfMap.set(c.time, c);
                 const mtfMerged = Array.from(mtfMap.values()).sort((a, b) => a.time - b.time);
-                setSymbolCandles(sym, mtfMerged, mtfInterval);
+                setSymbolCandles(sym, mtfMerged, mtfInterval, latestMtfEntry?.lastBarConfirmed);
                 mergeHistoricalKlinesToCache(sym, mtfInterval, mtfMerged);
               }
             })

@@ -3970,7 +3970,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               }
               candlesRef.current = merged;
               candleByTimeRef.current = new Map(merged.map((c) => [c.time, c]));
-              setSymbolCandles(curPane.symbol, merged, curPane.interval);
+              setSymbolCandles(
+                curPane.symbol,
+                merged,
+                curPane.interval,
+                resolveLastBarConfirmed(merged, curPane.interval, activeExchangeRef.current)
+              );
               mergeHistoricalKlinesToCache(
                 curPane.symbol,
                 curPane.interval,
@@ -4926,7 +4931,16 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             if (cancelled || symbolRef.current !== sym) return;
             if (res.candles && res.candles.length > 0) {
               mtfCandlesRef.current.set(key, res.candles);
-              setSymbolCandles(sym, res.candles, tf as Interval);
+              setSymbolCandles(
+                sym,
+                res.candles,
+                tf as Interval,
+                resolveLastBarConfirmed(
+                  res.candles,
+                  tf as Interval,
+                  res.activeExchange ?? activeExchangeRef.current
+                )
+              );
               const chart = chartRef.current;
               if (chart && candlesRef.current.length > 0) {
                 syncIndicatorsToChart(chart, candlesRef.current, paneIndicatorsRef.current);

@@ -67,7 +67,12 @@ import {
   useTradeStore,
 } from './store/useTradeStore';
 import type { Candle, Interval } from './types/trading';
-import { getSymbolCandles, setSymbolCandles } from './utils/activeCandlesRegistry';
+import {
+  estimateLastBarConfirmed,
+  getSymbolCandles,
+  setSymbolCandles,
+} from './utils/activeCandlesRegistry';
+import { getMt5BridgeStatus } from './services/marketData';
 import { isIndicatorOrStrategyAlert } from './utils/alerts';
 import { copyTextToClipboard, createAndSaveSnapshot } from './utils/chartSnapshot';
 import { decodeLayoutFromHash, getLayoutIdFromUrl, syncLayoutIdInUrl } from './utils/layoutShare';
@@ -323,17 +328,44 @@ export const App: React.FC = () => {
 
       let candles: Candle[] = [];
       let lastEval = 0;
+      let activeExchange = '';
+      let lastClosedBarTime = 0;
+      let liveUnconfirmedBarTime = 0;
+
+      const resolveBgLastBarConfirmed = (list: Candle[]): boolean => {
+        if (list.length === 0) return true;
+        const lastBar = list[list.length - 1];
+        if (lastClosedBarTime === lastBar.time) return true;
+        if (liveUnconfirmedBarTime === lastBar.time) return false;
+        const mt5Offset =
+          activeExchange === 'MT5' ? getMt5BridgeStatus().utcOffsetSec : 0;
+        return estimateLastBarConfirmed(
+          list,
+          tf,
+          Math.floor(Date.now() / 1000),
+          mt5Offset
+        );
+      };
 
       void fetchKlines(sym, tf, 300).then((hist) => {
         if (cancelled || hist.candles.length === 0) return;
+        activeExchange = hist.activeExchange ?? '';
         candles = hist.candles;
-        setSymbolCandles(sym, candles, tf);
+        setSymbolCandles(sym, candles, tf, resolveBgLastBarConfirmed(candles));
       });
 
-      const unsub = klineWS.subscribe(sym, tf, (liveCandle, _isClosed, isDemoTick) => {
+      const unsub = klineWS.subscribe(sym, tf, (liveCandle, isClosed, isDemoTick) => {
         if (cancelled || candles.length === 0 || isDemoTick) return;
         const last = candles[candles.length - 1];
         if (liveCandle.time < last.time) return;
+        if (isClosed) {
+          lastClosedBarTime = liveCandle.time;
+          if (liveUnconfirmedBarTime === liveCandle.time) {
+            liveUnconfirmedBarTime = 0;
+          }
+        } else {
+          liveUnconfirmedBarTime = liveCandle.time;
+        }
         const isBarClose = liveCandle.time > last.time;
         if (isBarClose) {
           candles.push(liveCandle);
@@ -341,7 +373,7 @@ export const App: React.FC = () => {
         } else {
           candles[candles.length - 1] = liveCandle;
         }
-        setSymbolCandles(sym, candles, tf);
+        setSymbolCandles(sym, candles, tf, resolveBgLastBarConfirmed(candles));
         const now = Date.now();
         if (isBarClose || now - lastEval >= 2000) {
           lastEval = now;
