@@ -50,9 +50,29 @@ let workerDisabled = false;
 let nextJobId = 1;
 
 const lastSentMetaByPane = new Map<string, PaneSentMeta>();
+const lastSentMtfSigByPane = new Map<string, string>();
+const snapDirtyByPane = new Set<string>();
 const inFlightByPane = new Map<string, PendingJob>();
 const queuedByPane = new Map<string, PendingJob>();
 const latestJobIdByPane = new Map<string, number>();
+
+const isFullMode = (m?: PineWorkerResponseMode): boolean => (m ?? 'full') === 'full';
+
+function buildMtfSig(mtfCandles?: Record<string, Candle[]>): string {
+  if (!mtfCandles) return '';
+  const keys = Object.keys(mtfCandles).sort();
+  if (keys.length === 0) return '';
+  let sig = '';
+  for (let i = 0; i < keys.length; i += 1) {
+    const tf = keys[i];
+    const arr = mtfCandles[tf];
+    const len = arr?.length ?? 0;
+    const first = len > 0 ? arr[0] : undefined;
+    const last = len > 0 ? arr[len - 1] : undefined;
+    sig += `${tf}:${len}:${first?.time ?? 0}:${last?.time ?? 0}:${last?.close ?? 0}:${last?.volume ?? 0};`;
+  }
+  return sig;
+}
 
 function buildEvalFallback(res: PineExecutionResult, candles: Candle[]): PineEvalResult {
   if (!res.ok) {
@@ -143,6 +163,24 @@ function dispatchJob(worker: Worker, job: PendingJob, forceFull = false): void {
       : c[c.length - 2].time === prev.lastTime);
 
   const hasMtf = params.mtfCandles && Object.keys(params.mtfCandles).length > 0;
+  let mtfMode: 'full' | 'cached' | 'none';
+  let sendMtfCandles: Record<string, Candle[]> | undefined;
+  if (!hasMtf) {
+    mtfMode = 'none';
+    sendMtfCandles = undefined;
+    lastSentMtfSigByPane.delete(params.paneId);
+  } else {
+    const curMtfSig = buildMtfSig(params.mtfCandles);
+    if (!forceFull && lastSentMtfSigByPane.get(params.paneId) === curMtfSig) {
+      mtfMode = 'cached';
+      sendMtfCandles = undefined;
+    } else {
+      mtfMode = 'full';
+      sendMtfCandles = params.mtfCandles;
+      lastSentMtfSigByPane.set(params.paneId, curMtfSig);
+    }
+  }
+  const invalidateSnap = snapDirtyByPane.delete(params.paneId);
   let req: PineWorkerRequest;
   if (canDelta) {
     const append = c.length === prev.len + 1;
@@ -155,7 +193,9 @@ function dispatchJob(worker: Worker, job: PendingJob, forceFull = false): void {
       theme: params.theme,
       lastBarConfirmed: params.lastBarConfirmed,
       responseMode: params.responseMode ?? 'full',
-      mtfCandles: hasMtf ? params.mtfCandles : undefined,
+      invalidateSnap: invalidateSnap || undefined,
+      mtfMode,
+      mtfCandles: sendMtfCandles,
       scripts: params.scripts,
       candlesMode: 'delta',
       expectedLen: c.length,
@@ -174,7 +214,9 @@ function dispatchJob(worker: Worker, job: PendingJob, forceFull = false): void {
       theme: params.theme,
       lastBarConfirmed: params.lastBarConfirmed,
       responseMode: params.responseMode ?? 'full',
-      mtfCandles: hasMtf ? params.mtfCandles : undefined,
+      invalidateSnap: invalidateSnap || undefined,
+      mtfMode,
+      mtfCandles: sendMtfCandles,
       scripts: params.scripts,
       candlesMode: 'full',
       candles: c,
@@ -191,6 +233,7 @@ function flushQueue(paneId: string): void {
   const queued = queuedByPane.get(paneId);
   if (!queued) return;
   queuedByPane.delete(paneId);
+  latestJobIdByPane.set(paneId, queued.jobId);
   try {
     dispatchJob(workerInstance, queued);
   } catch {
@@ -215,6 +258,8 @@ function disableWorkerAndFallback(): void {
   queuedByPane.forEach((j) => pending.push(j));
   queuedByPane.clear();
   lastSentMetaByPane.clear();
+  lastSentMtfSigByPane.clear();
+  snapDirtyByPane.clear();
   for (const j of pending) {
     if (latestJobIdByPane.get(j.params.paneId) === j.jobId) {
       j.resolve(runSyncFallback(j.params));
@@ -278,6 +323,9 @@ function ensureWorker(): Worker | null {
         }
         inFlight.resolve({ results, deltas, evals, durationMs: msg.durationMs });
       } else {
+        if (inFlight.params.responseMode !== 'eval') {
+          snapDirtyByPane.add(msg.paneId);
+        }
         inFlight.resolve(null);
       }
       flushQueue(msg.paneId);
@@ -311,18 +359,29 @@ export function runPineScriptsInWorker(
 
   return new Promise<RunPineWorkerOutput | null>((resolve) => {
     const jobId = nextJobId++;
-    latestJobIdByPane.set(params.paneId, jobId);
     const job: PendingJob = { jobId, params, resolve };
+    const inFlight = inFlightByPane.get(params.paneId);
 
-    if (inFlightByPane.has(params.paneId)) {
+    if (inFlight) {
       const prevQueued = queuedByPane.get(params.paneId);
+      // Never let a delta (live tick) evict a queued full sync
+      if (prevQueued && isFullMode(prevQueued.params.responseMode) && params.responseMode === 'delta') {
+        resolve(null);
+        return;
+      }
       if (prevQueued) {
         prevQueued.resolve(null);
       }
       queuedByPane.set(params.paneId, job);
+      // If a full sync is currently in-flight and a delta arrives, keep latestJobId on the full sync
+      // so it delivers its full result before flushQueue promotes & dispatches the queued delta.
+      if (!isFullMode(inFlight.params.responseMode) || isFullMode(params.responseMode)) {
+        latestJobIdByPane.set(params.paneId, jobId);
+      }
       return;
     }
 
+    latestJobIdByPane.set(params.paneId, jobId);
     try {
       dispatchJob(worker, job);
     } catch {
@@ -357,6 +416,8 @@ export function runPineEvalInWorker(params: {
 
 export function clearPineWorkerPane(paneId: string): void {
   lastSentMetaByPane.delete(paneId);
+  lastSentMtfSigByPane.delete(paneId);
+  snapDirtyByPane.delete(paneId);
   const latest = latestJobIdByPane.get(paneId) ?? 0;
   latestJobIdByPane.set(paneId, latest + 1);
   const queued = queuedByPane.get(paneId);

@@ -1066,7 +1066,7 @@ export async function precomputePineEvalsForAlerts(
   interval: Interval,
   candles: Candle[],
   isBarClose: boolean
-): Promise<Map<string, PineEvalResult> | undefined> {
+): Promise<Map<string, PineEvalResult> | null | undefined> {
   if (candles.length < 2) return undefined;
   const upperSym = symbol.toUpperCase();
   const scripts: {
@@ -1122,7 +1122,7 @@ export async function precomputePineEvalsForAlerts(
     mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
     scripts,
   });
-  return evals ?? undefined;
+  return evals;
 }
 
 export function evaluateIndicatorAlertOnCandles(

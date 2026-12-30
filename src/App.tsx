@@ -406,6 +406,7 @@ export const App: React.FC = () => {
           const stBg = useTradeStore.getState();
           void precomputePineEvalsForAlerts(stBg.alerts, sym, tf, candles, isBarClose).then(
             (precomputed) => {
+              if (precomputed === null) return;
               useTradeStore
                 .getState()
                 .evaluateIndicatorAlertsForCandles(sym, tf, candles, isBarClose, precomputed);

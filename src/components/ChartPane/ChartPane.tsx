@@ -804,6 +804,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const hoveredCandleTimeRef = useRef<number | null>(null);
     const liveSyncJobSeqRef = useRef<number>(0);
     const syncSeqRef = useRef<number>(0);
+    const fullSyncInFlightRef = useRef<boolean>(false);
+    const triggerDeferredLiveSyncRef = useRef<(() => void) | null>(null);
     const lastWheelZoomAtRef = useRef<number>(0);
     const lastWorkerDurMsRef = useRef<number>(0);
     const lastCandleReactStateTsRef = useRef<number>(0);
@@ -3097,6 +3099,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           entry: LiveIndicatorEntry;
           slotPlans: SlotPatchPlan[];
           fills: IndicatorPrimitiveFill[];
+          rawFills?: { indId: string; fills: PineFillOutput[]; bgcolors: PineBgColorOutput[] };
         }
         interface StatusTrackPatchPlan {
           indId: string;
@@ -3133,6 +3136,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           const srcCandles = applyIndicatorSource(candles, ind.source);
           const slotPlans: SlotPatchPlan[] = [];
           const fills: IndicatorPrimitiveFill[] = [];
+          let rawFills: IndicatorPatchPlan['rawFills'];
           const expectedSlotKeys = new Set<string>();
 
           const queueSlot = (
@@ -3647,6 +3651,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   });
                 }
               }
+              rawFills = { indId: ind.id, fills: res.fills, bgcolors: res.bgcolors };
             }
 
             if (expectedPaneZero) {
@@ -3695,9 +3700,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           for (const k of expectedSlotKeys) {
             if (!entry.slots.has(k)) return false;
           }
-          if ((fills.length > 0) !== Boolean(entry.fillPrimitive)) return false;
+          if (fills.length > 0 && !entry.fillPrimitive) return false;
 
-          plans.push({ entry, slotPlans, fills });
+          plans.push({ entry, slotPlans, fills, rawFills });
         }
 
         if (matchedIndCount !== liveIndicatorStateRef.current.size) return false;
@@ -3863,7 +3868,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               }
             }
           }
-          if (plan.fills.length > 0 && plan.entry.fillPrimitive) {
+          if (plan.rawFills) {
+            lastFillsByIndRef.current.set(plan.rawFills.indId, {
+              fills: plan.rawFills.fills,
+              bgcolors: plan.rawFills.bgcolors,
+            });
+          }
+          if (plan.entry.fillPrimitive) {
             plan.entry.fillPrimitive.updateFills(plan.fills);
           }
         }
@@ -4034,7 +4045,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             const effBg = delta.bgcolors ?? prevF?.bgcolors ?? [];
             const hasAny =
               effFills.length > 0 || effBg.some((b) => b.bars.length > 0);
-            if (hasAny !== Boolean(entry.fillPrimitive)) return false;
+            if (hasAny && !entry.fillPrimitive) return false;
           }
 
           if (delta.overlay) {
@@ -4476,6 +4487,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         opts?: { preserveLayout?: boolean }
       ) => {
         if (candles.length === 0) {
+          fullSyncInFlightRef.current = false;
           syncIndicatorsToChart(chart, candles, indicators, opts);
           return;
         }
@@ -4523,10 +4535,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
         }
         if (pineTasks.length === 0) {
+          fullSyncInFlightRef.current = false;
           syncIndicatorsToChart(chart, candles, indicators, opts);
           return;
         }
         const seq = ++syncSeqRef.current;
+        fullSyncInFlightRef.current = true;
+        liveSyncJobSeqRef.current += 1;
         const lastBarConfirmed = resolveLastBarConfirmed(
           candles,
           paneIntervalRef.current,
@@ -4546,54 +4561,64 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           candles,
           mtfCandles: hasMtf ? mtfCandles : undefined,
           scripts: pineTasks,
-        }).then((workerOut) => {
-          if (
-            !workerOut ||
-            seq !== syncSeqRef.current ||
-            chartRef.current !== chart ||
-            candlesRef.current.length === 0
-          ) {
-            return;
-          }
-          lastWorkerDurMsRef.current = workerOut.durationMs;
-          const ctx = {
-            symbol: snapSym,
-            interval: snapIv,
-            mtfCandles: hasMtf ? mtfCandles : undefined,
-            theme: snapTheme,
-            lastBarConfirmed,
-          };
-          const curArr = candlesRef.current;
-          const curLast = curArr[curArr.length - 1];
-          const snapLast = candles[candles.length - 1];
-          const sameSnap =
-            curArr.length === candles.length &&
-            curArr[0]?.time === candles[0]?.time &&
-            curLast?.time === snapLast?.time &&
-            curLast?.close === snapLast?.close &&
-            curLast?.volume === snapLast?.volume;
-          if (sameSnap) {
-            for (const task of pineTasks) {
-              const res = workerOut.results.get(task.indicatorId);
-              if (res?.ok) {
-                primePineExecCache(
-                  task.code,
-                  curArr,
-                  task.inputOverrides,
-                  task.strategyOverrides,
-                  ctx,
-                  res
-                );
+        })
+          .then((workerOut) => {
+            if (seq === syncSeqRef.current) {
+              fullSyncInFlightRef.current = false;
+            }
+            if (
+              !workerOut ||
+              seq !== syncSeqRef.current ||
+              chartRef.current !== chart ||
+              candlesRef.current.length === 0
+            ) {
+              return;
+            }
+            lastWorkerDurMsRef.current = workerOut.durationMs;
+            const ctx = {
+              symbol: snapSym,
+              interval: snapIv,
+              mtfCandles: hasMtf ? mtfCandles : undefined,
+              theme: snapTheme,
+              lastBarConfirmed,
+            };
+            const curArr = candlesRef.current;
+            const curLast = curArr[curArr.length - 1];
+            const snapLast = candles[candles.length - 1];
+            const sameSnap =
+              curArr.length === candles.length &&
+              curArr[0]?.time === candles[0]?.time &&
+              curLast?.time === snapLast?.time &&
+              curLast?.close === snapLast?.close &&
+              curLast?.volume === snapLast?.volume;
+            if (sameSnap) {
+              for (const task of pineTasks) {
+                const res = workerOut.results.get(task.indicatorId);
+                if (res?.ok) {
+                  primePineExecCache(
+                    task.code,
+                    curArr,
+                    task.inputOverrides,
+                    task.strategyOverrides,
+                    ctx,
+                    res
+                  );
+                }
               }
             }
-          }
-          const latestPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
-          if (!latestPane) return;
-          syncIndicatorsToChart(chart, curArr, latestPane.indicators, {
-            ...opts,
-            precomputedPine: workerOut.results,
+            const latestPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+            if (!latestPane) return;
+            syncIndicatorsToChart(chart, curArr, latestPane.indicators, {
+              ...opts,
+              precomputedPine: workerOut.results,
+            });
+            triggerDeferredLiveSyncRef.current?.();
+          })
+          .catch(() => {
+            if (seq === syncSeqRef.current) {
+              fullSyncInFlightRef.current = false;
+            }
           });
-        });
       },
       [pane.id, resolveLastBarConfirmed, syncIndicatorsToChart]
     );
@@ -4915,6 +4940,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         if (cancelled || !chartRef.current || candlesRef.current.length === 0 || isDemoRef.current) {
           return;
         }
+        if (fullSyncInFlightRef.current) {
+          pendingIndSync = true;
+          return;
+        }
         if (typeof document !== 'undefined' && document.hidden) {
           pendingIndSync = true;
           return;
@@ -5132,6 +5161,15 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             indSyncTimer = null;
             runLiveIndicatorSync();
           }, Math.max(50, liveSyncMs - elapsed));
+        }
+      };
+
+      triggerDeferredLiveSyncRef.current = () => {
+        if (!cancelled && pendingIndSync && indSyncTimer === null) {
+          indSyncTimer = window.setTimeout(() => {
+            indSyncTimer = null;
+            runLiveIndicatorSync();
+          }, 50);
         }
       };
 
@@ -5611,6 +5649,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 arr,
                 isBarClose
               ).then((precomputed) => {
+                if (precomputed === null) return;
                 useTradeStore
                   .getState()
                   .evaluateIndicatorAlertsForCandles(
@@ -5636,6 +5675,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         cancelled = true;
         liveSyncJobSeqRef.current += 1;
         syncSeqRef.current += 1;
+        fullSyncInFlightRef.current = false;
+        triggerDeferredLiveSyncRef.current = null;
         clearPineWorkerPane(pane.id);
         if (loadingTimer !== null) window.clearTimeout(loadingTimer);
         if (wsTimer !== null) window.clearTimeout(wsTimer);

@@ -607,6 +607,11 @@ export async function evaluateAndExecuteAutoTradeBots(
         })
       : null;
 
+  // Worker eval was superseded by a newer tick — skip instead of running Pine synchronously on main thread
+  if (workerScripts.length > 0 && precomputedEvals === null) {
+    return;
+  }
+
   for (const bot of candidates) {
     if (inFlightBotIds.has(bot.id)) continue;
     if (bot.timing === 'on_bar_close' && !isBarClose) continue;
