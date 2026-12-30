@@ -25,6 +25,8 @@ export interface HandlePos {
   y: number;
   idx: number;
   cursor: string;
+  shape?: 'circle' | 'square';
+  strokeColor?: string;
 }
 
 export interface DrawingHitResult {
@@ -815,7 +817,37 @@ export function getHandlePositions(
       { x: coords[1].x, y: hy, idx: 1, cursor: 'ew-resize' },
     ];
   }
-  if (d.tool === 'rectangle' || d.tool === 'price_range' || d.tool === 'date_range') {
+  if (d.tool === 'rectangle') {
+    if (coords.length < 2) return [];
+    const xLeft = Math.min(coords[0].x, coords[1].x);
+    const xRight = Math.max(coords[0].x, coords[1].x);
+    const yTop = Math.min(coords[0].y, coords[1].y);
+    const yBottom = Math.max(coords[0].y, coords[1].y);
+    const xMid = (xLeft + xRight) / 2;
+    const yMid = (yTop + yBottom) / 2;
+    const w = xRight - xLeft;
+    const h = yBottom - yTop;
+    const handles: HandlePos[] = [
+      { x: xLeft, y: yTop, idx: 0, cursor: 'nwse-resize', shape: 'circle', strokeColor: '#2962FF' },
+      { x: xRight, y: yTop, idx: 1, cursor: 'nesw-resize', shape: 'circle', strokeColor: '#2962FF' },
+      { x: xRight, y: yBottom, idx: 2, cursor: 'nwse-resize', shape: 'circle', strokeColor: '#2962FF' },
+      { x: xLeft, y: yBottom, idx: 3, cursor: 'nesw-resize', shape: 'circle', strokeColor: '#2962FF' },
+    ];
+    if (w >= 18) {
+      handles.push(
+        { x: xMid, y: yTop, idx: 4, cursor: 'ns-resize', shape: 'square', strokeColor: '#2962FF' },
+        { x: xMid, y: yBottom, idx: 6, cursor: 'ns-resize', shape: 'square', strokeColor: '#2962FF' }
+      );
+    }
+    if (h >= 18) {
+      handles.push(
+        { x: xRight, y: yMid, idx: 5, cursor: 'ew-resize', shape: 'square', strokeColor: '#2962FF' },
+        { x: xLeft, y: yMid, idx: 7, cursor: 'ew-resize', shape: 'square', strokeColor: '#2962FF' }
+      );
+    }
+    return handles;
+  }
+  if (d.tool === 'price_range' || d.tool === 'date_range') {
     return coords.slice(0, 2).map((c, idx) => ({
       x: c.x,
       y: c.y,
@@ -1272,7 +1304,16 @@ function getDrawingBodyHitDistance(
     return best <= wideTol ? best : null;
   }
 
-  if (d.tool === 'rectangle' || d.tool === 'measure' || d.tool === 'date_range') {
+  if (d.tool === 'rectangle') {
+    const rx1 = d.extendLeft ? 0 : Math.min(p1.x, p2.x);
+    const rx2 = d.extendRight ? width : Math.max(p1.x, p2.x);
+    const ry = Math.min(p1.y, p2.y);
+    const rw = Math.max(2, rx2 - rx1);
+    const rh = Math.max(2, Math.abs(p2.y - p1.y));
+    return pointInRect(x, y, rx1 - rectPad, ry - rectPad, rw + rectPad * 2, rh + rectPad * 2) ? 2 : null;
+  }
+
+  if (d.tool === 'measure' || d.tool === 'date_range') {
     const rx = Math.min(p1.x, p2.x);
     const ry = Math.min(p1.y, p2.y);
     const rw = Math.max(2, Math.abs(p2.x - p1.x));
@@ -1538,11 +1579,11 @@ export function hitTestDrawings(
     }
   }
 
-  // 1b. Check visible handles of hovered position drawings even before selection
+  // 1b. Check visible handles of hovered position/rectangle drawings even before selection
   for (let i = drawings.length - 1; i >= 0; i--) {
     const d = drawings[i];
     if (d.id === selectedDrawingId) continue;
-    if (d.tool !== 'long_position' && d.tool !== 'short_position') continue;
+    if (d.tool !== 'long_position' && d.tool !== 'short_position' && d.tool !== 'rectangle') continue;
     const coords = d.points
       .map((pt) => pointToXY(pt, chart, series, candles, stepSec, !isFreehandTool(d.tool)))
       .filter((c): c is XY => c !== null);

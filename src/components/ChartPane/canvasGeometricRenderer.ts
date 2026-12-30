@@ -3,6 +3,7 @@ import {
   extendLine,
   getDefaultDoubleCurveControlXY,
   getEllipseParams,
+  getLineDash,
   getQuadControlThroughMid,
   getRotatedRectCorners,
   hexToRgba,
@@ -230,23 +231,68 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
   }
 
   if (d.tool === 'rectangle') {
-    const x = Math.min(p1.x, p2.x);
-    const y = Math.min(p1.y, p2.y);
-    const w = Math.max(2, Math.abs(p2.x - p1.x));
-    const h = Math.max(2, Math.abs(p2.y - p1.y));
+    const xLeft = Math.min(p1.x, p2.x);
+    const xRight = Math.max(p1.x, p2.x);
+    const yTop = Math.min(p1.y, p2.y);
+    const yBottom = Math.max(p1.y, p2.y);
+    const drawX1 = d.extendLeft ? 0 : xLeft;
+    const drawX2 = d.extendRight ? width : xRight;
+    const rw = Math.max(2, drawX2 - drawX1);
+    const rh = Math.max(2, yBottom - yTop);
+    const snap = (v: number) => (d.lineWidth <= 1.5 ? Math.floor(v) + 0.5 : v);
+
     ctx.save();
-    if (showBg) {
-      ctx.fillStyle = hexToRgba(d.color, bgAlpha);
-      ctx.fillRect(x, y, w, h);
+    const fillColor = d.bgColor ?? d.color;
+    const fillAlpha = Math.max(0, Math.min(1, (d.bgOpacity ?? 16) / 100));
+    if (showBg && fillAlpha > 0) {
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = hexToRgba(fillColor, fillAlpha);
+      ctx.fillRect(drawX1, yTop, rw, rh);
     }
-    ctx.globalAlpha = strokeOpacity;
-    ctx.strokeStyle = d.color;
-    ctx.lineWidth = d.lineWidth;
-    ctx.setLineDash(dash);
-    ctx.strokeRect(x, y, w, h);
+
+    if (d.showMidline) {
+      const midWidth = d.midlineWidth ?? 1;
+      const midAlpha = Math.max(0, Math.min(1, (d.midlineOpacity ?? 100) / 100));
+      if (midAlpha > 0 && midWidth > 0) {
+        const midY = midWidth <= 1.5 ? Math.floor((yTop + yBottom) / 2) + 0.5 : (yTop + yBottom) / 2;
+        ctx.globalAlpha = midAlpha;
+        ctx.strokeStyle = d.midlineColor ?? '#9C27B0';
+        ctx.lineWidth = midWidth;
+        ctx.setLineDash(getLineDash(d.midlineStyle ?? 'dashed'));
+        ctx.beginPath();
+        ctx.moveTo(drawX1, midY);
+        ctx.lineTo(drawX2, midY);
+        ctx.stroke();
+      }
+    }
+
+    if (strokeOpacity > 0 && d.lineWidth > 0) {
+      const bx1 = snap(drawX1);
+      const bx2 = snap(drawX2);
+      const by1 = snap(yTop);
+      const by2 = snap(yBottom);
+      ctx.globalAlpha = strokeOpacity;
+      ctx.strokeStyle = d.color;
+      ctx.lineWidth = d.lineWidth;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      ctx.moveTo(bx1, by1);
+      ctx.lineTo(bx2, by1);
+      ctx.moveTo(bx1, by2);
+      ctx.lineTo(bx2, by2);
+      if (!d.extendLeft) {
+        ctx.moveTo(bx1, by1);
+        ctx.lineTo(bx1, by2);
+      }
+      if (!d.extendRight) {
+        ctx.moveTo(bx2, by1);
+        ctx.lineTo(bx2, by2);
+      }
+      ctx.stroke();
+    }
     ctx.restore();
 
-    drawOnLineText(ctx, d, x, x + w, y + h / 2);
+    drawOnLineText(ctx, d, drawX1, drawX2, (yTop + yBottom) / 2);
     drawHandles();
     return;
   }

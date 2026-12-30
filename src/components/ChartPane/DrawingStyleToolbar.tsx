@@ -8,6 +8,7 @@ import {
   Loader2,
   Lock,
   MoreHorizontal,
+  PaintBucket,
   Pencil,
   Send,
   Settings,
@@ -35,6 +36,7 @@ interface DrawingStyleToolbarProps {
 type PopoverType =
   | 'template'
   | 'lineColor'
+  | 'bgColor'
   | 'textColor'
   | 'profitColor'
   | 'stopColor'
@@ -502,6 +504,49 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
           </div>
         </>
       )}
+
+      {/* Background Color (Rectangle) */}
+      {drawing.tool === 'rectangle' && (() => {
+        const bgColor = drawing.bgColor ?? drawing.color;
+        const bgOpacity = drawing.bgOpacity ?? 16;
+        return (
+          <div className="relative">
+            <button
+              type="button"
+              className={btnCls(openPop === 'bgColor')}
+              onClick={() => togglePop('bgColor')}
+              title="Background color"
+              data-testid="dst-bg-color-btn"
+            >
+              <div className="flex flex-col items-center justify-center">
+                <PaintBucket size={16} />
+                <span
+                  className="mt-[1px] h-[3px] w-[18px] rounded-full"
+                  style={{
+                    backgroundColor: bgColor,
+                    opacity: drawing.showBackground === false ? 0.2 : Math.max(0.25, bgOpacity / 100),
+                  }}
+                />
+              </div>
+            </button>
+            {openPop === 'bgColor' && (
+              <div className="absolute left-0 top-[36px] z-50">
+                <TvColorPicker
+                  color={bgColor}
+                  opacity={bgOpacity}
+                  onChangeColor={(hex) =>
+                    updateDrawingStyle({ bgColor: hex, showBackground: true }, true)
+                  }
+                  onChangeOpacity={(op) =>
+                    updateDrawingStyle({ bgOpacity: op, showBackground: true }, false)
+                  }
+                  testId="bg-color-picker"
+                />
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Line Color */}
       <div className="relative">

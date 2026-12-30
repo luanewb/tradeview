@@ -249,7 +249,13 @@ export interface DrawingToolStyleDefaults {
   extendLeft?: boolean;
   extendRight?: boolean;
   showBackground?: boolean;
+  bgColor?: string;
   bgOpacity?: number;
+  showMidline?: boolean;
+  midlineColor?: string;
+  midlineOpacity?: number;
+  midlineWidth?: number;
+  midlineStyle?: 'solid' | 'dashed' | 'dotted';
   showLabels?: boolean;
   reverse?: boolean;
   customLevels?: FibLevelConfig[];
@@ -297,6 +303,16 @@ export interface DrawingTemplate {
   textOpacity?: number;
   fontSize?: number;
   showPriceLabel?: boolean;
+  showBackground?: boolean;
+  bgColor?: string;
+  bgOpacity?: number;
+  showMidline?: boolean;
+  midlineColor?: string;
+  midlineOpacity?: number;
+  midlineWidth?: number;
+  midlineStyle?: 'solid' | 'dashed' | 'dotted';
+  extendLeft?: boolean;
+  extendRight?: boolean;
 }
 
 export interface DrawingObject {
@@ -321,7 +337,13 @@ export interface DrawingObject {
   extendLeft?: boolean;
   extendRight?: boolean;
   showBackground?: boolean; // default true
+  bgColor?: string; // independent fill color; falls back to color
   bgOpacity?: number; // 0..100, default 12
+  showMidline?: boolean; // default false
+  midlineColor?: string; // default '#9C27B0'
+  midlineOpacity?: number; // 0..100, default 100
+  midlineWidth?: number; // default 1
+  midlineStyle?: 'solid' | 'dashed' | 'dotted'; // default 'dashed'
   showLabels?: boolean; // default true
   reverse?: boolean; // default false
   customLevels?: FibLevelConfig[];

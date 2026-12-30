@@ -26,8 +26,16 @@ import type {
 } from '../../types/trading';
 import { getSymbolCandles } from '../../utils/activeCandlesRegistry';
 import { getPricePrecision } from '../../utils/indicators';
+import { hexToRgba } from '../ChartPane/drawingGeometry';
 import { TvColorPicker } from '../Common/TvColorPicker';
 import { PositionOrderSettingsTab } from './PositionOrderSettingsTab';
+
+const CHECKERBOARD_BG: React.CSSProperties = {
+  backgroundImage:
+    'linear-gradient(45deg, #434651 25%, transparent 25%), linear-gradient(-45deg, #434651 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #434651 75%), linear-gradient(-45deg, transparent 75%, #434651 75%)',
+  backgroundSize: '8px 8px',
+  backgroundPosition: '0 0, 0 4px, 4px -4px, -4px 0',
+};
 
 type TabId = DrawingSettingsTabId;
 
@@ -110,6 +118,7 @@ export const DrawingSettingsModal: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabId>('coordinates');
   const [showLinePicker, setShowLinePicker] = useState(false);
   const [showTextPicker, setShowTextPicker] = useState(false);
+  const [rectPopover, setRectPopover] = useState<'border' | 'midline' | 'bg' | null>(null);
   const [showTplMenu, setShowTplMenu] = useState(false);
   const [tplName, setTplName] = useState('');
   const [appliedFactoryDefault, setAppliedFactoryDefault] = useState(false);
@@ -120,11 +129,14 @@ export const DrawingSettingsModal: React.FC = () => {
       setSnapshot(JSON.parse(JSON.stringify(drawing)) as DrawingObject);
       if (editingDrawingInitialTab && (editingDrawingInitialTab !== 'order' || isPositionTool(drawing.tool))) {
         setActiveTab(editingDrawingInitialTab);
+      } else if (drawing.tool === 'rectangle') {
+        setActiveTab('style');
       } else if (activeTab === 'order' && !isPositionTool(drawing.tool)) {
         setActiveTab('coordinates');
       }
       setShowLinePicker(false);
       setShowTextPicker(false);
+      setRectPopover(null);
       setShowTplMenu(false);
       setAppliedFactoryDefault(false);
       setDefaultStyleSig(null);
@@ -168,6 +180,7 @@ export const DrawingSettingsModal: React.FC = () => {
   };
 
   const vis = drawing.visibility ?? DEFAULT_VIS;
+  const isRect = drawing.tool === 'rectangle';
   const isPos = isPositionTool(drawing.tool);
   const isRangeTool = drawing.tool === 'price_range' || drawing.tool === 'date_range';
   const isVp = drawing.tool === 'volume_profile';
@@ -232,7 +245,10 @@ export const DrawingSettingsModal: React.FC = () => {
           border: '1px solid var(--tv-border-strong)',
           boxShadow: 'var(--tv-shadow)',
         }}
-        onMouseDown={(e) => e.stopPropagation()}
+        onMouseDown={(e) => {
+          e.stopPropagation();
+          if (rectPopover !== null) setRectPopover(null);
+        }}
         data-testid="drawing-settings-modal"
       >
         {/* Header */}
@@ -265,6 +281,7 @@ export const DrawingSettingsModal: React.FC = () => {
                   setActiveTab(t.id);
                   setShowLinePicker(false);
                   setShowTextPicker(false);
+                  setRectPopover(null);
                 }}
                 data-testid={`drawing-settings-tab-${t.id}`}
               >
@@ -275,8 +292,459 @@ export const DrawingSettingsModal: React.FC = () => {
         </div>
 
         {/* Tab body */}
-        <div className="max-h-[60vh] min-h-[190px] overflow-y-auto px-5 py-4 text-[13px]">
-          {activeTab === 'style' && (
+        <div
+          className={`max-h-[60vh] min-h-[190px] px-5 py-4 text-[13px] ${
+            showLinePicker || showTextPicker || rectPopover !== null
+              ? 'overflow-visible'
+              : 'overflow-y-auto'
+          }`}
+        >
+          {activeTab === 'style' && isRect && (() => {
+            const extendValue =
+              drawing.extendLeft && drawing.extendRight
+                ? 'both'
+                : drawing.extendLeft
+                ? 'left'
+                : drawing.extendRight
+                ? 'right'
+                : 'none';
+            const borderOpacity = drawing.opacity ?? 100;
+            const borderWidth = Math.max(1, Math.min(4, Math.round(drawing.lineWidth || 1)));
+            const borderDash =
+              drawing.lineStyle === 'dashed'
+                ? '5 3'
+                : drawing.lineStyle === 'dotted'
+                ? '1.5 2.5'
+                : undefined;
+            const midlineColor = drawing.midlineColor ?? '#9C27B0';
+            const midlineOpacity = drawing.midlineOpacity ?? 100;
+            const midlineWidth = Math.max(1, Math.min(4, Math.round(drawing.midlineWidth ?? 1)));
+            const midlineStyle = drawing.midlineStyle ?? 'dashed';
+            const midlineDash =
+              midlineStyle === 'dashed'
+                ? '5 3'
+                : midlineStyle === 'dotted'
+                ? '1.5 2.5'
+                : undefined;
+            const bgColor = drawing.bgColor ?? drawing.color;
+            const bgOpacity = drawing.bgOpacity ?? 16;
+
+            return (
+              <div className="flex flex-col gap-3.5" onMouseDown={(e) => e.stopPropagation()}>
+                {/* Extend */}
+                <div className="grid grid-cols-[120px_1fr] items-center gap-3">
+                  <span style={{ color: 'var(--tv-text-primary)' }}>Extend</span>
+                  <select
+                    value={extendValue}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      updateDrawing(
+                        drawing.id,
+                        {
+                          extendLeft: val === 'left' || val === 'both',
+                          extendRight: val === 'right' || val === 'both',
+                        },
+                        false
+                      );
+                    }}
+                    className="h-[34px] w-full rounded-md px-2.5 text-[13px] outline-none focus:border-[#2962FF]"
+                    style={{
+                      backgroundColor: 'var(--tv-bg-panel)',
+                      color: 'var(--tv-text-bright)',
+                      border: '1px solid var(--tv-border-strong)',
+                    }}
+                    data-testid="rect-extend-select"
+                  >
+                    <option value="none">Don&apos;t extend</option>
+                    <option value="left">Extend left</option>
+                    <option value="right">Extend right</option>
+                    <option value="both">Extend both</option>
+                  </select>
+                </div>
+
+                {/* Border */}
+                <div className="relative grid grid-cols-[120px_1fr] items-center gap-3">
+                  <span style={{ color: 'var(--tv-text-primary)' }}>Border</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRectPopover((cur) => (cur === 'border' ? null : 'border'))
+                    }
+                    className="inline-flex h-[34px] w-fit items-center gap-2 rounded-md px-1.5 hover:bg-[var(--tv-bg-hover)]"
+                    style={{
+                      backgroundColor: 'var(--tv-bg-panel)',
+                      border:
+                        rectPopover === 'border'
+                          ? '1px solid var(--tv-accent)'
+                          : '1px solid var(--tv-border-strong)',
+                    }}
+                    title="Border color, thickness & style"
+                    data-testid="rect-border-btn"
+                  >
+                    <span
+                      className="relative h-[22px] w-[22px] overflow-hidden rounded-[4px] border"
+                      style={{ ...CHECKERBOARD_BG, borderColor: 'var(--tv-border-strong)' }}
+                    >
+                      <span
+                        className="absolute inset-0"
+                        style={{ backgroundColor: hexToRgba(drawing.color, borderOpacity / 100) }}
+                      />
+                    </span>
+                    <svg width="34" height="12" viewBox="0 0 34 12" className="shrink-0">
+                      <line
+                        x1="2"
+                        y1="6"
+                        x2="32"
+                        y2="6"
+                        stroke={drawing.color}
+                        strokeOpacity={Math.max(0.25, borderOpacity / 100)}
+                        strokeWidth={Math.min(3.5, borderWidth)}
+                        strokeDasharray={borderDash}
+                      />
+                    </svg>
+                  </button>
+                  {rectPopover === 'border' && (
+                    <div
+                      className="tv-modal-enter absolute left-[120px] top-[38px] z-50 flex flex-col gap-2 rounded-lg p-2"
+                      style={{
+                        backgroundColor: 'var(--tv-bg-elevated)',
+                        border: '1px solid var(--tv-border-strong)',
+                        boxShadow: 'var(--tv-shadow)',
+                      }}
+                      onMouseDown={(e) => e.stopPropagation()}
+                    >
+                      <TvColorPicker
+                        color={drawing.color}
+                        opacity={borderOpacity}
+                        onChangeColor={(hex) => updateDrawing(drawing.id, { color: hex }, false)}
+                        onChangeOpacity={(op) =>
+                          updateDrawing(drawing.id, { opacity: op }, false)
+                        }
+                        testId="rect-border-picker"
+                      />
+                      <div
+                        className="flex flex-col gap-2 px-1 pb-1 pt-2"
+                        style={{ borderTop: '1px solid var(--tv-border)' }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                            Thickness
+                          </span>
+                          <div className="flex gap-1">
+                            {[1, 2, 3, 4].map((w) => {
+                              const active = borderWidth === w;
+                              return (
+                                <button
+                                  key={w}
+                                  type="button"
+                                  className="flex h-[26px] w-[36px] items-center justify-center rounded text-[11px] tabular-nums"
+                                  style={{
+                                    backgroundColor: active ? 'var(--tv-accent)' : 'var(--tv-bg-panel)',
+                                    color: active ? '#FFFFFF' : 'var(--tv-text-primary)',
+                                    border: `1px solid ${active ? 'var(--tv-accent)' : 'var(--tv-border-strong)'}`,
+                                  }}
+                                  onClick={() =>
+                                    updateDrawing(drawing.id, { lineWidth: w }, false)
+                                  }
+                                >
+                                  {w}px
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                            Style
+                          </span>
+                          <div className="flex gap-1">
+                            {(
+                              [
+                                { id: 'solid', label: 'Solid', dash: undefined },
+                                { id: 'dashed', label: 'Dashed', dash: '5 3' },
+                                { id: 'dotted', label: 'Dotted', dash: '1.5 2.5' },
+                              ] as const
+                            ).map((st) => {
+                              const active = drawing.lineStyle === st.id;
+                              return (
+                                <button
+                                  key={st.id}
+                                  type="button"
+                                  className="flex h-[26px] items-center justify-center gap-1 rounded px-2 text-[11px]"
+                                  style={{
+                                    backgroundColor: active ? 'var(--tv-accent)' : 'var(--tv-bg-panel)',
+                                    color: active ? '#FFFFFF' : 'var(--tv-text-primary)',
+                                    border: `1px solid ${active ? 'var(--tv-accent)' : 'var(--tv-border-strong)'}`,
+                                  }}
+                                  onClick={() =>
+                                    updateDrawing(drawing.id, { lineStyle: st.id }, false)
+                                  }
+                                  title={st.label}
+                                >
+                                  <svg width="20" height="8" viewBox="0 0 20 8">
+                                    <line
+                                      x1="1"
+                                      y1="4"
+                                      x2="19"
+                                      y2="4"
+                                      stroke="currentColor"
+                                      strokeWidth="1.6"
+                                      strokeDasharray={st.dash}
+                                    />
+                                  </svg>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Middle line */}
+                <div className="relative grid grid-cols-[120px_1fr] items-center gap-3">
+                  <label className="flex cursor-pointer items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(drawing.showMidline)}
+                      onChange={(e) =>
+                        updateDrawing(drawing.id, { showMidline: e.target.checked }, false)
+                      }
+                      className="h-4 w-4 accent-[#2962FF]"
+                      data-testid="rect-midline-checkbox"
+                    />
+                    <span style={{ color: 'var(--tv-text-primary)' }}>Middle line</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRectPopover((cur) => (cur === 'midline' ? null : 'midline'))
+                    }
+                    className="inline-flex h-[34px] w-fit items-center gap-2 rounded-md px-1.5 hover:bg-[var(--tv-bg-hover)]"
+                    style={{
+                      backgroundColor: 'var(--tv-bg-panel)',
+                      border:
+                        rectPopover === 'midline'
+                          ? '1px solid var(--tv-accent)'
+                          : '1px solid var(--tv-border-strong)',
+                    }}
+                    title="Middle line color, thickness & style"
+                    data-testid="rect-midline-btn"
+                  >
+                    <span
+                      className="relative h-[22px] w-[22px] overflow-hidden rounded-[4px] border"
+                      style={{ ...CHECKERBOARD_BG, borderColor: 'var(--tv-border-strong)' }}
+                    >
+                      <span
+                        className="absolute inset-0"
+                        style={{
+                          backgroundColor: hexToRgba(midlineColor, midlineOpacity / 100),
+                        }}
+                      />
+                    </span>
+                    <svg width="34" height="12" viewBox="0 0 34 12" className="shrink-0">
+                      <line
+                        x1="2"
+                        y1="6"
+                        x2="32"
+                        y2="6"
+                        stroke={midlineColor}
+                        strokeOpacity={Math.max(0.25, midlineOpacity / 100)}
+                        strokeWidth={Math.min(3.5, midlineWidth)}
+                        strokeDasharray={midlineDash}
+                      />
+                    </svg>
+                  </button>
+                  {rectPopover === 'midline' && (
+                    <div
+                      className="tv-modal-enter absolute left-[120px] top-[38px] z-50 flex flex-col gap-2 rounded-lg p-2"
+                      style={{
+                        backgroundColor: 'var(--tv-bg-elevated)',
+                        border: '1px solid var(--tv-border-strong)',
+                        boxShadow: 'var(--tv-shadow)',
+                      }}
+                      onMouseDown={(e) => e.stopPropagation()}
+                    >
+                      <TvColorPicker
+                        color={midlineColor}
+                        opacity={midlineOpacity}
+                        onChangeColor={(hex) =>
+                          updateDrawing(
+                            drawing.id,
+                            { midlineColor: hex, showMidline: true },
+                            false
+                          )
+                        }
+                        onChangeOpacity={(op) =>
+                          updateDrawing(
+                            drawing.id,
+                            { midlineOpacity: op, showMidline: true },
+                            false
+                          )
+                        }
+                        testId="rect-midline-picker"
+                      />
+                      <div
+                        className="flex flex-col gap-2 px-1 pb-1 pt-2"
+                        style={{ borderTop: '1px solid var(--tv-border)' }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                            Thickness
+                          </span>
+                          <div className="flex gap-1">
+                            {[1, 2, 3, 4].map((w) => {
+                              const active = midlineWidth === w;
+                              return (
+                                <button
+                                  key={w}
+                                  type="button"
+                                  className="flex h-[26px] w-[36px] items-center justify-center rounded text-[11px] tabular-nums"
+                                  style={{
+                                    backgroundColor: active ? 'var(--tv-accent)' : 'var(--tv-bg-panel)',
+                                    color: active ? '#FFFFFF' : 'var(--tv-text-primary)',
+                                    border: `1px solid ${active ? 'var(--tv-accent)' : 'var(--tv-border-strong)'}`,
+                                  }}
+                                  onClick={() =>
+                                    updateDrawing(
+                                      drawing.id,
+                                      { midlineWidth: w, showMidline: true },
+                                      false
+                                    )
+                                  }
+                                >
+                                  {w}px
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                            Style
+                          </span>
+                          <div className="flex gap-1">
+                            {(
+                              [
+                                { id: 'solid', label: 'Solid', dash: undefined },
+                                { id: 'dashed', label: 'Dashed', dash: '5 3' },
+                                { id: 'dotted', label: 'Dotted', dash: '1.5 2.5' },
+                              ] as const
+                            ).map((st) => {
+                              const active = midlineStyle === st.id;
+                              return (
+                                <button
+                                  key={st.id}
+                                  type="button"
+                                  className="flex h-[26px] items-center justify-center gap-1 rounded px-2 text-[11px]"
+                                  style={{
+                                    backgroundColor: active ? 'var(--tv-accent)' : 'var(--tv-bg-panel)',
+                                    color: active ? '#FFFFFF' : 'var(--tv-text-primary)',
+                                    border: `1px solid ${active ? 'var(--tv-accent)' : 'var(--tv-border-strong)'}`,
+                                  }}
+                                  onClick={() =>
+                                    updateDrawing(
+                                      drawing.id,
+                                      { midlineStyle: st.id, showMidline: true },
+                                      false
+                                    )
+                                  }
+                                  title={st.label}
+                                >
+                                  <svg width="20" height="8" viewBox="0 0 20 8">
+                                    <line
+                                      x1="1"
+                                      y1="4"
+                                      x2="19"
+                                      y2="4"
+                                      stroke="currentColor"
+                                      strokeWidth="1.6"
+                                      strokeDasharray={st.dash}
+                                    />
+                                  </svg>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Background */}
+                <div className="relative grid grid-cols-[120px_1fr] items-center gap-3">
+                  <label className="flex cursor-pointer items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={drawing.showBackground !== false}
+                      onChange={(e) =>
+                        updateDrawing(drawing.id, { showBackground: e.target.checked }, false)
+                      }
+                      className="h-4 w-4 accent-[#2962FF]"
+                      data-testid="rect-bg-checkbox"
+                    />
+                    <span style={{ color: 'var(--tv-text-primary)' }}>Background</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setRectPopover((cur) => (cur === 'bg' ? null : 'bg'))}
+                    className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-md hover:bg-[var(--tv-bg-hover)]"
+                    style={{
+                      backgroundColor: 'var(--tv-bg-panel)',
+                      border:
+                        rectPopover === 'bg'
+                          ? '1px solid var(--tv-accent)'
+                          : '1px solid var(--tv-border-strong)',
+                    }}
+                    title="Background color & opacity"
+                    data-testid="rect-bg-btn"
+                  >
+                    <span
+                      className="relative h-[22px] w-[22px] overflow-hidden rounded-[4px] border"
+                      style={{ ...CHECKERBOARD_BG, borderColor: 'var(--tv-border-strong)' }}
+                    >
+                      <span
+                        className="absolute inset-0"
+                        style={{
+                          backgroundColor: hexToRgba(bgColor, bgOpacity / 100),
+                        }}
+                      />
+                    </span>
+                  </button>
+                  {rectPopover === 'bg' && (
+                    <div
+                      className="absolute left-[120px] top-[38px] z-50"
+                      onMouseDown={(e) => e.stopPropagation()}
+                    >
+                      <TvColorPicker
+                        color={bgColor}
+                        opacity={bgOpacity}
+                        onChangeColor={(hex) =>
+                          updateDrawing(
+                            drawing.id,
+                            { bgColor: hex, showBackground: true },
+                            false
+                          )
+                        }
+                        onChangeOpacity={(op) =>
+                          updateDrawing(
+                            drawing.id,
+                            { bgOpacity: op, showBackground: true },
+                            false
+                          )
+                        }
+                        testId="rect-bg-picker"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {activeTab === 'style' && !isRect && (
             <div className="flex flex-col gap-3.5">
               {/* Line color + thickness + style */}
               <div className="relative flex items-center justify-between">

@@ -2847,6 +2847,16 @@ export const useTradeStore = create<TradeStore>()(
           textOpacity: drawing.textOpacity ?? 100,
           fontSize: drawing.fontSize ?? 12,
           showPriceLabel: drawing.showPriceLabel ?? true,
+          ...(drawing.showBackground !== undefined ? { showBackground: drawing.showBackground } : {}),
+          ...(drawing.bgColor !== undefined ? { bgColor: drawing.bgColor } : {}),
+          ...(drawing.bgOpacity !== undefined ? { bgOpacity: drawing.bgOpacity } : {}),
+          ...(drawing.showMidline !== undefined ? { showMidline: drawing.showMidline } : {}),
+          ...(drawing.midlineColor !== undefined ? { midlineColor: drawing.midlineColor } : {}),
+          ...(drawing.midlineOpacity !== undefined ? { midlineOpacity: drawing.midlineOpacity } : {}),
+          ...(drawing.midlineWidth !== undefined ? { midlineWidth: drawing.midlineWidth } : {}),
+          ...(drawing.midlineStyle !== undefined ? { midlineStyle: drawing.midlineStyle } : {}),
+          ...(drawing.extendLeft !== undefined ? { extendLeft: drawing.extendLeft } : {}),
+          ...(drawing.extendRight !== undefined ? { extendRight: drawing.extendRight } : {}),
         };
         set((s) => ({ drawingTemplates: [...s.drawingTemplates, tpl] }));
       },
@@ -2864,6 +2874,16 @@ export const useTradeStore = create<TradeStore>()(
             textOpacity: tpl.textOpacity,
             fontSize: tpl.fontSize,
             showPriceLabel: tpl.showPriceLabel,
+            showBackground: tpl.showBackground,
+            bgColor: tpl.bgColor,
+            bgOpacity: tpl.bgOpacity,
+            showMidline: tpl.showMidline,
+            midlineColor: tpl.midlineColor,
+            midlineOpacity: tpl.midlineOpacity,
+            midlineWidth: tpl.midlineWidth,
+            midlineStyle: tpl.midlineStyle,
+            extendLeft: tpl.extendLeft,
+            extendRight: tpl.extendRight,
           });
           const nextDrawingToolDefaults = target
             ? {
@@ -2890,6 +2910,16 @@ export const useTradeStore = create<TradeStore>()(
                     textOpacity: tpl.textOpacity ?? d.textOpacity,
                     fontSize: tpl.fontSize ?? d.fontSize,
                     showPriceLabel: tpl.showPriceLabel ?? d.showPriceLabel,
+                    showBackground: tpl.showBackground ?? d.showBackground,
+                    bgColor: tpl.bgColor ?? d.bgColor,
+                    bgOpacity: tpl.bgOpacity ?? d.bgOpacity,
+                    showMidline: tpl.showMidline ?? d.showMidline,
+                    midlineColor: tpl.midlineColor ?? d.midlineColor,
+                    midlineOpacity: tpl.midlineOpacity ?? d.midlineOpacity,
+                    midlineWidth: tpl.midlineWidth ?? d.midlineWidth,
+                    midlineStyle: tpl.midlineStyle ?? d.midlineStyle,
+                    extendLeft: tpl.extendLeft ?? d.extendLeft,
+                    extendRight: tpl.extendRight ?? d.extendRight,
                   }
                 : d
             ),

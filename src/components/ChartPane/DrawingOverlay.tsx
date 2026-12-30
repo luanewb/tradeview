@@ -724,6 +724,33 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
       const linkedPositionId = hit.drawing.linkedPositionId;
       const handleIdx = hit.handleIdx;
 
+      let rectLeftIdx = 0;
+      let rectRightIdx = 1;
+      let rectTopIdx = 0;
+      let rectBottomIdx = 1;
+      if (drawingTool === 'rectangle' && originalPoints.length >= 2) {
+        const c0 = pointToXY(originalPoints[0], chart, mainSeries, candlesRef.current, cur.stepSec);
+        const c1 = pointToXY(originalPoints[1], chart, mainSeries, candlesRef.current, cur.stepSec);
+        rectLeftIdx =
+          c0 && c1
+            ? c0.x <= c1.x
+              ? 0
+              : 1
+            : originalPoints[0].time <= originalPoints[1].time
+            ? 0
+            : 1;
+        rectRightIdx = rectLeftIdx === 0 ? 1 : 0;
+        rectTopIdx =
+          c0 && c1
+            ? c0.y <= c1.y
+              ? 0
+              : 1
+            : originalPoints[0].price >= originalPoints[1].price
+            ? 0
+            : 1;
+        rectBottomIdx = rectTopIdx === 0 ? 1 : 0;
+      }
+
       // Record undo history snapshot once before dragging
       updateDrawing(drawingId, {}, true);
       primitiveRef.current?.setDraggingDrawingId(drawingId);
@@ -761,6 +788,8 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
         }
 
         const snapCandles = getSnapCandles();
+        const isRectTimeEdge =
+          drawingTool === 'rectangle' && (handleIdx === 5 || handleIdx === 7);
         const res = xyToPointWithSnap(
           mxy.x,
           mxy.y,
@@ -768,12 +797,43 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
           mainSeries,
           snapCandles,
           latest.stepSec,
-          latest.magnetMode,
+          isRectTimeEdge ? false : latest.magnetMode,
           latest.magnetStrength
         );
         if (!res) return;
         const pt = res.point;
         setSnapIndicator(res.snapped ? pt : null);
+
+        if (
+          drawingTool === 'rectangle' &&
+          typeof handleIdx === 'number' &&
+          originalPoints.length >= 2
+        ) {
+          const nextPts = originalPoints.map((p) => ({ ...p }));
+          if (handleIdx === 0) {
+            nextPts[rectLeftIdx].time = pt.time;
+            nextPts[rectTopIdx].price = pt.price;
+          } else if (handleIdx === 1) {
+            nextPts[rectRightIdx].time = pt.time;
+            nextPts[rectTopIdx].price = pt.price;
+          } else if (handleIdx === 2) {
+            nextPts[rectRightIdx].time = pt.time;
+            nextPts[rectBottomIdx].price = pt.price;
+          } else if (handleIdx === 3) {
+            nextPts[rectLeftIdx].time = pt.time;
+            nextPts[rectBottomIdx].price = pt.price;
+          } else if (handleIdx === 4) {
+            nextPts[rectTopIdx].price = pt.price;
+          } else if (handleIdx === 5) {
+            nextPts[rectRightIdx].time = pt.time;
+          } else if (handleIdx === 6) {
+            nextPts[rectBottomIdx].price = pt.price;
+          } else if (handleIdx === 7) {
+            nextPts[rectLeftIdx].time = pt.time;
+          }
+          updateDrawing(drawingId, { points: nextPts }, false);
+          return;
+        }
 
         if (isPositionTool(drawingTool) && originalPoints.length >= 3) {
           const nextPts = originalPoints.map((p) => ({ ...p }));

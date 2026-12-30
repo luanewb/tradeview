@@ -153,6 +153,27 @@ function drawHandleCircle(
   ctx.restore();
 }
 
+function drawHandleSquare(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  strokeColor: string,
+  bgPanel: string
+): void {
+  const size = 9;
+  const half = size / 2;
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([]);
+  drawRoundedRect(ctx, x - half, y - half, size, size, 2.5);
+  ctx.fillStyle = bgPanel;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = strokeColor;
+  ctx.stroke();
+  ctx.restore();
+}
+
 function getColorLuminance(color: string): number | null {
   const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim());
   if (!m) return null;
@@ -1018,7 +1039,9 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     const isHovered = !isDraft && this._hoveredDrawingId === d.id;
     const isDragging = !isDraft && this._draggingDrawingId === d.id;
     const showHandles =
-      isSelected || isDraft || (isPositionTool(d.tool) && (isHovered || isDragging));
+      isSelected ||
+      isDraft ||
+      ((isPositionTool(d.tool) || d.tool === 'rectangle') && (isHovered || isDragging));
     const strokeOpacity = Math.max(0, Math.min(1, (d.opacity ?? 100) / 100));
     const dash = getLineDash(d.lineStyle);
 
@@ -1028,7 +1051,12 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
         d.tool === 'volume_profile' ? getVolumeProfileMidY(d, series, candles) : undefined;
       const handles = getHandlePositions(d, coords, width, height, vpMidY);
       for (const h of handles) {
-        drawHandleCircle(ctx, h.x, h.y, d.color, palette.bgPanel);
+        const color = h.strokeColor ?? d.color;
+        if (h.shape === 'square') {
+          drawHandleSquare(ctx, h.x, h.y, color, palette.bgPanel);
+        } else {
+          drawHandleCircle(ctx, h.x, h.y, color, palette.bgPanel);
+        }
       }
     };
 

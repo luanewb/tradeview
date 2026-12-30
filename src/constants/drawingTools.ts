@@ -409,6 +409,7 @@ export function toolSupportsExtend(tool: DrawingTool): boolean {
     tool === 'infoline' ||
     tool === 'trendangle' ||
     tool === 'arrow' ||
+    tool === 'rectangle' ||
     tool === 'fibonacci' ||
     tool === 'fib_extension' ||
     tool === 'fib_channel' ||
@@ -438,7 +439,13 @@ const DRAWING_STYLE_KEYS: ReadonlyArray<keyof DrawingToolStyleDefaults> = [
   'extendLeft',
   'extendRight',
   'showBackground',
+  'bgColor',
   'bgOpacity',
+  'showMidline',
+  'midlineColor',
+  'midlineOpacity',
+  'midlineWidth',
+  'midlineStyle',
   'showLabels',
   'reverse',
   'customLevels',
@@ -529,6 +536,25 @@ export function getFactoryDrawingDefaults(tool: FavoriteDrawingTool): ResolvedDr
       opacity: 100,
       lineWidth: 2,
       lineStyle: 'solid',
+      showPriceLabel: false,
+    };
+  }
+  if (tool === 'rectangle') {
+    return {
+      color: '#2962FF',
+      opacity: 100,
+      lineWidth: 1,
+      lineStyle: 'solid',
+      showBackground: true,
+      bgColor: '#2962FF',
+      bgOpacity: 16,
+      showMidline: false,
+      midlineColor: '#9C27B0',
+      midlineOpacity: 100,
+      midlineWidth: 1,
+      midlineStyle: 'dashed',
+      extendLeft: false,
+      extendRight: false,
       showPriceLabel: false,
     };
   }
@@ -653,6 +679,12 @@ export function getResetToDefaultPatch(tool: FavoriteDrawingTool): Partial<Drawi
     textHAlign: 'center',
     extendLeft: false,
     extendRight: false,
+    bgColor: undefined,
+    showMidline: false,
+    midlineColor: undefined,
+    midlineOpacity: 100,
+    midlineWidth: 1,
+    midlineStyle: 'dashed',
     reverse: false,
     customLevels: undefined,
     visibility: undefined,
