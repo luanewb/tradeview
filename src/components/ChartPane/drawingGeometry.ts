@@ -944,6 +944,129 @@ export function getRotatedRectCorners(p1: XY, p2: XY, p3: XY): [XY, XY, XY, XY] 
   ];
 }
 
+export interface TrianglePatternGeometry {
+  fillPolygons: XY[][];
+  upperLine: [XY, XY];
+  lowerLine: [XY, XY];
+}
+
+function evalLineYAtX(p1: XY, p2: XY, x: number): number | null {
+  const dx = p2.x - p1.x;
+  if (Math.abs(dx) < 1e-4) return null;
+  return p1.y + ((p2.y - p1.y) / dx) * (x - p1.x);
+}
+
+export function computeTrianglePatternGeometry(
+  a: XY,
+  b: XY,
+  c: XY,
+  d: XY,
+  width: number
+): TrianglePatternGeometry {
+  const xMin = Math.min(a.x, b.x, c.x, d.x);
+  const xMax = Math.max(a.x, b.x, c.x, d.x);
+  const span = Math.max(20, xMax - xMin);
+  const maxExtend = Math.max(width * 2.5, span * 8);
+
+  const det = (a.x - c.x) * (b.y - d.y) - (a.y - c.y) * (b.x - d.x);
+  let ix: number | null = null;
+  let iy: number | null = null;
+  if (Math.abs(det) > 1e-5) {
+    const t = ((a.x - b.x) * (b.y - d.y) - (a.y - b.y) * (b.x - d.x)) / det;
+    const candX = a.x + t * (c.x - a.x);
+    const candY = a.y + t * (c.y - a.y);
+    if (Number.isFinite(candX) && Number.isFinite(candY)) {
+      ix = candX;
+      iy = candY;
+    }
+  }
+
+  // Case A: Converging to the right (standard TradingView symmetrical/ascending/descending triangle)
+  if (ix !== null && iy !== null && ix >= xMax - 1 && ix <= xMax + maxExtend) {
+    const yAcL = evalLineYAtX(a, c, xMin);
+    const yBdL = evalLineYAtX(b, d, xMin);
+    if (yAcL !== null && yBdL !== null) {
+      const topL: XY = { x: xMin, y: yAcL };
+      const botL: XY = { x: xMin, y: yBdL };
+      const apex: XY = { x: ix, y: iy };
+      return {
+        fillPolygons: [[topL, botL, apex]],
+        upperLine: [topL, apex],
+        lowerLine: [botL, apex],
+      };
+    }
+  }
+
+  // Case B: Converging to the left (expanding/broadening triangle)
+  if (ix !== null && iy !== null && ix <= xMin + 1 && ix >= xMin - maxExtend) {
+    const yAcR = evalLineYAtX(a, c, xMax);
+    const yBdR = evalLineYAtX(b, d, xMax);
+    if (yAcR !== null && yBdR !== null) {
+      const topR: XY = { x: xMax, y: yAcR };
+      const botR: XY = { x: xMax, y: yBdR };
+      const apex: XY = { x: ix, y: iy };
+      return {
+        fillPolygons: [[apex, topR, botR]],
+        upperLine: [apex, topR],
+        lowerLine: [apex, botR],
+      };
+    }
+  }
+
+  // Case C: Crossing strictly inside [xMin, xMax]
+  if (ix !== null && iy !== null && ix > xMin + 1 && ix < xMax - 1) {
+    const yAcL = evalLineYAtX(a, c, xMin);
+    const yBdL = evalLineYAtX(b, d, xMin);
+    const yAcR = evalLineYAtX(a, c, xMax);
+    const yBdR = evalLineYAtX(b, d, xMax);
+    if (yAcL !== null && yBdL !== null && yAcR !== null && yBdR !== null) {
+      const topL: XY = { x: xMin, y: yAcL };
+      const botL: XY = { x: xMin, y: yBdL };
+      const topR: XY = { x: xMax, y: yAcR };
+      const botR: XY = { x: xMax, y: yBdR };
+      const apex: XY = { x: ix, y: iy };
+      return {
+        fillPolygons: [
+          [topL, botL, apex],
+          [apex, topR, botR],
+        ],
+        upperLine: [topL, topR],
+        lowerLine: [botL, botR],
+      };
+    }
+  }
+
+  // Case D: Parallel or intersection beyond maxExtend — clipped trapezoid
+  const extendLeft = ix !== null && ix < xMin - maxExtend;
+  const xStart = extendLeft ? Math.max(-200, xMin - span * 2) : xMin;
+  const xEnd = extendLeft ? xMax : Math.min(width + 200, xMax + span * 2);
+  const yAcL = evalLineYAtX(a, c, xStart);
+  const yBdL = evalLineYAtX(b, d, xStart);
+  const yAcR = evalLineYAtX(a, c, xEnd);
+  const yBdR = evalLineYAtX(b, d, xEnd);
+  if (yAcL !== null && yBdL !== null && yAcR !== null && yBdR !== null) {
+    const pTopL: XY = { x: xStart, y: yAcL };
+    const pTopR: XY = { x: xEnd, y: yAcR };
+    const pBotR: XY = { x: xEnd, y: yBdR };
+    const pBotL: XY = { x: xStart, y: yBdL };
+    return {
+      fillPolygons: [[pTopL, pTopR, pBotR, pBotL]],
+      upperLine: [pTopL, pTopR],
+      lowerLine: [pBotL, pBotR],
+    };
+  }
+
+  // Ultimate fallback for degenerate vertical lines
+  return {
+    fillPolygons: [
+      [a, b, c],
+      [b, c, d],
+    ],
+    upperLine: [a, c],
+    lowerLine: [b, d],
+  };
+}
+
 export function getEllipseParams(
   p1: XY,
   p2: XY,
@@ -1555,13 +1678,37 @@ function getDrawingBodyHitDistance(
       }
       if (coords.length >= 7 && pointInTriangle(x, y, coords[4], coords[5], coords[6])) return 2;
     } else if (d.tool === 'triangle_pattern') {
-      if (coords.length >= 3) {
+      if (coords.length >= 4) {
+        const geom = computeTrianglePatternGeometry(
+          coords[0],
+          coords[1],
+          coords[2],
+          coords[3],
+          width
+        );
+        if (geom.fillPolygons.some((poly) => pointInPolygon(x, y, poly))) return 2;
+        best = Math.min(
+          best,
+          distToSegment(
+            x,
+            y,
+            geom.upperLine[0].x,
+            geom.upperLine[0].y,
+            geom.upperLine[1].x,
+            geom.upperLine[1].y
+          ),
+          distToSegment(
+            x,
+            y,
+            geom.lowerLine[0].x,
+            geom.lowerLine[0].y,
+            geom.lowerLine[1].x,
+            geom.lowerLine[1].y
+          )
+        );
+      } else if (coords.length >= 3) {
         if (pointInTriangle(x, y, coords[0], coords[1], coords[2])) return 2;
         best = Math.min(best, distToSegment(x, y, coords[0].x, coords[0].y, coords[2].x, coords[2].y));
-      }
-      if (coords.length >= 4) {
-        if (pointInTriangle(x, y, coords[1], coords[2], coords[3])) return 2;
-        best = Math.min(best, distToSegment(x, y, coords[1].x, coords[1].y, coords[3].x, coords[3].y));
       }
     } else if (d.tool === 'three_drives_pattern') {
       if (coords.length >= 3 && pointInTriangle(x, y, coords[0], coords[1], coords[2])) return 2;

@@ -3,7 +3,12 @@ import {
   getPatternPointLabels,
 } from '../../constants/drawingTools';
 import type { DrawingObject, ThemeMode } from '../../types/trading';
-import { getContrastTextColor, hexToRgba, type XY } from './drawingGeometry';
+import {
+  computeTrianglePatternGeometry,
+  getContrastTextColor,
+  hexToRgba,
+  type XY,
+} from './drawingGeometry';
 
 export interface PatternsCanvasDrawParams {
   ctx: CanvasRenderingContext2D;
@@ -373,18 +378,48 @@ export function drawPatternsCanvas(params: PatternsCanvasDrawParams): void {
   }
 
   if (d.tool === 'triangle_pattern') {
-    if (showBg) {
-      if (coords.length >= 3) drawFilledTriangle(ctx, coords[0], coords[1], coords[2], fillRgba);
-      if (coords.length >= 4) drawFilledTriangle(ctx, coords[1], coords[2], coords[3], fillRgba);
-    }
-    // Outer converging boundaries A-C and B-D
-    if (coords.length >= 3) {
-      drawPolyline(ctx, [coords[0], coords[2]], d.color, Math.max(1, d.lineWidth), [], strokeOpacity * 0.9);
-    }
     if (coords.length >= 4) {
-      drawPolyline(ctx, [coords[1], coords[3]], d.color, Math.max(1, d.lineWidth), [], strokeOpacity * 0.9);
+      const geom = computeTrianglePatternGeometry(
+        coords[0],
+        coords[1],
+        coords[2],
+        coords[3],
+        width
+      );
+      if (showBg) {
+        ctx.save();
+        ctx.fillStyle = fillRgba;
+        for (const poly of geom.fillPolygons) {
+          if (poly.length < 3) continue;
+          ctx.beginPath();
+          ctx.moveTo(poly[0].x, poly[0].y);
+          for (let i = 1; i < poly.length; i++) {
+            ctx.lineTo(poly[i].x, poly[i].y);
+          }
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      drawPolyline(ctx, geom.upperLine, d.color, Math.max(1, d.lineWidth), dash, strokeOpacity);
+      drawPolyline(ctx, geom.lowerLine, d.color, Math.max(1, d.lineWidth), dash, strokeOpacity);
+      drawPolyline(
+        ctx,
+        coords,
+        d.color,
+        Math.max(1, d.lineWidth * 0.85),
+        dash,
+        strokeOpacity * 0.85
+      );
+    } else if (coords.length === 3) {
+      if (showBg) {
+        drawFilledTriangle(ctx, coords[0], coords[1], coords[2], fillRgba);
+      }
+      drawPolyline(ctx, [coords[0], coords[2]], d.color, Math.max(1, d.lineWidth), dash, strokeOpacity * 0.9);
+      drawPolyline(ctx, coords, d.color, d.lineWidth, dash, strokeOpacity);
+    } else {
+      drawPolyline(ctx, coords, d.color, d.lineWidth, dash, strokeOpacity);
     }
-    drawPolyline(ctx, coords, d.color, d.lineWidth, dash, strokeOpacity);
     if (showLabels) {
       const labels = ['A', 'B', 'C', 'D'];
       for (let i = 0; i < Math.min(coords.length, labels.length); i++) {
