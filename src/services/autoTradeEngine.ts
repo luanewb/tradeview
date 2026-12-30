@@ -1,4 +1,5 @@
 import { getSymbolInfo } from '../constants/markets';
+import { BUILTIN_24H_VOLUME_PINE_CODE } from '../constants/pineTemplates';
 import { useTradeStore } from '../store/useTradeStore';
 import type {
   AutoTradeLogEntry,
@@ -11,7 +12,8 @@ import type {
 import { estimateLastBarConfirmed, getSymbolCandles } from '../utils/activeCandlesRegistry';
 import { computeIndicatorEvaluation } from '../utils/indicatorAlerts';
 import { formatPrice } from '../utils/indicators';
-import type { PineStrategyEvent } from '../utils/pineEngine';
+import { extractRequestedTimeframes, type PineStrategyEvent } from '../utils/pineEngine';
+import { runPineEvalInWorker, type PineEvalResult } from '../utils/pineWorkerClient';
 import { playChime } from '../utils/sound';
 import {
   closeBinancePosition,
@@ -549,6 +551,62 @@ export async function evaluateAndExecuteAutoTradeBots(
   );
   if (candidates.length === 0) return;
 
+  const lastBarConfirmed = isBarClose
+    ? false
+    : getSymbolCandles(upperSym, interval)?.lastBarConfirmed ??
+      estimateLastBarConfirmed(candles, interval);
+
+  const workerScripts: {
+    indicatorId: string;
+    code: string;
+    inputOverrides?: Record<string, number | boolean | string>;
+    skipStrategyReport: boolean;
+  }[] = [];
+  const mtfCandles: Record<string, Candle[]> = {};
+  for (const bot of candidates) {
+    if (inFlightBotIds.has(bot.id)) continue;
+    if (bot.timing === 'on_bar_close' && !isBarClose) continue;
+    const evalIdx =
+      bot.timing === 'on_bar_close' || isBarClose ? candles.length - 2 : candles.length - 1;
+    if (evalIdx < 1) continue;
+    const evalBar = candles[evalIdx];
+    const minBarTime = bot.lastProcessedBarTime ?? 0;
+    if (evalBar.time < minBarTime) continue;
+    if (bot.timing === 'on_bar_close' && bot.lastProcessedBarTime === evalBar.time) continue;
+    const snap = bot.indicatorSnapshot;
+    const code =
+      snap.type === 'PINE' && snap.pineCode
+        ? snap.pineCode
+        : snap.type === 'VOL_24H'
+        ? BUILTIN_24H_VOLUME_PINE_CODE
+        : '';
+    if (!code) continue;
+    const reqTfs = extractRequestedTimeframes(code, snap.pineInputs);
+    for (const tf of reqTfs) {
+      if (mtfCandles[tf]) continue;
+      const cached = getSymbolCandles(upperSym, tf as Interval)?.candles;
+      if (cached && cached.length > 0) mtfCandles[tf] = cached;
+    }
+    workerScripts.push({
+      indicatorId: bot.id,
+      code,
+      inputOverrides: snap.pineInputs,
+      skipStrategyReport: true,
+    });
+  }
+  const precomputedEvals: Map<string, PineEvalResult> | null =
+    workerScripts.length > 0
+      ? await runPineEvalInWorker({
+          scope: 'autotrade',
+          symbol: upperSym,
+          interval,
+          lastBarConfirmed,
+          candles,
+          mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
+          scripts: workerScripts,
+        })
+      : null;
+
   for (const bot of candidates) {
     if (inFlightBotIds.has(bot.id)) continue;
     if (bot.timing === 'on_bar_close' && !isBarClose) continue;
@@ -562,14 +620,11 @@ export async function evaluateAndExecuteAutoTradeBots(
     if (evalBar.time < minBarTime) continue;
     if (bot.timing === 'on_bar_close' && bot.lastProcessedBarTime === evalBar.time) continue;
 
-    const lastBarConfirmed = isBarClose
-      ? false
-      : getSymbolCandles(upperSym, interval)?.lastBarConfirmed ??
-        estimateLastBarConfirmed(candles, interval);
     const evalRes = computeIndicatorEvaluation(bot.indicatorSnapshot, candles, {
       symbol: upperSym,
       interval,
       lastBarConfirmed,
+      precomputedEval: precomputedEvals?.get(bot.id),
     });
     const barEvents = evalRes.strategyEvents.filter((e) => e.time === evalBar.time);
     if (barEvents.length === 0) continue;

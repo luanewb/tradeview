@@ -49,10 +49,10 @@ import {
   subscribeCandles,
 } from '../../utils/activeCandlesRegistry';
 import {
-  executePineScript,
   extractRequestedTimeframes,
   parsePineHeader,
 } from '../../utils/pineEngine';
+import { runPineScriptsInWorker } from '../../utils/pineWorkerClient';
 import { AlertClockIcon } from '../icons/TvIcons';
 import {
   buildBuiltinStrategyReport,
@@ -545,54 +545,102 @@ export const StrategyTesterPanel: React.FC = () => {
     [strategyTestingPeriod, candles]
   );
 
-  // Execute backtest
-  const backtestResult = useMemo<{ report: StrategyBacktestReport | null; error?: string }>(() => {
-    void candleVersion;
-    if (!selectedStrat || candles.length === 0) return { report: null };
-    const overrides = {
+  // Execute backtest (Pine strategies run off the main thread in the Web Worker)
+  const testerJobSeqRef = useRef(0);
+  const [pineBacktestState, setPineBacktestState] = useState<{
+    key: string;
+    report: StrategyBacktestReport | null;
+    error?: string;
+  }>({ key: '', report: null });
+
+  const overrides = useMemo(
+    () => ({
       ...(capitalOverride !== undefined ? { initialCapital: capitalOverride } : {}),
       ...(commOverride !== undefined ? { commissionPct: commOverride } : {}),
       ...(testingBounds.fromTime !== undefined ? { fromTime: testingBounds.fromTime } : {}),
       ...(testingBounds.toTime !== undefined ? { toTime: testingBounds.toTime } : {}),
-    };
-    if (selectedStrat.isPine && selectedStrat.ind.pineCode) {
-      const reqTfs = extractRequestedTimeframes(
-        selectedStrat.ind.pineCode,
-        selectedStrat.ind.pineInputs
-      );
-      const mtfCandles: Record<string, Candle[]> = {};
-      for (const tf of reqTfs) {
-        const cached = getSymbolCandles(activePane.symbol, tf as Interval)?.candles;
-        if (cached && cached.length > 0) mtfCandles[tf] = cached;
-      }
-      const candleEntry = getSymbolCandles(activePane.symbol, activePane.interval);
-      const res = executePineScript(
-        selectedStrat.ind.pineCode,
-        candles,
-        selectedStrat.ind.pineInputs,
-        overrides,
-        {
-          symbol: activePane.symbol,
-          interval: activePane.interval,
-          mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
-          lastBarConfirmed: candleEntry?.lastBarConfirmed,
-        }
-      );
-      if (!res.ok) return { report: null, error: res.error };
-      return { report: res.strategyReport ?? null };
+    }),
+    [capitalOverride, commOverride, testingBounds.fromTime, testingBounds.toTime]
+  );
+
+  const activePineCode =
+    selectedStrat?.isPine && selectedStrat.ind.pineCode ? selectedStrat.ind.pineCode : '';
+  const activePineId = selectedStrat?.ind.id ?? '';
+  const activePineKey = `${activePane.symbol}:${activePane.interval}:${activePineId}`;
+
+  useEffect(() => {
+    if (!activePineCode || candles.length === 0) return;
+    let cancelled = false;
+    const jobSeq = ++testerJobSeqRef.current;
+    const reqTfs = extractRequestedTimeframes(activePineCode, selectedStrat?.ind.pineInputs);
+    const mtfCandles: Record<string, Candle[]> = {};
+    for (const tf of reqTfs) {
+      const cached = getSymbolCandles(activePane.symbol, tf as Interval)?.candles;
+      if (cached && cached.length > 0) mtfCandles[tf] = cached;
     }
-    const report = buildBuiltinStrategyReport(selectedStrat.ind, candles, overrides);
-    return { report };
+    const candleEntry = getSymbolCandles(activePane.symbol, activePane.interval);
+    void runPineScriptsInWorker({
+      paneId: '__strategy_tester__',
+      symbol: activePane.symbol,
+      interval: activePane.interval,
+      theme: isDark ? 'dark' : 'light',
+      lastBarConfirmed: candleEntry?.lastBarConfirmed ?? false,
+      responseMode: 'full',
+      candles,
+      mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
+      scripts: [
+        {
+          indicatorId: activePineId,
+          code: activePineCode,
+          inputOverrides: selectedStrat?.ind.pineInputs,
+          strategyOverrides: overrides,
+          skipStrategyReport: false,
+        },
+      ],
+    }).then((out) => {
+      if (cancelled || !out || jobSeq !== testerJobSeqRef.current) return;
+      const res = out.results.get(activePineId);
+      if (!res) return;
+      if (!res.ok) {
+        setPineBacktestState({ key: activePineKey, report: null, error: res.error });
+      } else {
+        setPineBacktestState({
+          key: activePineKey,
+          report: res.strategyReport ?? null,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [
-    selectedStrat,
+    activePineCode,
+    activePineId,
+    activePineKey,
+    selectedStrat?.ind.pineInputs,
     candles,
-    capitalOverride,
-    commOverride,
-    testingBounds,
+    overrides,
     activePane.symbol,
     activePane.interval,
+    isDark,
     candleVersion,
   ]);
+
+  const builtinBacktestResult = useMemo<{ report: StrategyBacktestReport | null; error?: string }>(() => {
+    void candleVersion;
+    if (!selectedStrat || selectedStrat.isPine || candles.length === 0) return { report: null };
+    const report = buildBuiltinStrategyReport(selectedStrat.ind, candles, overrides);
+    return { report };
+  }, [selectedStrat, candles, overrides, candleVersion]);
+
+  const backtestResult = useMemo<{ report: StrategyBacktestReport | null; error?: string }>(() => {
+    if (!selectedStrat || candles.length === 0) return { report: null };
+    if (selectedStrat.isPine && selectedStrat.ind.pineCode) {
+      if (pineBacktestState.key !== activePineKey) return { report: null };
+      return { report: pineBacktestState.report, error: pineBacktestState.error };
+    }
+    return builtinBacktestResult;
+  }, [selectedStrat, candles.length, pineBacktestState, activePineKey, builtinBacktestResult]);
 
   const report = backtestResult.report;
 

@@ -219,6 +219,7 @@ export interface PineExecutionContext {
   mtfCandles?: Record<string, Candle[]>;
   theme?: 'dark' | 'light';
   lastBarConfirmed?: boolean;
+  skipStrategyReport?: boolean;
 }
 
 export interface PineExecutionResult {
@@ -1722,7 +1723,23 @@ const TABLE_CELL_SET_NAMED_KEYS: Record<string, string> = {
 function isTransparentColor(c: Val): boolean {
   if (c === null || c === undefined || c === 'na' || c === '') return true;
   if (typeof c === 'string') {
+    const ch0 = c.charCodeAt(0);
+    if (ch0 === 35) {
+      const len = c.length;
+      if (len === 7 || len === 4) return false;
+      if (len === 9) return c.charCodeAt(7) === 48 && c.charCodeAt(8) === 48;
+    }
+    if (ch0 === 114 && c.startsWith('rgba(')) {
+      const comma = c.lastIndexOf(',');
+      const close = c.lastIndexOf(')');
+      if (comma !== -1 && close > comma) {
+        const a = parseFloat(c.slice(comma + 1, close));
+        return Number.isFinite(a) && a <= 0.001;
+      }
+    }
     const trim = c.trim();
+    if (trim === '' || trim === 'na') return true;
+    if (trim !== c) return isTransparentColor(trim);
     const rgba = trim.match(/^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/i);
     if (rgba && Number(rgba[1]) <= 0.001) return true;
     if (/^#[0-9a-f]{8}$/i.test(trim) && parseInt(trim.slice(7, 9), 16) === 0) return true;
@@ -2292,7 +2309,7 @@ function asBoolArray(v: Val, len: number): boolean[] {
 // Header Parser (used by Settings modal & Legend without candles)
 // ============================================================
 
-export function parsePineHeader(code: string): {
+type PineHeaderResult = {
   title: string;
   shortTitle: string;
   overlay: boolean;
@@ -2303,7 +2320,18 @@ export function parsePineHeader(code: string): {
   alertConditions: PineAlertConditionMeta[];
   hasAlertCalls: boolean;
   plotTitles: string[];
-} {
+};
+
+const PARSED_HEADER_CACHE = new Map<string, PineHeaderResult>();
+const MAX_PARSED_HEADER_CACHE = 64;
+
+export function parsePineHeader(code: string): PineHeaderResult {
+  const cached = PARSED_HEADER_CACHE.get(code);
+  if (cached) {
+    PARSED_HEADER_CACHE.delete(code);
+    PARSED_HEADER_CACHE.set(code, cached);
+    return cached;
+  }
   let title = 'Pine Script';
   let shortTitle = '';
   let overlay = true;
@@ -2530,7 +2558,7 @@ export function parsePineHeader(code: string): {
     // Return best-effort defaults
   }
 
-  return {
+  const parsedHeader: PineHeaderResult = {
     title,
     shortTitle: shortTitle || title,
     overlay,
@@ -2542,6 +2570,12 @@ export function parsePineHeader(code: string): {
     hasAlertCalls,
     plotTitles,
   };
+  PARSED_HEADER_CACHE.set(code, parsedHeader);
+  if (PARSED_HEADER_CACHE.size > MAX_PARSED_HEADER_CACHE) {
+    const firstKey = PARSED_HEADER_CACHE.keys().next().value;
+    if (firstKey !== undefined) PARSED_HEADER_CACHE.delete(firstKey);
+  }
+  return parsedHeader;
 }
 
 function extractInputDef(
@@ -2870,9 +2904,127 @@ interface PineExecCacheEntry {
   lastClose: number;
   lastVolume: number;
   mtfSnapshot: { tf: string; ref: Candle[]; len: number; lastTime: number; lastClose: number }[];
+  hasStrategyReport: boolean;
   result: PineExecutionResult;
 }
 const pineExecCache: PineExecCacheEntry[] = [];
+
+type PineTableEntrySnapshot = {
+  id: string;
+  position: string;
+  columns: number;
+  rows: number;
+  bgcolor?: string;
+  borderColor?: string;
+  borderWidth?: number;
+  frameColor?: string;
+  frameWidth?: number;
+  cells: Map<string, PineTableCell>;
+};
+
+interface PineLoopCheckpoint {
+  key: string;
+  cpBar: number;
+  hasStratOrders: boolean;
+  touchesTable: boolean;
+  firstTime: number;
+  prevBarTime: number;
+  cpBarCandle: { time: number; open: number; high: number; low: number; close: number; volume: number };
+  mtfSnapshot: { tf: string; ref: Candle[]; len: number; lastTime: number; lastClose: number }[];
+  inputSampleIndices: number[];
+  inputSamples: { name: string; vals: Val[] }[];
+  stratSampleVals: number[];
+  writtenEnv: Record<string, Val[]>;
+  stratEquity: number;
+  stratWinTrades: number;
+  stratLossTrades: number;
+  stratEvenTrades: number;
+  stratNetProfit: number;
+  stratGrossProfit: number;
+  stratGrossLoss: number;
+  stratPos: (RawOpenPosition & { id: string }) | null;
+  stratPendingExit: {
+    fromEntry?: string;
+    stop?: number;
+    limit?: number;
+    comment: string;
+    commentProfit?: string;
+    commentLoss?: string;
+    placedBar: number;
+  } | null;
+  barEquityArr: number[];
+  stratPosSizeArr: number[];
+  stratPosAvgPriceArr: number[];
+  stratClosedTradesArr: number[];
+  stratWinTradesArr: number[];
+  stratLossTradesArr: number[];
+  stratEvenTradesArr: number[];
+  stratNetProfitArr: number[];
+  stratGrossProfitArr: number[];
+  stratGrossLossArr: number[];
+  stratOpenProfitArr: number[];
+  stratOpenTradesArr: number[];
+  stratTrades: { entry: number; exit: number; dir: 1 | -1 }[];
+  stratRawTrades: RawStrategyTrade[];
+  tradeMarkers: PineTradeMarker[];
+  strategyEvents: PineStrategyEvent[];
+  markers: PineMarkerOutput[];
+  stratSeenMarkers: Set<string>;
+  barEventCounts: Map<number, number>;
+  rootVarInitDone: Set<Stmt>;
+  varInitDone: Set<string>;
+  varTopLevelNames: Set<string>;
+  barssinceState: Map<string, number>;
+  cumState: Map<string, { sum: number; lastBar: number }>;
+  valuewhenState: Map<string, number[]>;
+  tableStore: Map<string, PineTableEntrySnapshot> | null;
+  alertCalls: PineAlertCallOutput[];
+  alertConditionTriggered: Map<string, number[]>;
+  bgColorBars: Map<string, { time: number; color: string }[]>;
+}
+
+const MAX_PINE_LOOP_CHECKPOINTS = 12;
+const pineLoopCheckpoints = new Map<string, PineLoopCheckpoint>();
+
+function cloneTableStoreMap(
+  src: Map<string, PineTableEntrySnapshot>
+): Map<string, PineTableEntrySnapshot> {
+  const out = new Map<string, PineTableEntrySnapshot>();
+  src.forEach((tbl, id) => {
+    const cellsCopy = new Map<string, PineTableCell>();
+    tbl.cells.forEach((cell, ck) => {
+      cellsCopy.set(ck, { ...cell });
+    });
+    out.set(id, { ...tbl, cells: cellsCopy });
+  });
+  return out;
+}
+
+function buildPineCheckpointBaseKey(
+  code: string,
+  inputOverrides?: Record<string, number | boolean | string>,
+  strategyOverrides?: StrategyBacktestOptions,
+  context?: PineExecutionContext
+): string {
+  const usesTheme = code.includes('chart.bg_color') || code.includes('chart.fg_color');
+  const normTheme = usesTheme ? (context?.theme ?? 'dark') : '';
+  return `${code}\0${stableSerialize(inputOverrides)}\0${stableSerialize(strategyOverrides)}\0${context?.symbol ?? ''}\0${context?.interval ?? ''}\0${normTheme}`;
+}
+
+function mtfSnapshotsMatch(
+  a: { tf: string; ref: Candle[]; len: number; lastTime: number; lastClose: number }[],
+  b: { tf: string; ref: Candle[]; len: number; lastTime: number; lastClose: number }[]
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x.tf !== y.tf || x.ref !== y.ref || x.len !== y.len || x.lastTime !== y.lastTime || x.lastClose !== y.lastClose) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function buildMtfSnapshot(mtfCandles?: Record<string, Candle[]>) {
   if (!mtfCandles) return [];
@@ -2949,6 +3101,7 @@ export function primePineExecCache(
     lastClose: lastC ? lastC.close : 0,
     lastVolume: lastC ? lastC.volume : 0,
     mtfSnapshot,
+    hasStrategyReport: Boolean(result.strategyReport),
     result,
   });
   if (pineExecCache.length > MAX_PINE_EXEC_CACHE) {
@@ -2974,13 +3127,16 @@ export function executePineScript(
   const lClose = lastC ? lastC.close : 0;
   const lVol = lastC ? lastC.volume : 0;
   const lastBarConfirmed = context?.lastBarConfirmed !== false;
+  const wantReport = !context?.skipStrategyReport;
   const mtfSnapshot = buildMtfSnapshot(context?.mtfCandles);
   const cacheKey = buildPineCacheKey(code, inputOverrides, strategyOverrides, context);
+  const checkpointBaseKey = buildPineCheckpointBaseKey(code, inputOverrides, strategyOverrides, context);
 
   for (let ci = pineExecCache.length - 1; ci >= 0; ci--) {
     const entry = pineExecCache[ci];
     if (
       entry.key === cacheKey &&
+      (!wantReport || entry.hasStrategyReport) &&
       entry.candlesRef === candles &&
       entry.candlesLen === cLen &&
       entry.firstTime === fTime &&
@@ -2990,24 +3146,13 @@ export function executePineScript(
       entry.lastLow === lLow &&
       entry.lastClose === lClose &&
       entry.lastVolume === lVol &&
-      entry.mtfSnapshot.length === mtfSnapshot.length
+      mtfSnapshotsMatch(entry.mtfSnapshot, mtfSnapshot)
     ) {
-      let mtfMatch = true;
-      for (let mi = 0; mi < mtfSnapshot.length; mi++) {
-        const a = entry.mtfSnapshot[mi];
-        const b = mtfSnapshot[mi];
-        if (a.tf !== b.tf || a.ref !== b.ref || a.len !== b.len || a.lastTime !== b.lastTime || a.lastClose !== b.lastClose) {
-          mtfMatch = false;
-          break;
-        }
+      if (ci !== pineExecCache.length - 1) {
+        pineExecCache.splice(ci, 1);
+        pineExecCache.push(entry);
       }
-      if (mtfMatch) {
-        if (ci !== pineExecCache.length - 1) {
-          pineExecCache.splice(ci, 1);
-          pineExecCache.push(entry);
-        }
-        return entry.result;
-      }
+      return entry.result;
     }
   }
 
@@ -3448,6 +3593,11 @@ export function executePineScript(
 
     // Resolve constant identifiers (color.*, plot.style_*, strategy.*, etc.)
     const resolveIdent = (name: string, barIdx: number | null): Val => {
+      const envVal = env[name];
+      if (envVal !== undefined && Object.prototype.hasOwnProperty.call(env, name)) {
+        if (barIdx !== null && isArraySeries(envVal)) return envVal[barIdx] ?? null;
+        return envVal;
+      }
       if (name === 'strategy.initial_capital') return stratInitialCapital;
       if (DYNAMIC_STRATEGY_VARS.has(name)) {
         const isLive = inStrategyBarLoop && barIdx !== null && barIdx === currentStratBarIdx;
@@ -3603,6 +3753,10 @@ export function executePineScript(
 
       // Fast scalar paths for hot per-bar built-ins (avoid closure/array allocations)
       if (barIdx !== null) {
+        const fastUf = userFuncs[name];
+        if (fastUf && fastUf.simpleExpr && fastUf.params.length === 0) {
+          return evalExpr(fastUf.simpleExpr, barIdx);
+        }
         if (name === 'na') {
           const e0 = call.posArgs[0] ?? call.namedArgs.source;
           return isNaVal(e0 ? evalExpr(e0, barIdx) : null);
@@ -4765,11 +4919,15 @@ export function executePineScript(
         if (cExpr && !isArraySeries(cRaw) && isTransparentColor(cRaw)) return handleId;
 
         const tVal = call.namedArgs.title ?? call.posArgs[1];
-        const titleStr = typeof (tVal ? evalExpr(tVal, null) : undefined) === 'string'
-          ? String(evalExpr(tVal!, null))
+        const titleRaw = tVal ? evalExpr(tVal, null) : undefined;
+        const titleStr = typeof titleRaw === 'string'
+          ? titleRaw
           : `Plot ${plots.length + 1}`;
-        const cArr = isArraySeries(cRaw) ? cRaw : new Array<Val>(N).fill(cRaw);
-        const dispArr = isArraySeries(dispRaw) ? dispRaw : new Array<Val>(N).fill(dispRaw);
+        const isConstColor = !isArraySeries(cRaw);
+        const isConstDisp = !isArraySeries(dispRaw);
+        const constColorStr = isConstColor ? String(cRaw) : '#2962FF';
+        const cArr = isConstColor ? null : (cRaw as Val[]);
+        const dispArr = isConstDisp ? null : (dispRaw as Val[]);
         const lwExpr = call.namedArgs.linewidth ?? call.posArgs[3];
         const lwRaw = lwExpr ? evalExpr(lwExpr, null) : 1;
         const lw = Math.max(1, Math.min(4, Math.round(toNum(isArraySeries(lwRaw) ? lwRaw[lwRaw.length - 1] : lwRaw) || 1)));
@@ -4778,26 +4936,52 @@ export function executePineScript(
         const style: PinePlotOutput['style'] = PLOT_STYLE_MAP[stRaw] ?? 'line';
 
         const data: PinePlotOutput['data'] = [];
-        let lastColor = '#2962FF';
-        let firstValidColor: string | null = null;
-        for (const c of cArr) {
-          if (!isTransparentColor(c)) {
-            firstValidColor = String(c);
-            break;
+        let lastColor = constColorStr;
+        let firstValidColor: string | null = isConstColor ? constColorStr : null;
+        if (cArr) {
+          for (let ci = 0; ci < cArr.length; ci++) {
+            const c = cArr[ci];
+            if (!isTransparentColor(c)) {
+              firstValidColor = String(c);
+              break;
+            }
           }
         }
-        for (let i = 0; i < N; i++) {
-          const tIdx = i + off;
-          if (tIdx < 0 || tIdx >= N) continue;
-          if (hiddenFromPane ? !isDisplayVisibleInStatusLine(dispArr[i]) : isDisplayHiddenFromPane(dispArr[i])) continue;
-          if (!Number.isFinite(vals[i])) continue;
-          const barColor = cArr[i];
-          if (isTransparentColor(barColor)) continue;
-          const colorStr = String(barColor);
-          lastColor = colorStr;
-          data.push({ time: times[tIdx], value: vals[i], color: colorStr });
+        if (isConstColor && isConstDisp) {
+          const skipConstDisp = hiddenFromPane
+            ? !isDisplayVisibleInStatusLine(dispRaw)
+            : isDisplayHiddenFromPane(dispRaw);
+          if (!skipConstDisp) {
+            for (let i = 0; i < N; i++) {
+              const tIdx = i + off;
+              if (tIdx < 0 || tIdx >= N) continue;
+              const v = vals[i];
+              if (!Number.isFinite(v)) continue;
+              data.push({ time: times[tIdx], value: v });
+            }
+          }
+        } else {
+          for (let i = 0; i < N; i++) {
+            const tIdx = i + off;
+            if (tIdx < 0 || tIdx >= N) continue;
+            if (dispArr) {
+              const d = dispArr[i];
+              if (hiddenFromPane ? !isDisplayVisibleInStatusLine(d) : isDisplayHiddenFromPane(d)) continue;
+            }
+            const v = vals[i];
+            if (!Number.isFinite(v)) continue;
+            if (cArr) {
+              const barColor = cArr[i];
+              if (isTransparentColor(barColor)) continue;
+              const colorStr = String(barColor);
+              lastColor = colorStr;
+              data.push({ time: times[tIdx], value: v, color: colorStr });
+            } else {
+              data.push({ time: times[tIdx], value: v });
+            }
+          }
         }
-        const defaultPlotColor = data.length > 0 ? lastColor : (firstValidColor ?? '#2962FF');
+        const defaultPlotColor = isConstColor ? constColorStr : (data.length > 0 ? lastColor : (firstValidColor ?? '#2962FF'));
         plots.push({
           title: titleStr,
           style,
@@ -6614,6 +6798,7 @@ export function executePineScript(
         }
 
         if (isStatefulStmt(s) || stmtHasStrategyOrderCalls([s])) {
+          const blockStartIdx = idx;
           const block: Stmt[] = [];
           const activeNames = new Set<string>();
           while (idx < list.length) {
@@ -6684,9 +6869,300 @@ export function executePineScript(
             }
           });
           const hasStratOrders = stmtHasStrategyOrderCalls(block);
+          const readsStratVars = !hasStratOrders && stmtHasStrategyOps(block);
+
+          const exprCallsTable = (e: Expr): boolean => {
+            switch (e.kind) {
+              case 'call':
+                if (e.name.startsWith('table.')) return true;
+                for (let ai = 0; ai < e.posArgs.length; ai++) if (exprCallsTable(e.posArgs[ai])) return true;
+                for (const k in e.namedArgs) if (exprCallsTable(e.namedArgs[k])) return true;
+                return false;
+              case 'methodCall':
+                if (exprCallsTable(e.target)) return true;
+                for (let ai = 0; ai < e.posArgs.length; ai++) if (exprCallsTable(e.posArgs[ai])) return true;
+                for (const k in e.namedArgs) if (exprCallsTable(e.namedArgs[k])) return true;
+                return false;
+              case 'unary': return exprCallsTable(e.arg);
+              case 'binary': return exprCallsTable(e.left) || exprCallsTable(e.right);
+              case 'ternary': return exprCallsTable(e.cond) || exprCallsTable(e.thenE) || exprCallsTable(e.elseE);
+              case 'index': return exprCallsTable(e.target) || exprCallsTable(e.offset);
+              case 'array': return e.items.some(exprCallsTable);
+              default: return false;
+            }
+          };
+          const stmtCallsTable = (slist: Stmt[]): boolean => {
+            for (let si = 0; si < slist.length; si++) {
+              const st = slist[si];
+              if (st.kind === 'assign' || st.kind === 'tupleAssign' || st.kind === 'expr') {
+                if (exprCallsTable(st.expr)) return true;
+              } else if (st.kind === 'assignBlock') {
+                if (stmtCallsTable([st.block])) return true;
+              } else if (st.kind === 'if') {
+                for (const br of st.branches) {
+                  if (br.cond && exprCallsTable(br.cond)) return true;
+                  if (stmtCallsTable(br.body)) return true;
+                }
+              } else if (st.kind === 'switch') {
+                if (st.subject && exprCallsTable(st.subject)) return true;
+                for (const c of st.cases) {
+                  if (c.match && exprCallsTable(c.match)) return true;
+                  if (stmtCallsTable(c.body)) return true;
+                }
+              } else if (st.kind === 'forRange') {
+                if (exprCallsTable(st.fromExpr) || exprCallsTable(st.toExpr) || (st.stepExpr && exprCallsTable(st.stepExpr))) return true;
+                if (stmtCallsTable(st.body)) return true;
+              } else if (st.kind === 'forIn') {
+                if (exprCallsTable(st.iterExpr) || stmtCallsTable(st.body)) return true;
+              }
+            }
+            return false;
+          };
+          const touchesTable = stmtCallsTable(block);
+
+          // Collect read-only array series inputs to verify checkpoint validity
+          const canCheckpoint = N >= 100 && curCandles === candles && list === stmts;
+          const cpKey = `${checkpointBaseKey}\0block:${blockStartIdx}`;
+          const collectExprIdents = (e: Expr, out: Set<string>): void => {
+            switch (e.kind) {
+              case 'ident':
+                out.add(e.name);
+                return;
+              case 'unary':
+                collectExprIdents(e.arg, out);
+                return;
+              case 'binary':
+                collectExprIdents(e.left, out);
+                collectExprIdents(e.right, out);
+                return;
+              case 'ternary':
+                collectExprIdents(e.cond, out);
+                collectExprIdents(e.thenE, out);
+                collectExprIdents(e.elseE, out);
+                return;
+              case 'index':
+                collectExprIdents(e.target, out);
+                collectExprIdents(e.offset, out);
+                return;
+              case 'array':
+                for (let ai = 0; ai < e.items.length; ai++) collectExprIdents(e.items[ai], out);
+                return;
+              case 'call':
+                for (let ai = 0; ai < e.posArgs.length; ai++) collectExprIdents(e.posArgs[ai], out);
+                for (const k in e.namedArgs) collectExprIdents(e.namedArgs[k], out);
+                return;
+              case 'methodCall':
+                collectExprIdents(e.target, out);
+                for (let ai = 0; ai < e.posArgs.length; ai++) collectExprIdents(e.posArgs[ai], out);
+                for (const k in e.namedArgs) collectExprIdents(e.namedArgs[k], out);
+                return;
+              default:
+                return;
+            }
+          };
+          const collectStmtIdents = (slist: Stmt[], out: Set<string>): void => {
+            for (let si = 0; si < slist.length; si++) {
+              const st = slist[si];
+              if (st.kind === 'assign' || st.kind === 'tupleAssign' || st.kind === 'expr') {
+                collectExprIdents(st.expr, out);
+              } else if (st.kind === 'assignBlock') {
+                collectStmtIdents([st.block], out);
+              } else if (st.kind === 'if') {
+                for (const br of st.branches) {
+                  if (br.cond) collectExprIdents(br.cond, out);
+                  collectStmtIdents(br.body, out);
+                }
+              } else if (st.kind === 'switch') {
+                if (st.subject) collectExprIdents(st.subject, out);
+                for (const c of st.cases) {
+                  if (c.match) collectExprIdents(c.match, out);
+                  collectStmtIdents(c.body, out);
+                }
+              } else if (st.kind === 'forRange') {
+                collectExprIdents(st.fromExpr, out);
+                collectExprIdents(st.toExpr, out);
+                if (st.stepExpr) collectExprIdents(st.stepExpr, out);
+                collectStmtIdents(st.body, out);
+              } else if (st.kind === 'forIn') {
+                collectExprIdents(st.iterExpr, out);
+                collectStmtIdents(st.body, out);
+              }
+            }
+          };
+          const blockInputNames: string[] = [];
+          if (canCheckpoint) {
+            const readSet = new Set<string>();
+            collectStmtIdents(block, readSet);
+            readSet.forEach((rn) => {
+              if (!names.has(rn) && isArraySeries(env[rn])) {
+                blockInputNames.push(rn);
+              }
+            });
+          }
+
+          const valEq = (a: Val, b: Val): boolean =>
+            a === b || (typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b));
+
+          const copyIntoSeries = (dst: number[], src: number[]) => {
+            const lim = Math.min(dst.length, src.length);
+            for (let k = 0; k < lim; k++) dst[k] = src[k];
+          };
+
+          let startBar = 0;
+          if (canCheckpoint) {
+            const cp = pineLoopCheckpoints.get(cpKey);
+            if (
+              cp &&
+              cp.hasStratOrders === hasStratOrders &&
+              cp.touchesTable === touchesTable &&
+              cp.firstTime === times[0] &&
+              cp.cpBar >= 1 &&
+              cp.cpBar < N &&
+              N - cp.cpBar <= 3 &&
+              candles[cp.cpBar - 1].time === cp.prevBarTime &&
+              candles[cp.cpBar].time === cp.cpBarCandle.time &&
+              candles[cp.cpBar].open === cp.cpBarCandle.open &&
+              candles[cp.cpBar].high === cp.cpBarCandle.high &&
+              candles[cp.cpBar].low === cp.cpBarCandle.low &&
+              candles[cp.cpBar].close === cp.cpBarCandle.close &&
+              candles[cp.cpBar].volume === cp.cpBarCandle.volume &&
+              mtfSnapshotsMatch(cp.mtfSnapshot, mtfSnapshot)
+            ) {
+              let inputsMatch = true;
+              if (cp.inputSamples.length !== blockInputNames.length) {
+                inputsMatch = false;
+              } else {
+                for (let si = 0; si < cp.inputSamples.length; si++) {
+                  const sample = cp.inputSamples[si];
+                  const arr = env[sample.name];
+                  if (!isArraySeries(arr)) {
+                    inputsMatch = false;
+                    break;
+                  }
+                  for (let vi = 0; vi < cp.inputSampleIndices.length; vi++) {
+                    if (!valEq(arr[cp.inputSampleIndices[vi]], sample.vals[vi])) {
+                      inputsMatch = false;
+                      break;
+                    }
+                  }
+                  if (!inputsMatch) break;
+                }
+              }
+              if (inputsMatch && readsStratVars) {
+                let sIdx = 0;
+                for (let vi = 0; vi < cp.inputSampleIndices.length; vi++) {
+                  const bi = cp.inputSampleIndices[vi];
+                  if (
+                    !valEq(barEquityArr[bi], cp.stratSampleVals[sIdx++]) ||
+                    !valEq(stratClosedTradesArr[bi], cp.stratSampleVals[sIdx++]) ||
+                    !valEq(stratWinTradesArr[bi], cp.stratSampleVals[sIdx++]) ||
+                    !valEq(stratLossTradesArr[bi], cp.stratSampleVals[sIdx++]) ||
+                    !valEq(stratPosSizeArr[bi], cp.stratSampleVals[sIdx++])
+                  ) {
+                    inputsMatch = false;
+                    break;
+                  }
+                }
+              }
+              if (inputsMatch) {
+                // Promote LRU
+                pineLoopCheckpoints.delete(cpKey);
+                pineLoopCheckpoints.set(cpKey, cp);
+
+                // Restore writtenEnv series arrays (0 .. cpBar)
+                const copyLen = cp.cpBar + 1;
+                names.forEach((nm) => {
+                  const savedArr = cp.writtenEnv[nm];
+                  if (savedArr) {
+                    const dst = env[nm] as Val[];
+                    for (let k = 0; k < copyLen; k++) dst[k] = savedArr[k];
+                  }
+                });
+
+                // Only restore strategy globals & trade logs for blocks that actually execute strategy orders
+                if (hasStratOrders) {
+                  stratEquity = cp.stratEquity;
+                  stratWinTrades = cp.stratWinTrades;
+                  stratLossTrades = cp.stratLossTrades;
+                  stratEvenTrades = cp.stratEvenTrades;
+                  stratNetProfit = cp.stratNetProfit;
+                  stratGrossProfit = cp.stratGrossProfit;
+                  stratGrossLoss = cp.stratGrossLoss;
+                  stratPos = cp.stratPos ? { ...cp.stratPos } : null;
+                  stratPendingExit = cp.stratPendingExit ? { ...cp.stratPendingExit } : null;
+                  copyIntoSeries(barEquityArr, cp.barEquityArr);
+                  copyIntoSeries(stratPosSizeArr, cp.stratPosSizeArr);
+                  copyIntoSeries(stratPosAvgPriceArr, cp.stratPosAvgPriceArr);
+                  copyIntoSeries(stratClosedTradesArr, cp.stratClosedTradesArr);
+                  copyIntoSeries(stratWinTradesArr, cp.stratWinTradesArr);
+                  copyIntoSeries(stratLossTradesArr, cp.stratLossTradesArr);
+                  copyIntoSeries(stratEvenTradesArr, cp.stratEvenTradesArr);
+                  copyIntoSeries(stratNetProfitArr, cp.stratNetProfitArr);
+                  copyIntoSeries(stratGrossProfitArr, cp.stratGrossProfitArr);
+                  copyIntoSeries(stratGrossLossArr, cp.stratGrossLossArr);
+                  copyIntoSeries(stratOpenProfitArr, cp.stratOpenProfitArr);
+                  copyIntoSeries(stratOpenTradesArr, cp.stratOpenTradesArr);
+
+                  stratTrades.length = 0;
+                  for (let k = 0; k < cp.stratTrades.length; k++) stratTrades.push(cp.stratTrades[k]);
+                  stratRawTrades.length = 0;
+                  for (let k = 0; k < cp.stratRawTrades.length; k++) stratRawTrades.push(cp.stratRawTrades[k]);
+                  tradeMarkers.length = 0;
+                  for (let k = 0; k < cp.tradeMarkers.length; k++) tradeMarkers.push(cp.tradeMarkers[k]);
+                  strategyEvents.length = 0;
+                  for (let k = 0; k < cp.strategyEvents.length; k++) strategyEvents.push(cp.strategyEvents[k]);
+                  markers.length = 0;
+                  for (let k = 0; k < cp.markers.length; k++) markers.push(cp.markers[k]);
+                  stratSeenMarkers.clear();
+                  cp.stratSeenMarkers.forEach((v) => stratSeenMarkers.add(v));
+                  barEventCounts.clear();
+                  cp.barEventCounts.forEach((v, k) => barEventCounts.set(k, v));
+                }
+
+                rootVarInitDone.clear();
+                cp.rootVarInitDone.forEach((v) => rootVarInitDone.add(v));
+                varInitDone.clear();
+                cp.varInitDone.forEach((v) => varInitDone.add(v));
+                varTopLevelNames.clear();
+                cp.varTopLevelNames.forEach((v) => varTopLevelNames.add(v));
+                carryVarNames.length = 0;
+                names.forEach((nm) => {
+                  if (varTopLevelNames.has(nm) && !declaredVarInBlock.has(nm)) {
+                    carryVarNames.push(nm);
+                  }
+                });
+
+                barssinceState.clear();
+                cp.barssinceState.forEach((v, k) => barssinceState.set(k, v));
+                cumState.clear();
+                cp.cumState.forEach((v, k) => cumState.set(k, { sum: v.sum, lastBar: v.lastBar }));
+                valuewhenState.clear();
+                cp.valuewhenState.forEach((v, k) => valuewhenState.set(k, v.slice()));
+
+                if (touchesTable && cp.tableStore) {
+                  tableStore.clear();
+                  cloneTableStoreMap(cp.tableStore).forEach((v, k) => tableStore.set(k, v));
+                }
+
+                alertCalls.length = 0;
+                for (let k = 0; k < cp.alertCalls.length; k++) alertCalls.push(cp.alertCalls[k]);
+                alertConditionMap.forEach((ac, k) => {
+                  const savedTimes = cp.alertConditionTriggered.get(k);
+                  ac.triggeredTimes = savedTimes ? savedTimes.slice() : [];
+                });
+                bgColorMap.forEach((bg, k) => {
+                  const savedBars = cp.bgColorBars.get(k);
+                  bg.bars = savedBars ? savedBars.slice() : [];
+                });
+
+                startBar = cp.cpBar + 1;
+              }
+            }
+          }
+
           if (hasStratOrders) inStrategyBarLoop = true;
           try {
-            for (let i = 0; i < N; i++) {
+            for (let i = startBar; i < N; i++) {
               if (i > 0 && carryVarNames.length > 0) {
                 for (let ci = 0; ci < carryVarNames.length; ci++) {
                   const arr = env[carryVarNames[ci]];
@@ -6823,6 +7299,126 @@ export function executePineScript(
                   stratGrossLossArr[i] = stratGrossLoss;
                   stratOpenProfitArr[i] = unrealized;
                   stratOpenTradesArr[i] = stratPos ? 1 : 0;
+                }
+              }
+              if (
+                canCheckpoint &&
+                i === N - 2 &&
+                callSiteStates.size === 0 &&
+                lineStore.size === 0 &&
+                labelStore.size === 0 &&
+                boxStore.size === 0 &&
+                linefillStore.size === 0
+              ) {
+                const cpBar = i;
+                const cpCandle = candles[cpBar];
+                const inputSampleIndices = [
+                  0,
+                  cpBar >> 2,
+                  cpBar >> 1,
+                  (cpBar * 3) >> 2,
+                  Math.max(0, cpBar - 1),
+                  cpBar,
+                ];
+                const inputSamples = blockInputNames.map((nm) => {
+                  const arr = env[nm] as Val[];
+                  return {
+                    name: nm,
+                    vals: inputSampleIndices.map((si) => arr[si]),
+                  };
+                });
+                const stratSampleVals: number[] = [];
+                if (readsStratVars) {
+                  for (let vi = 0; vi < inputSampleIndices.length; vi++) {
+                    const bi = inputSampleIndices[vi];
+                    stratSampleVals.push(
+                      barEquityArr[bi],
+                      stratClosedTradesArr[bi],
+                      stratWinTradesArr[bi],
+                      stratLossTradesArr[bi],
+                      stratPosSizeArr[bi]
+                    );
+                  }
+                }
+                const writtenEnv: Record<string, Val[]> = {};
+                names.forEach((nm) => {
+                  const arr = env[nm];
+                  if (isArraySeries(arr)) {
+                    writtenEnv[nm] = arr.slice(0, cpBar + 1);
+                  }
+                });
+                const cumCopy = new Map<string, { sum: number; lastBar: number }>();
+                cumState.forEach((v, k) => cumCopy.set(k, { sum: v.sum, lastBar: v.lastBar }));
+                const vwCopy = new Map<string, number[]>();
+                valuewhenState.forEach((v, k) => vwCopy.set(k, v.slice()));
+                const acCopy = new Map<string, number[]>();
+                alertConditionMap.forEach((ac, k) => acCopy.set(k, ac.triggeredTimes.slice()));
+                const bgCopy = new Map<string, { time: number; color: string }[]>();
+                bgColorMap.forEach((bg, k) => bgCopy.set(k, bg.bars.slice()));
+
+                pineLoopCheckpoints.delete(cpKey);
+                pineLoopCheckpoints.set(cpKey, {
+                  key: cpKey,
+                  cpBar,
+                  hasStratOrders,
+                  touchesTable,
+                  firstTime: times[0],
+                  prevBarTime: candles[cpBar - 1].time,
+                  cpBarCandle: {
+                    time: cpCandle.time,
+                    open: cpCandle.open,
+                    high: cpCandle.high,
+                    low: cpCandle.low,
+                    close: cpCandle.close,
+                    volume: cpCandle.volume,
+                  },
+                  mtfSnapshot,
+                  inputSampleIndices,
+                  inputSamples,
+                  stratSampleVals,
+                  writtenEnv,
+                  stratEquity,
+                  stratWinTrades,
+                  stratLossTrades,
+                  stratEvenTrades,
+                  stratNetProfit,
+                  stratGrossProfit,
+                  stratGrossLoss,
+                  stratPos: hasStratOrders && stratPos ? { ...stratPos } : null,
+                  stratPendingExit: hasStratOrders && stratPendingExit ? { ...stratPendingExit } : null,
+                  barEquityArr: hasStratOrders ? barEquityArr.slice(0, cpBar + 1) : [],
+                  stratPosSizeArr: hasStratOrders ? stratPosSizeArr.slice(0, cpBar + 1) : [],
+                  stratPosAvgPriceArr: hasStratOrders ? stratPosAvgPriceArr.slice(0, cpBar + 1) : [],
+                  stratClosedTradesArr: hasStratOrders ? stratClosedTradesArr.slice(0, cpBar + 1) : [],
+                  stratWinTradesArr: hasStratOrders ? stratWinTradesArr.slice(0, cpBar + 1) : [],
+                  stratLossTradesArr: hasStratOrders ? stratLossTradesArr.slice(0, cpBar + 1) : [],
+                  stratEvenTradesArr: hasStratOrders ? stratEvenTradesArr.slice(0, cpBar + 1) : [],
+                  stratNetProfitArr: hasStratOrders ? stratNetProfitArr.slice(0, cpBar + 1) : [],
+                  stratGrossProfitArr: hasStratOrders ? stratGrossProfitArr.slice(0, cpBar + 1) : [],
+                  stratGrossLossArr: hasStratOrders ? stratGrossLossArr.slice(0, cpBar + 1) : [],
+                  stratOpenProfitArr: hasStratOrders ? stratOpenProfitArr.slice(0, cpBar + 1) : [],
+                  stratOpenTradesArr: hasStratOrders ? stratOpenTradesArr.slice(0, cpBar + 1) : [],
+                  stratTrades: hasStratOrders ? stratTrades.slice() : [],
+                  stratRawTrades: hasStratOrders ? stratRawTrades.slice() : [],
+                  tradeMarkers: hasStratOrders ? tradeMarkers.slice() : [],
+                  strategyEvents: hasStratOrders ? strategyEvents.slice() : [],
+                  markers: hasStratOrders ? markers.slice() : [],
+                  stratSeenMarkers: hasStratOrders ? new Set(stratSeenMarkers) : new Set(),
+                  barEventCounts: hasStratOrders ? new Map(barEventCounts) : new Map(),
+                  rootVarInitDone: new Set(rootVarInitDone),
+                  varInitDone: new Set(varInitDone),
+                  varTopLevelNames: new Set(varTopLevelNames),
+                  barssinceState: new Map(barssinceState),
+                  cumState: cumCopy,
+                  valuewhenState: vwCopy,
+                  tableStore: touchesTable ? cloneTableStoreMap(tableStore) : null,
+                  alertCalls: alertCalls.slice(),
+                  alertConditionTriggered: acCopy,
+                  bgColorBars: bgCopy,
+                });
+                if (pineLoopCheckpoints.size > MAX_PINE_LOOP_CHECKPOINTS) {
+                  const oldestKey = pineLoopCheckpoints.keys().next().value;
+                  if (oldestKey !== undefined) pineLoopCheckpoints.delete(oldestKey);
                 }
               }
             }
@@ -7046,7 +7642,7 @@ export function executePineScript(
     }
 
     const strategyReport =
-      isStrategy && N > 0
+      isStrategy && N > 0 && wantReport
         ? buildStrategyReport(stratRawTrades, stratPos, candles, barEquityArr, {
             initialCapital: stratInitialCapital,
             commissionPct: stratCommissionPct,
@@ -7141,6 +7737,7 @@ export function executePineScript(
       lastClose: lClose,
       lastVolume: lVol,
       mtfSnapshot,
+      hasStrategyReport: Boolean(strategyReport),
       result,
     });
     if (pineExecCache.length > MAX_PINE_EXEC_CACHE) {

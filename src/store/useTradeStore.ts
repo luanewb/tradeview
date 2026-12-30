@@ -21,6 +21,7 @@ import {
   type WatchlistSyncData,
 } from '../services/accountSync';
 import { getLayoutIdFromUrl, syncLayoutIdInUrl } from '../utils/layoutShare';
+import type { PineEvalResult } from '../utils/pineWorkerClient';
 import {
   DEFAULT_POSITION_ORDER_SETTINGS,
   fetchBinanceAccount,
@@ -1076,7 +1077,8 @@ interface TradeStore {
     symbol: string,
     interval: Interval,
     candles: Candle[],
-    isBarClose: boolean
+    isBarClose: boolean,
+    precomputedPineByAlertId?: Map<string, PineEvalResult>
   ) => void;
   pushAlertPopup: (item: Omit<AlertPopupItem, 'id'>) => void;
   dismissAlertPopup: (id: string) => void;
@@ -3946,7 +3948,13 @@ export const useTradeStore = create<TradeStore>()(
           telegramConfig: { ...s.telegramConfig, ...patch },
           alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
         })),
-      evaluateIndicatorAlertsForCandles: (symbol, interval, candles, isBarClose) => {
+      evaluateIndicatorAlertsForCandles: (
+        symbol,
+        interval,
+        candles,
+        isBarClose,
+        precomputedPineByAlertId
+      ) => {
         if (candles.length < 2) return;
         const upperSym = symbol.toUpperCase();
         const state = get();
@@ -3970,7 +3978,13 @@ export const useTradeStore = create<TradeStore>()(
             }));
             continue;
           }
-          const triggers = evaluateIndicatorAlertOnCandles(alert, candles, isBarClose, now);
+          const triggers = evaluateIndicatorAlertOnCandles(
+            alert,
+            candles,
+            isBarClose,
+            now,
+            precomputedPineByAlertId?.get(alert.id)
+          );
           if (triggers.length === 0) continue;
 
           const freq = alert.frequency ?? 'once_per_bar';

@@ -1,12 +1,15 @@
 import type { Candle } from '../types/trading';
 import { executePineScript, type PineExecutionResult } from './pineEngine';
 import type {
+  PineDeltaResult,
+  PineEvalResult,
   PineWorkerRequest,
   PineWorkerResponse,
+  PineWorkerResponseMode,
   PineWorkerScriptTask,
 } from './pineWorker';
 
-export type { PineWorkerScriptTask };
+export type { PineDeltaResult, PineEvalResult, PineWorkerResponseMode, PineWorkerScriptTask };
 
 export interface RunPineWorkerParams {
   paneId: string;
@@ -14,6 +17,7 @@ export interface RunPineWorkerParams {
   interval: string;
   theme: 'dark' | 'light';
   lastBarConfirmed: boolean;
+  responseMode?: PineWorkerResponseMode;
   candles: Candle[];
   mtfCandles?: Record<string, Candle[]>;
   scripts: PineWorkerScriptTask[];
@@ -21,6 +25,8 @@ export interface RunPineWorkerParams {
 
 export interface RunPineWorkerOutput {
   results: Map<string, PineExecutionResult>;
+  deltas: Map<string, PineDeltaResult>;
+  evals: Map<string, PineEvalResult>;
   durationMs: number;
 }
 
@@ -48,10 +54,42 @@ const inFlightByPane = new Map<string, PendingJob>();
 const queuedByPane = new Map<string, PendingJob>();
 const latestJobIdByPane = new Map<string, number>();
 
+function buildEvalFallback(res: PineExecutionResult, candles: Candle[]): PineEvalResult {
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.error,
+      plots: [],
+      strategyEvents: [],
+      alertConditions: [],
+      alertCalls: [],
+    };
+  }
+  const cutoffIdx = Math.max(0, candles.length - 4);
+  const cutoffTime = candles.length > 0 ? candles[cutoffIdx].time : 0;
+  return {
+    ok: true,
+    plots: res.plots.map((pl) => ({
+      title: pl.title,
+      tail: pl.data.slice(-4).map((p) => ({ time: p.time, value: p.value })),
+    })),
+    strategyEvents: res.strategyEvents.filter((ev) => ev.time >= cutoffTime),
+    alertConditions: res.alertConditions.map((ac) => ({
+      index: ac.index,
+      title: ac.title,
+      message: ac.message,
+      triggeredTimes: ac.triggeredTimes.filter((t) => t >= cutoffTime),
+    })),
+    alertCalls: res.alertCalls.filter((ac) => ac.time >= cutoffTime),
+  };
+}
+
 function runSyncFallback(params: RunPineWorkerParams): RunPineWorkerOutput {
   const t0 = performance.now();
   const hasMtf = params.mtfCandles && Object.keys(params.mtfCandles).length > 0;
   const results = new Map<string, PineExecutionResult>();
+  const deltas = new Map<string, PineDeltaResult>();
+  const evals = new Map<string, PineEvalResult>();
   for (let i = 0; i < params.scripts.length; i += 1) {
     const task = params.scripts[i];
     const result = executePineScript(
@@ -65,11 +103,16 @@ function runSyncFallback(params: RunPineWorkerParams): RunPineWorkerOutput {
         mtfCandles: hasMtf ? params.mtfCandles : undefined,
         theme: params.theme,
         lastBarConfirmed: params.lastBarConfirmed,
+        skipStrategyReport: task.skipStrategyReport,
       }
     );
-    results.set(task.indicatorId, result);
+    if (params.responseMode === 'eval') {
+      evals.set(task.indicatorId, buildEvalFallback(result, params.candles));
+    } else {
+      results.set(task.indicatorId, result);
+    }
   }
-  return { results, durationMs: performance.now() - t0 };
+  return { results, deltas, evals, durationMs: performance.now() - t0 };
 }
 
 function buildMeta(params: RunPineWorkerParams): PaneSentMeta {
@@ -111,6 +154,7 @@ function dispatchJob(worker: Worker, job: PendingJob, forceFull = false): void {
       interval: params.interval,
       theme: params.theme,
       lastBarConfirmed: params.lastBarConfirmed,
+      responseMode: params.responseMode ?? 'full',
       mtfCandles: hasMtf ? params.mtfCandles : undefined,
       scripts: params.scripts,
       candlesMode: 'delta',
@@ -129,6 +173,7 @@ function dispatchJob(worker: Worker, job: PendingJob, forceFull = false): void {
       interval: params.interval,
       theme: params.theme,
       lastBarConfirmed: params.lastBarConfirmed,
+      responseMode: params.responseMode ?? 'full',
       mtfCandles: hasMtf ? params.mtfCandles : undefined,
       scripts: params.scripts,
       candlesMode: 'full',
@@ -219,11 +264,19 @@ function ensureWorker(): Worker | null {
       const isLatest = latestJobIdByPane.get(msg.paneId) === msg.jobId;
       if (isLatest) {
         const results = new Map<string, PineExecutionResult>();
+        const deltas = new Map<string, PineDeltaResult>();
+        const evals = new Map<string, PineEvalResult>();
         for (let i = 0; i < msg.results.length; i += 1) {
           const item = msg.results[i];
-          results.set(item.indicatorId, item.result);
+          if (item.mode === 'delta') {
+            deltas.set(item.indicatorId, item.delta);
+          } else if (item.mode === 'eval') {
+            evals.set(item.indicatorId, item.evalResult);
+          } else {
+            results.set(item.indicatorId, item.result);
+          }
         }
-        inFlight.resolve({ results, durationMs: msg.durationMs });
+        inFlight.resolve({ results, deltas, evals, durationMs: msg.durationMs });
       } else {
         inFlight.resolve(null);
       }
@@ -244,7 +297,12 @@ export function runPineScriptsInWorker(
   params: RunPineWorkerParams
 ): Promise<RunPineWorkerOutput | null> {
   if (params.scripts.length === 0 || params.candles.length === 0) {
-    return Promise.resolve({ results: new Map(), durationMs: 0 });
+    return Promise.resolve({
+      results: new Map(),
+      deltas: new Map(),
+      evals: new Map(),
+      durationMs: 0,
+    });
   }
   const worker = ensureWorker();
   if (!worker) {
@@ -272,6 +330,29 @@ export function runPineScriptsInWorker(
       resolve(runSyncFallback(params));
     }
   });
+}
+
+export function runPineEvalInWorker(params: {
+  scope: string;
+  symbol: string;
+  interval: string;
+  lastBarConfirmed: boolean;
+  candles: Candle[];
+  mtfCandles?: Record<string, Candle[]>;
+  scripts: PineWorkerScriptTask[];
+}): Promise<Map<string, PineEvalResult> | null> {
+  const paneId = `eval:${params.scope}:${params.symbol.toUpperCase()}:${params.interval}`;
+  return runPineScriptsInWorker({
+    paneId,
+    symbol: params.symbol,
+    interval: params.interval,
+    theme: 'dark',
+    lastBarConfirmed: params.lastBarConfirmed,
+    responseMode: 'eval',
+    candles: params.candles,
+    mtfCandles: params.mtfCandles,
+    scripts: params.scripts.map((s) => ({ ...s, skipStrategyReport: true })),
+  }).then((out) => (out ? out.evals : null));
 }
 
 export function clearPineWorkerPane(paneId: string): void {

@@ -143,8 +143,10 @@ import {
   extractRequestedTimeframes,
   parsePineHeader,
   primePineExecCache,
+  type PineBgColorOutput,
   type PineBoxOutput,
   type PineExecutionResult,
+  type PineFillOutput,
   type PineLabelOutput,
   type PineLineFillOutput,
   type PineLineOutput,
@@ -153,8 +155,10 @@ import {
 import {
   clearPineWorkerPane,
   runPineScriptsInWorker,
+  type PineDeltaResult,
   type PineWorkerScriptTask,
 } from '../../utils/pineWorkerClient';
+import { precomputePineEvalsForAlerts } from '../../utils/indicatorAlerts';
 import {
   applyHexOpacity,
   applyIndicatorSource,
@@ -745,8 +749,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const symbolRef = useRef(pane.symbol);
     symbolRef.current = pane.symbol;
 
-    const liveTickerPrice = useTradeStore((s) => s.tickers[pane.symbol]?.price);
-
     const containerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
     const mainSeriesRef = useRef<ISeriesApi<SeriesType> | null>(null);
@@ -767,6 +769,25 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const isDemoRef = useRef(false);
     const lastAlertEvalRef = useRef<number>(0);
     const candleByTimeRef = useRef<Map<number, Candle>>(new Map());
+    const candleIndexByTimeRef = useRef<Map<number, number>>(new Map());
+    const lastOverlayByIndRef = useRef<
+      Map<string, { shapes: OverlayShapeSeries[]; tradeGroups: OverlayTradeGroup[] }>
+    >(new Map());
+    const lastDrawingsByIndRef = useRef<
+      Map<
+        string,
+        {
+          lines: PineLineOutput[];
+          labels: PineLabelOutput[];
+          boxes: PineBoxOutput[];
+          linefills: PineLineFillOutput[];
+        }
+      >
+    >(new Map());
+    const lastTablesByIndRef = useRef<Map<string, PineTableOutput[]>>(new Map());
+    const lastFillsByIndRef = useRef<
+      Map<string, { fills: PineFillOutput[]; bgcolors: PineBgColorOutput[] }>
+    >(new Map());
     const lastCandleRef = useRef<Candle | null>(null);
     const hoverRafRef = useRef<number | null>(null);
     const pendingHoverCandleRef = useRef<Candle | null>(null);
@@ -782,6 +803,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const lastMainMarkersSigRef = useRef<string>('');
     const hoveredCandleTimeRef = useRef<number | null>(null);
     const liveSyncJobSeqRef = useRef<number>(0);
+    const syncSeqRef = useRef<number>(0);
+    const lastWheelZoomAtRef = useRef<number>(0);
     const lastWorkerDurMsRef = useRef<number>(0);
     const lastCandleReactStateTsRef = useRef<number>(0);
     const paneIntervalRef = useRef<Interval>(pane.interval);
@@ -815,6 +838,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const [demoReason, setDemoReason] = useState<string | null>(null);
     const [activeExchange, setActiveExchange] = useState<string>(symbolInfo.exchange);
     const [lastCandle, setLastCandle] = useState<Candle | null>(null);
+    const liveTickerPrice = useTradeStore((s) =>
+      lastCandle === null ? s.tickers[pane.symbol]?.price : undefined
+    );
     const [prevClose, setPrevClose] = useState<number | null>(null);
     const [countdown, setCountdown] = useState<string>('');
     const [pane0Size, setPane0Size] = useState<{ width: number; height: number }>({
@@ -1789,6 +1815,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
         indicatorValuesRef.current.clear();
         liveIndicatorStateRef.current.clear();
+        lastOverlayByIndRef.current.clear();
+        lastDrawingsByIndRef.current.clear();
+        lastTablesByIndRef.current.clear();
+        lastFillsByIndRef.current.clear();
 
         // Clear old indicator price lines on main series
         const mainSeries = mainSeriesRef.current;
@@ -1843,8 +1873,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const collectedPineLabels: PineLabelOutput[] = [];
         const collectedPineBoxes: PineBoxOutput[] = [];
         const collectedPineLinefills: PineLineFillOutput[] = [];
-        const candleIndexByTime = new Map<number, number>();
-        for (let ci = 0; ci < candles.length; ci++) candleIndexByTime.set(candles[ci].time, ci);
+        const candleIndexByTime = candleIndexByTimeRef.current;
+        if (candleIndexByTime.size !== candles.length) {
+          candleIndexByTime.clear();
+          for (let ci = 0; ci < candles.length; ci++) candleIndexByTime.set(candles[ci].time, ci);
+        }
         const subPaneMapping: { indicatorId: string; paneIndex: number }[] = [];
         const collectedTables: { indicatorId: string; table: PineTableOutput }[] = [];
 
@@ -2792,14 +2825,19 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 }
               }
               attachFills(hlineTarget, styledFills);
+              lastFillsByIndRef.current.set(ind.id, {
+                fills: res.fills,
+                bgcolors: res.bgcolors,
+              });
             }
 
             if (pIdx === 0) {
+              const indShapes: OverlayShapeSeries[] = [];
               res.shapes.forEach((sh, si) => {
                 const sc = ind.plotStyles?.[`shape_${si}`];
                 if (sc?.visible === false) return;
                 const overrideColor = sc?.color ? applyHexOpacity(sc.color, sc.opacity) : undefined;
-                overlayShapes.push({
+                const item: OverlayShapeSeries = {
                   style: sh.style,
                   location: sc?.location ?? sh.location,
                   color: overrideColor ?? sh.color,
@@ -2808,17 +2846,41 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   points: overrideColor
                     ? sh.points.map((pt) => ({ time: pt.time, color: overrideColor }))
                     : sh.points,
-                });
+                };
+                indShapes.push(item);
+                overlayShapes.push(item);
               });
+              const indTradeGroups: OverlayTradeGroup[] = [];
               if (
                 res.isStrategy &&
                 res.tradeMarkers.length > 0 &&
                 ind.graphicObjects?.tradesOnChart !== false
               ) {
-                overlayTradeGroups.push({
+                const tg: OverlayTradeGroup = {
                   markers: res.tradeMarkers,
                   showSignalLabels: ind.graphicObjects?.signalLabels !== false,
                   showQuantity: ind.graphicObjects?.quantity === true,
+                };
+                indTradeGroups.push(tg);
+                overlayTradeGroups.push(tg);
+              }
+              if (indShapes.length > 0 || indTradeGroups.length > 0) {
+                lastOverlayByIndRef.current.set(ind.id, {
+                  shapes: indShapes,
+                  tradeGroups: indTradeGroups,
+                });
+              }
+              if (
+                res.lines.length > 0 ||
+                res.labels.length > 0 ||
+                res.boxes.length > 0 ||
+                res.linefills.length > 0
+              ) {
+                lastDrawingsByIndRef.current.set(ind.id, {
+                  lines: res.lines,
+                  labels: res.labels,
+                  boxes: res.boxes,
+                  linefills: res.linefills,
                 });
               }
               if (res.lines.length > 0) collectedPineLines.push(...res.lines);
@@ -2837,6 +2899,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             }
 
             if (ind.graphicObjects?.tables !== false && res.tables && res.tables.length > 0) {
+              lastTablesByIndRef.current.set(ind.id, res.tables);
               for (const tbl of res.tables) {
                 collectedTables.push({ indicatorId: ind.id, table: tbl });
               }
@@ -3014,9 +3077,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           activeExchangeRef.current
         );
         const lastBarTime = candles[candles.length - 1]?.time;
-        const candleIndexByTime = new Map<number, number>();
-        for (let ci = 0; ci < candles.length; ci += 1) {
-          candleIndexByTime.set(candles[ci].time, ci);
+        const candleIndexByTime = candleIndexByTimeRef.current;
+        if (candleIndexByTime.size !== candles.length) {
+          candleIndexByTime.clear();
+          for (let ci = 0; ci < candles.length; ci += 1) {
+            candleIndexByTime.set(candles[ci].time, ci);
+          }
         }
 
         interface SlotPatchPlan {
@@ -3729,6 +3795,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 try {
                   if (len === slot.lastLen && len > 0 && newLastTime === slot.lastTime) {
                     slot.series.update(clean[len - 1] as never);
+                  } else if (
+                    len === slot.lastLen + 1 &&
+                    slot.lastLen > 0 &&
+                    Number(clean[len - 2].time) === slot.lastTime
+                  ) {
+                    slot.series.update(clean[len - 2] as never);
+                    slot.series.update(clean[len - 1] as never);
                   } else {
                     slot.series.setData(clean as never);
                   }
@@ -3888,6 +3961,643 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       [paintOhlcDom, resolveLastBarConfirmed]
     );
 
+    // O(1) delta patch path for live ticks on Pine-only panes (zero full-array rebuilds)
+    const patchPineDeltasLive = useCallback(
+      (
+        candles: Candle[],
+        indicators: IndicatorConfig[],
+        deltas: Map<string, PineDeltaResult>
+      ): boolean => {
+        if (candles.length === 0 || !mainSeriesRef.current) return false;
+        const lastBarTime = candles[candles.length - 1]?.time;
+        const candleIndexByTime = candleIndexByTimeRef.current;
+        if (candleIndexByTime.size !== candles.length) {
+          candleIndexByTime.clear();
+          for (let ci = 0; ci < candles.length; ci += 1) {
+            candleIndexByTime.set(candles[ci].time, ci);
+          }
+        }
+
+        // Phase 1: Validate structural invariants before mutating anything
+        let matchedCount = 0;
+        let overlayDirty = false;
+        let drawingsDirty = false;
+        let tablesDirty = false;
+        const nextOverlayByInd = new Map<
+          string,
+          { shapes: OverlayShapeSeries[]; tradeGroups: OverlayTradeGroup[] }
+        >();
+        const nextDrawingsByInd = new Map<
+          string,
+          {
+            lines: PineLineOutput[];
+            labels: PineLabelOutput[];
+            boxes: PineBoxOutput[];
+            linefills: PineLineFillOutput[];
+          }
+        >();
+        const nextTablesByInd = new Map<string, PineTableOutput[]>();
+
+        for (const ind of indicators) {
+          if (
+            !ind.visible ||
+            ind.type === 'VOLUME' ||
+            !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current)
+          ) {
+            continue;
+          }
+          if (ind.type !== 'PINE' && ind.type !== 'VOL_24H') return false;
+          const entry = liveIndicatorStateRef.current.get(ind.id);
+          const delta = deltas.get(ind.id);
+          if (!entry || !delta) return false;
+          if ((entry.paneIndex === 0) !== delta.overlay) return false;
+          if (delta.hlinesCount !== entry.hlinesCount) return false;
+          if (!delta.overlay && delta.hasSubMarkers) return false;
+          matchedCount += 1;
+
+          for (let pi = 0; pi < delta.plots.length; pi += 1) {
+            const pd = delta.plots[pi];
+            if (pd.unchanged) continue;
+            const slotKey = `plot_${pi}`;
+            const sc = ind.plotStyles?.[slotKey];
+            if (sc?.visible === false) continue;
+            if (pd.mode === 'tail' && pd.removedLast) {
+              const slot = entry.slots.get(slotKey);
+              // Non-lineBreak series cannot shrink cleanly via series.update()
+              if (slot && !slot.lineBreak) return false;
+            }
+          }
+
+          if (delta.fills !== undefined || delta.bgcolors !== undefined) {
+            const prevF = lastFillsByIndRef.current.get(ind.id);
+            const effFills = delta.fills ?? prevF?.fills ?? [];
+            const effBg = delta.bgcolors ?? prevF?.bgcolors ?? [];
+            const hasAny =
+              effFills.length > 0 || effBg.some((b) => b.bars.length > 0);
+            if (hasAny !== Boolean(entry.fillPrimitive)) return false;
+          }
+
+          if (delta.overlay) {
+            const prevOv = lastOverlayByIndRef.current.get(ind.id);
+            let indShapes = prevOv?.shapes ?? [];
+            let indTradeGroups = prevOv?.tradeGroups ?? [];
+            if (delta.shapes !== undefined) {
+              overlayDirty = true;
+              indShapes = [];
+              delta.shapes.forEach((sh, si) => {
+                const sc = ind.plotStyles?.[`shape_${si}`];
+                if (sc?.visible === false) return;
+                const overrideColor = sc?.color ? applyHexOpacity(sc.color, sc.opacity) : undefined;
+                indShapes.push({
+                  style: sh.style,
+                  location: sc?.location ?? sh.location,
+                  color: overrideColor ?? sh.color,
+                  textColor: sh.textColor,
+                  text: sh.text,
+                  points: overrideColor
+                    ? sh.points.map((pt) => ({ time: pt.time, color: overrideColor }))
+                    : sh.points,
+                });
+              });
+            }
+            if (delta.tradeMarkers !== undefined) {
+              overlayDirty = true;
+              indTradeGroups =
+                delta.isStrategy &&
+                delta.tradeMarkers.length > 0 &&
+                ind.graphicObjects?.tradesOnChart !== false
+                  ? [
+                      {
+                        markers: delta.tradeMarkers,
+                        showSignalLabels: ind.graphicObjects?.signalLabels !== false,
+                        showQuantity: ind.graphicObjects?.quantity === true,
+                      },
+                    ]
+                  : [];
+            }
+            if (indShapes.length > 0 || indTradeGroups.length > 0) {
+              nextOverlayByInd.set(ind.id, { shapes: indShapes, tradeGroups: indTradeGroups });
+            }
+
+            const prevDr = lastDrawingsByIndRef.current.get(ind.id);
+            const effLines = delta.lines ?? prevDr?.lines ?? [];
+            const effLabels = delta.labels ?? prevDr?.labels ?? [];
+            const effBoxes = delta.boxes ?? prevDr?.boxes ?? [];
+            const effLinefills = delta.linefills ?? prevDr?.linefills ?? [];
+            if (
+              delta.lines !== undefined ||
+              delta.labels !== undefined ||
+              delta.boxes !== undefined ||
+              delta.linefills !== undefined
+            ) {
+              drawingsDirty = true;
+            }
+            if (
+              effLines.length > 0 ||
+              effLabels.length > 0 ||
+              effBoxes.length > 0 ||
+              effLinefills.length > 0
+            ) {
+              nextDrawingsByInd.set(ind.id, {
+                lines: effLines,
+                labels: effLabels,
+                boxes: effBoxes,
+                linefills: effLinefills,
+              });
+            }
+          }
+
+          if (ind.graphicObjects?.tables !== false) {
+            if (delta.tables !== undefined) {
+              tablesDirty = true;
+              if (delta.tables.length > 0) nextTablesByInd.set(ind.id, delta.tables);
+            } else {
+              const prevTbl = lastTablesByIndRef.current.get(ind.id);
+              if (prevTbl && prevTbl.length > 0) nextTablesByInd.set(ind.id, prevTbl);
+            }
+          }
+        }
+
+        if (matchedCount !== liveIndicatorStateRef.current.size) return false;
+        const needOverlay = nextOverlayByInd.size > 0;
+        if (Boolean(strategyOverlayRef.current) !== needOverlay) return false;
+        const needDrawings = nextDrawingsByInd.size > 0;
+        if (Boolean(pineDrawingsRef.current) !== needDrawings) return false;
+
+        // Phase 2: Apply O(1) plot patches
+        let anyLegendChanged = false;
+        for (const ind of indicators) {
+          if (
+            !ind.visible ||
+            ind.type === 'VOLUME' ||
+            !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current)
+          ) {
+            continue;
+          }
+          const entry = liveIndicatorStateRef.current.get(ind.id);
+          const delta = deltas.get(ind.id);
+          if (!entry || !delta) return false;
+          const tracks = indicatorValuesRef.current.get(ind.id);
+
+          for (let pi = 0; pi < delta.plots.length; pi += 1) {
+            const pd = delta.plots[pi];
+            if (pd.unchanged) continue;
+            const slotKey = `plot_${pi}`;
+            const sc = ind.plotStyles?.[slotKey];
+            if (sc?.visible === false) continue;
+            const domKey = `${ind.id}:${slotKey}`;
+            const slot = entry.slots.get(slotKey);
+            const track = tracks?.find((t) => t.domKey === domKey);
+
+            // statusLineOnly plot (no series attached)
+            if (!slot) {
+              if (!track) return false;
+              const rawPts = pd.mode === 'tail' ? pd.tail : pd.plot.data;
+              const pts = ind.offset ? applyLineOffset(rawPts, ind.offset, candles) : rawPts;
+              if (pd.mode === 'tail') {
+                const lastPt = pts.length > 0 ? pts[pts.length - 1] : undefined;
+                if (pd.removedLast) {
+                  if (track.sparse && lastBarTime !== undefined) {
+                    track.byTime.delete(lastBarTime);
+                  }
+                  if (lastPt && Number.isFinite(lastPt.value)) track.lastValue = lastPt.value;
+                  track.hasValueAtLastBar = Boolean(
+                    !track.sparse || (lastBarTime !== undefined && lastPt?.time === lastBarTime)
+                  );
+                } else {
+                  for (let k = 0; k < pts.length; k += 1) {
+                    const p = pts[k];
+                    if (Number.isFinite(p.time) && Number.isFinite(p.value)) {
+                      track.byTime.set(p.time, p.value);
+                    }
+                  }
+                  if (lastPt && Number.isFinite(lastPt.value)) track.lastValue = lastPt.value;
+                  const hasValAtLast =
+                    !track.sparse || (lastBarTime !== undefined && lastPt?.time === lastBarTime);
+                  if (track.sparse && !hasValAtLast && lastBarTime !== undefined) {
+                    track.byTime.delete(lastBarTime);
+                  }
+                  track.hasValueAtLastBar = hasValAtLast;
+                }
+              } else {
+                const lastPt = pts.length > 0 ? pts[pts.length - 1] : undefined;
+                track.byTime.clear();
+                for (let k = 0; k < pts.length; k += 1) {
+                  const p = pts[k];
+                  if (Number.isFinite(p.time) && Number.isFinite(p.value)) {
+                    track.byTime.set(p.time, p.value);
+                  }
+                }
+                if (lastPt && Number.isFinite(lastPt.value)) track.lastValue = lastPt.value;
+                track.hasValueAtLastBar = Boolean(
+                  !track.sparse || (lastBarTime !== undefined && lastPt?.time === lastBarTime)
+                );
+              }
+              anyLegendChanged = true;
+              continue;
+            }
+
+            if (pd.mode === 'tail') {
+              const pts = ind.offset ? applyLineOffset(pd.tail, ind.offset, candles) : pd.tail;
+              const effectiveColor = pd.color || slot.color;
+              if (pd.color && pd.color !== slot.color) slot.color = pd.color;
+
+              if (slot.lineBreak && pd.removedLast) {
+                slot.lineBreakPrimitive?.patchTail([], candleIndexByTime, { removedLast: true });
+                const newLastPt = pts.length > 0 ? pts[pts.length - 1] : undefined;
+                const hasValAtLast = Boolean(
+                  lastBarTime !== undefined && newLastPt && newLastPt.time === lastBarTime
+                );
+                if (hasValAtLast !== slot.hasValueAtLastBar) {
+                  slot.hasValueAtLastBar = hasValAtLast;
+                  try {
+                    slot.series.applyOptions({ lastValueVisible: slot.lvv && hasValAtLast });
+                  } catch {
+                    // ignore
+                  }
+                }
+                slot.lastLen = pd.totalLen;
+                slot.lastTime = newLastPt ? newLastPt.time : 0;
+                if (track) {
+                  if (!hasValAtLast && lastBarTime !== undefined) track.byTime.delete(lastBarTime);
+                  if (newLastPt && Number.isFinite(newLastPt.value)) {
+                    track.lastValue = newLastPt.value;
+                  }
+                  track.hasValueAtLastBar = hasValAtLast;
+                }
+                anyLegendChanged = true;
+                continue;
+              }
+
+              if (slot.plotType === 'histogram' || slot.plotType === 'columns') {
+                for (let k = 0; k < pts.length; k += 1) {
+                  const p = pts[k];
+                  if (!Number.isFinite(p.time) || !Number.isFinite(p.value)) continue;
+                  try {
+                    slot.series.update({
+                      time: p.time as Time,
+                      value: p.value,
+                      color: p.color ?? effectiveColor,
+                    } as never);
+                  } catch {
+                    return false;
+                  }
+                }
+              } else if (slot.plotType === 'area') {
+                for (let k = 0; k < pts.length; k += 1) {
+                  const p = pts[k];
+                  if (!Number.isFinite(p.time) || !Number.isFinite(p.value)) continue;
+                  try {
+                    slot.series.update({ time: p.time as Time, value: p.value } as never);
+                  } catch {
+                    return false;
+                  }
+                }
+              } else {
+                const segTail: { time: number; value: number; color?: string }[] = [];
+                for (let k = 0; k < pts.length; k += 1) {
+                  const p = pts[k];
+                  if (!Number.isFinite(p.time) || !Number.isFinite(p.value)) continue;
+                  const upd = p.color
+                    ? { time: p.time as Time, value: p.value, color: p.color }
+                    : { time: p.time as Time, value: p.value };
+                  try {
+                    slot.series.update(upd as never);
+                  } catch {
+                    return false;
+                  }
+                  if (slot.lineBreak) {
+                    segTail.push(
+                      p.color
+                        ? { time: p.time, value: p.value, color: p.color }
+                        : { time: p.time, value: p.value }
+                    );
+                  }
+                }
+                if (slot.lineBreak && slot.lineBreakPrimitive) {
+                  const ok = slot.lineBreakPrimitive.patchTail(segTail, candleIndexByTime);
+                  if (!ok) return false;
+                }
+              }
+
+              const lastPt = pts.length > 0 ? pts[pts.length - 1] : undefined;
+              const newLastTime = lastPt ? lastPt.time : 0;
+              slot.lastLen = pd.totalLen;
+              slot.lastTime = newLastTime;
+              if (slot.lineBreak) {
+                const hasValAtLast =
+                  lastBarTime !== undefined && pts.length > 0 && newLastTime === lastBarTime;
+                if (hasValAtLast !== slot.hasValueAtLastBar) {
+                  slot.hasValueAtLastBar = hasValAtLast;
+                  try {
+                    slot.series.applyOptions({ lastValueVisible: slot.lvv && hasValAtLast });
+                  } catch {
+                    // ignore
+                  }
+                }
+                if (track) {
+                  if (!hasValAtLast && lastBarTime !== undefined) track.byTime.delete(lastBarTime);
+                  track.hasValueAtLastBar = hasValAtLast;
+                }
+              }
+              if (track) {
+                for (let k = 0; k < pts.length; k += 1) {
+                  const p = pts[k];
+                  if (Number.isFinite(p.time) && Number.isFinite(p.value)) {
+                    track.byTime.set(p.time, p.value);
+                  }
+                }
+                if (lastPt && Number.isFinite(lastPt.value)) track.lastValue = lastPt.value;
+              }
+              anyLegendChanged = true;
+            } else {
+              // Rare full plot replacement inside delta
+              const rawPts = ind.offset
+                ? applyLineOffset(pd.plot.data, ind.offset, candles)
+                : pd.plot.data;
+              const clean = sanitizeLineData(rawPts);
+              try {
+                slot.series.setData(
+                  (slot.plotType === 'area'
+                    ? clean.map(({ time, value }) => ({ time, value }))
+                    : clean) as never
+                );
+              } catch {
+                return false;
+              }
+              const len = clean.length;
+              const newLastTime = len > 0 ? Number(clean[len - 1].time) : 0;
+              slot.lastLen = len;
+              slot.lastTime = newLastTime;
+              if (slot.lineBreak) {
+                const hasValAtLast =
+                  lastBarTime !== undefined && len > 0 && newLastTime === lastBarTime;
+                if (hasValAtLast !== slot.hasValueAtLastBar) {
+                  slot.hasValueAtLastBar = hasValAtLast;
+                  try {
+                    slot.series.applyOptions({ lastValueVisible: slot.lvv && hasValAtLast });
+                  } catch {
+                    // ignore
+                  }
+                }
+                slot.lineBreakPrimitive?.updateSegments(
+                  buildLineBreakSegments(clean, candleIndexByTime)
+                );
+                if (track) track.hasValueAtLastBar = hasValAtLast;
+              }
+              if (track) {
+                track.byTime.clear();
+                for (let k = 0; k < clean.length; k += 1) {
+                  track.byTime.set(Number(clean[k].time), clean[k].value);
+                }
+                if (len > 0) track.lastValue = clean[len - 1].value;
+              }
+              anyLegendChanged = true;
+            }
+          }
+
+          if (delta.fills !== undefined || delta.bgcolors !== undefined) {
+            const prevF = lastFillsByIndRef.current.get(ind.id);
+            const effFills = delta.fills ?? prevF?.fills ?? [];
+            const effBg = delta.bgcolors ?? prevF?.bgcolors ?? [];
+            lastFillsByIndRef.current.set(ind.id, { fills: effFills, bgcolors: effBg });
+            if (entry.fillPrimitive) {
+              const styledFills: IndicatorPrimitiveFill[] = [];
+              effFills.forEach((f, fi) => {
+                const fc = ind.plotStyles?.[`fill_${fi}`];
+                if (fc?.visible === false) return;
+                if (f.kind === 'hline' || f.kind === 'plot') {
+                  const col = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.color;
+                  styledFills.push({ ...f, color: col });
+                } else {
+                  const topCol = fc?.color ? applyHexOpacity(fc.color, fc.opacity) : f.topColor;
+                  const botCol = fc?.color ? applyHexOpacity(fc.color, 0) : f.bottomColor;
+                  styledFills.push({ ...f, topColor: topCol, bottomColor: botCol });
+                }
+              });
+              for (const bg of effBg) {
+                if (bg.bars.length > 0) {
+                  styledFills.push({ kind: 'bgcolor', bars: bg.bars, title: bg.title });
+                }
+              }
+              entry.fillPrimitive.updateFills(styledFills);
+            }
+          }
+        }
+
+        if (overlayDirty && strategyOverlayRef.current) {
+          lastOverlayByIndRef.current = nextOverlayByInd;
+          const allShapes: OverlayShapeSeries[] = [];
+          const allTradeGroups: OverlayTradeGroup[] = [];
+          nextOverlayByInd.forEach((ov) => {
+            allShapes.push(...ov.shapes);
+            allTradeGroups.push(...ov.tradeGroups);
+          });
+          strategyOverlayRef.current.primitive.updateData({
+            candlesByTime: candleByTimeRef.current,
+            shapes: allShapes,
+            tradeGroups: allTradeGroups,
+            theme: useTradeStore.getState().theme,
+          });
+        }
+
+        if (drawingsDirty && pineDrawingsRef.current) {
+          lastDrawingsByIndRef.current = nextDrawingsByInd;
+          const allLines: PineLineOutput[] = [];
+          const allLabels: PineLabelOutput[] = [];
+          const allBoxes: PineBoxOutput[] = [];
+          const allLinefills: PineLineFillOutput[] = [];
+          nextDrawingsByInd.forEach((dr) => {
+            allLines.push(...dr.lines);
+            allLabels.push(...dr.labels);
+            allBoxes.push(...dr.boxes);
+            allLinefills.push(...dr.linefills);
+          });
+          pineDrawingsRef.current.primitive.updateData({
+            candles,
+            lines: allLines,
+            labels: allLabels,
+            boxes: allBoxes,
+            linefills: allLinefills,
+          });
+        }
+
+        if (tablesDirty) {
+          lastTablesByIndRef.current = nextTablesByInd;
+          const collectedTables: { indicatorId: string; table: PineTableOutput }[] = [];
+          nextTablesByInd.forEach((tbls, indId) => {
+            for (const tbl of tbls) collectedTables.push({ indicatorId: indId, table: tbl });
+          });
+          let nextTablesSig = '';
+          for (let ti = 0; ti < collectedTables.length; ti += 1) {
+            const entry = collectedTables[ti];
+            const tbl = entry.table;
+            nextTablesSig += `${entry.indicatorId}|${tbl.id}|${tbl.position}|${tbl.rows}x${tbl.columns};`;
+            for (let ci = 0; ci < tbl.cells.length; ci += 1) {
+              const cell = tbl.cells[ci];
+              nextTablesSig += `${cell.row}:${cell.col}=${cell.text}|${cell.textColor ?? ''}|${cell.bgcolor ?? ''},`;
+            }
+          }
+          if (pineTablesSigRef.current !== nextTablesSig) {
+            pineTablesSigRef.current = nextTablesSig;
+            setPineTables(collectedTables);
+          }
+        }
+
+        if (anyLegendChanged) {
+          let nextTrackSig = '';
+          indicatorValuesRef.current.forEach((tracks, indId) => {
+            nextTrackSig += `${indId}:`;
+            for (let ti = 0; ti < tracks.length; ti += 1) {
+              const tr = tracks[ti];
+              nextTrackSig += `${tr.domKey}|${tr.sparse ? 1 : 0}|${tr.hasValueAtLastBar ? 1 : 0},`;
+            }
+            nextTrackSig += ';';
+          });
+          if (indicatorTrackSigRef.current !== nextTrackSig) {
+            indicatorTrackSigRef.current = nextTrackSig;
+            setIndicatorMetaVersion((v) => v + 1);
+          }
+          if (hoveredCandleTimeRef.current === null || hoveredCandleTimeRef.current === lastBarTime) {
+            paintOhlcDom(lastCandleRef.current);
+          }
+        }
+        return true;
+      },
+      [paintOhlcDom]
+    );
+
+    // Run Pine indicators in Web Worker before syncing to chart so main thread never freezes
+    const syncIndicatorsAsync = useCallback(
+      (
+        chart: IChartApi,
+        candles: Candle[],
+        indicators: IndicatorConfig[],
+        opts?: { preserveLayout?: boolean }
+      ) => {
+        if (candles.length === 0) {
+          syncIndicatorsToChart(chart, candles, indicators, opts);
+          return;
+        }
+        const pineTasks: PineWorkerScriptTask[] = [];
+        const mtfCandles: Record<string, Candle[]> = {};
+        const symUpper = symbolRef.current.toUpperCase();
+        const testingPeriod = useTradeStore.getState().strategyTestingPeriod;
+        for (const ind of indicators) {
+          if (
+            !ind.visible ||
+            !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current)
+          ) {
+            continue;
+          }
+          if (ind.type === 'VOL_24H') {
+            pineTasks.push({
+              indicatorId: ind.id,
+              code: BUILTIN_24H_VOLUME_PINE_CODE,
+              inputOverrides: ind.pineInputs,
+              skipStrategyReport: true,
+            });
+          } else if (ind.type === 'PINE' && ind.pineCode) {
+            const reqTfs = extractRequestedTimeframes(ind.pineCode, ind.pineInputs);
+            for (const tf of reqTfs) {
+              if (mtfCandles[tf]) continue;
+              const cached =
+                mtfCandlesRef.current.get(`${symUpper}:${tf}`) ??
+                getSymbolCandles(symbolRef.current, tf as Interval)?.candles;
+              if (cached && cached.length > 0) mtfCandles[tf] = cached;
+            }
+            const isPineStrat = parsePineHeader(ind.pineCode).isStrategy;
+            const testBounds = isPineStrat
+              ? resolveStrategyTestingBounds(testingPeriod, candles)
+              : undefined;
+            const hasTestBounds =
+              testBounds !== undefined &&
+              (testBounds.fromTime !== undefined || testBounds.toTime !== undefined);
+            pineTasks.push({
+              indicatorId: ind.id,
+              code: ind.pineCode,
+              inputOverrides: ind.pineInputs,
+              strategyOverrides: hasTestBounds ? testBounds : undefined,
+              skipStrategyReport: true,
+            });
+          }
+        }
+        if (pineTasks.length === 0) {
+          syncIndicatorsToChart(chart, candles, indicators, opts);
+          return;
+        }
+        const seq = ++syncSeqRef.current;
+        const lastBarConfirmed = resolveLastBarConfirmed(
+          candles,
+          paneIntervalRef.current,
+          activeExchangeRef.current
+        );
+        const snapSym = symbolRef.current;
+        const snapIv = paneIntervalRef.current;
+        const snapTheme = themeRef.current;
+        const hasMtf = Object.keys(mtfCandles).length > 0;
+        void runPineScriptsInWorker({
+          paneId: pane.id,
+          symbol: snapSym,
+          interval: snapIv,
+          theme: snapTheme,
+          lastBarConfirmed,
+          responseMode: 'full',
+          candles,
+          mtfCandles: hasMtf ? mtfCandles : undefined,
+          scripts: pineTasks,
+        }).then((workerOut) => {
+          if (
+            !workerOut ||
+            seq !== syncSeqRef.current ||
+            chartRef.current !== chart ||
+            candlesRef.current.length === 0
+          ) {
+            return;
+          }
+          lastWorkerDurMsRef.current = workerOut.durationMs;
+          const ctx = {
+            symbol: snapSym,
+            interval: snapIv,
+            mtfCandles: hasMtf ? mtfCandles : undefined,
+            theme: snapTheme,
+            lastBarConfirmed,
+          };
+          const curArr = candlesRef.current;
+          const curLast = curArr[curArr.length - 1];
+          const snapLast = candles[candles.length - 1];
+          const sameSnap =
+            curArr.length === candles.length &&
+            curArr[0]?.time === candles[0]?.time &&
+            curLast?.time === snapLast?.time &&
+            curLast?.close === snapLast?.close &&
+            curLast?.volume === snapLast?.volume;
+          if (sameSnap) {
+            for (const task of pineTasks) {
+              const res = workerOut.results.get(task.indicatorId);
+              if (res?.ok) {
+                primePineExecCache(
+                  task.code,
+                  curArr,
+                  task.inputOverrides,
+                  task.strategyOverrides,
+                  ctx,
+                  res
+                );
+              }
+            }
+          }
+          const latestPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+          if (!latestPane) return;
+          syncIndicatorsToChart(chart, curArr, latestPane.indicators, {
+            ...opts,
+            precomputedPine: workerOut.results,
+          });
+        });
+      },
+      [pane.id, resolveLastBarConfirmed, syncIndicatorsToChart]
+    );
+
     // Initialize chart instance once
     useEffect(() => {
       const container = containerRef.current;
@@ -3970,6 +4680,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               }
               candlesRef.current = merged;
               candleByTimeRef.current = new Map(merged.map((c) => [c.time, c]));
+              candleIndexByTimeRef.current.clear();
+              for (let ci = 0; ci < merged.length; ci += 1) {
+                candleIndexByTimeRef.current.set(merged[ci].time, ci);
+              }
               setSymbolCandles(
                 curPane.symbol,
                 merged,
@@ -3984,7 +4698,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               );
               const prevRange = chart.timeScale().getVisibleLogicalRange();
               mainSeriesRef.current?.setData(mapCandlesForStyle(merged, curPane.style) as never);
-              syncIndicatorsToChart(chart, merged, curPane.indicators);
+              syncIndicatorsAsync(chart, merged, curPane.indicators);
               if (prevRange) {
                 chart.timeScale().setVisibleLogicalRange({
                   from: prevRange.from + addedCount,
@@ -4065,6 +4779,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         strategyOverlayRef.current = null;
         indicatorValuesRef.current.clear();
         liveIndicatorStateRef.current.clear();
+        lastOverlayByIndRef.current.clear();
+        lastDrawingsByIndRef.current.clear();
+        lastTablesByIndRef.current.clear();
+        lastFillsByIndRef.current.clear();
         lastMainMarkersSigRef.current = '';
         indicatorPriceLinesRef.current = [];
         markersPluginRef.current = null;
@@ -4201,7 +4919,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           pendingIndSync = true;
           return;
         }
-        if (isPointerDownInChartRef.current) {
+        if (isPointerDownInChartRef.current || Date.now() - lastWheelZoomAtRef.current < 220) {
           pendingIndSync = true;
           if (indSyncTimer === null) {
             indSyncTimer = window.setTimeout(() => {
@@ -4226,10 +4944,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const pineTasks: PineWorkerScriptTask[] = [];
         const mtfCandles: Record<string, Candle[]> = {};
         const testingPeriod = useTradeStore.getState().strategyTestingPeriod;
+        let hasNonPineLive = false;
 
         for (const ind of curPane.indicators) {
           if (
             !ind.visible ||
+            ind.type === 'VOLUME' ||
             !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current)
           ) {
             continue;
@@ -4239,6 +4959,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               indicatorId: ind.id,
               code: BUILTIN_24H_VOLUME_PINE_CODE,
               inputOverrides: ind.pineInputs,
+              skipStrategyReport: true,
             });
           } else if (ind.type === 'PINE' && ind.pineCode) {
             const reqTfs = extractRequestedTimeframes(ind.pineCode, ind.pineInputs);
@@ -4261,7 +4982,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               code: ind.pineCode,
               inputOverrides: ind.pineInputs,
               strategyOverrides: hasTestBounds ? testBounds : undefined,
+              skipStrategyReport: true,
             });
+          } else {
+            hasNonPineLive = true;
           }
         }
 
@@ -4288,6 +5012,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         const snapIv = paneIntervalRef.current;
         const snapTheme = themeRef.current;
         const hasMtf = Object.keys(mtfCandles).length > 0;
+        const useDelta = !hasNonPineLive && liveIndicatorStateRef.current.size > 0;
 
         void runPineScriptsInWorker({
           paneId: pane.id,
@@ -4295,6 +5020,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           interval: snapIv,
           theme: snapTheme,
           lastBarConfirmed,
+          responseMode: useDelta ? 'delta' : 'full',
           candles: candlesSnap,
           mtfCandles: hasMtf ? mtfCandles : undefined,
           scripts: pineTasks,
@@ -4312,6 +5038,23 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           lastWorkerDurMsRef.current = workerOut.durationMs;
 
           const curArr = candlesRef.current;
+          const latestPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
+          if (!latestPane || !hasLiveNonVolumeIndicators(latestPane.indicators)) return;
+
+          if (workerOut.deltas.size > 0 && workerOut.results.size === 0) {
+            const patchedDelta = patchPineDeltasLive(
+              curArr,
+              latestPane.indicators,
+              workerOut.deltas
+            );
+            if (!patchedDelta) {
+              syncIndicatorsAsync(chartRef.current, curArr, latestPane.indicators, {
+                preserveLayout: true,
+              });
+            }
+            return;
+          }
+
           const curLast = curArr[curArr.length - 1];
           const sameSnap =
             curArr.length === snapLen &&
@@ -4348,8 +5091,6 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             }
           }
 
-          const latestPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
-          if (!latestPane || !hasLiveNonVolumeIndicators(latestPane.indicators)) return;
           const patched = patchIndicatorsLive(
             chartRef.current,
             curArr,
@@ -4359,7 +5100,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           if (!patched) {
             syncIndicatorsToChart(chartRef.current, curArr, latestPane.indicators, {
               preserveLayout: true,
-              precomputedPine: sameSnap ? workerOut.results : undefined,
+              precomputedPine: workerOut.results,
             });
           }
         });
@@ -4479,6 +5220,16 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
           candlesRef.current = candles;
           candleByTimeRef.current = new Map(candles.map((c) => [c.time, c]));
+          if (!canFastUpdate || candleIndexByTimeRef.current.size !== prevLen) {
+            candleIndexByTimeRef.current.clear();
+            for (let ci = 0; ci < candles.length; ci += 1) {
+              candleIndexByTimeRef.current.set(candles[ci].time, ci);
+            }
+          } else if (candles.length > prevLen) {
+            for (let ci = prevLen; ci < candles.length; ci += 1) {
+              candleIndexByTimeRef.current.set(candles[ci].time, ci);
+            }
+          }
           const last = candles[candles.length - 1] ?? null;
           const prev = candles[candles.length - 2] ?? null;
           const lastConfirmed = resolveLastBarConfirmed(
@@ -4536,7 +5287,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
 
           mainSeriesRef.current.setData(mapCandlesForStyle(candles, curStyle) as never);
-          syncIndicatorsToChart(activeChart, candles, curPane.indicators);
+          syncIndicatorsAsync(activeChart, candles, curPane.indicators);
 
           if (prevRange) {
             let shift = 0;
@@ -4569,6 +5320,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         setActiveExchange(meta.activeExchange ?? symbolInfo.exchange);
         candlesRef.current = candles;
         candleByTimeRef.current = new Map(candles.map((c) => [c.time, c]));
+        candleIndexByTimeRef.current.clear();
+        for (let ci = 0; ci < candles.length; ci += 1) {
+          candleIndexByTimeRef.current.set(candles[ci].time, ci);
+        }
         setSymbolCandles(
           pane.symbol,
           candles,
@@ -4624,7 +5379,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         paintOhlcDom(last);
         if (last) lastBarTimeRef.current = last.time;
 
-        syncIndicatorsToChart(activeChart, candles, curPane.indicators);
+        syncIndicatorsAsync(activeChart, candles, curPane.indicators);
         loadedSymbolIntervalRef.current = `${pane.symbol}:${pane.interval}`;
         lastLayoutKeyRef.current = `${useTradeStore.getState().activeLayoutId}:${useTradeStore.getState().layoutLoadVersion}`;
         const curPaneAfterLoad = useTradeStore.getState().panes.find((p) => p.id === pane.id) ?? curPane;
@@ -4730,6 +5485,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             arr[arr.length - 1] = liveCandle;
           } else {
             arr.push(liveCandle);
+            candleIndexByTimeRef.current.set(liveCandle.time, arr.length - 1);
             setPrevClose(last.close);
           }
           candleByTimeRef.current.set(liveCandle.time, liveCandle);
@@ -4809,7 +5565,23 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                 (a.interval === undefined || a.interval === pane.interval)
             );
             if (hasIndAlert) {
-              st.evaluateIndicatorAlertsForCandles(pane.symbol, pane.interval, arr, isBarClose);
+              void precomputePineEvalsForAlerts(
+                st.alerts,
+                pane.symbol,
+                pane.interval,
+                arr,
+                isBarClose
+              ).then((precomputed) => {
+                useTradeStore
+                  .getState()
+                  .evaluateIndicatorAlertsForCandles(
+                    pane.symbol,
+                    pane.interval,
+                    arr,
+                    isBarClose,
+                    precomputed
+                  );
+              });
             }
             const hasAutoBot = st.autoTradeBots.some(
               (b) => b.enabled && b.symbol === pane.symbol && b.interval === pane.interval
@@ -4824,6 +5596,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       return () => {
         cancelled = true;
         liveSyncJobSeqRef.current += 1;
+        syncSeqRef.current += 1;
         clearPineWorkerPane(pane.id);
         if (loadingTimer !== null) window.clearTimeout(loadingTimer);
         if (wsTimer !== null) window.clearTimeout(wsTimer);
@@ -4861,7 +5634,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       mainSeriesStyleRef.current = pane.style;
       series.setData(mapCandlesForStyle(candles, pane.style) as never);
       setSeriesInstance(series);
-      syncIndicatorsToChart(chart, candles, pane.indicators);
+      syncIndicatorsAsync(chart, candles, pane.indicators);
       if (prevRange) chart.timeScale().setVisibleLogicalRange(prevRange);
       if (!prevAutoScale && prevPriceRange) {
         applyPriceScaleState(chart, {
@@ -4880,8 +5653,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     useEffect(() => {
       const chart = chartRef.current;
       if (!chart || candlesRef.current.length === 0) return;
-      syncIndicatorsToChart(chart, candlesRef.current, pane.indicators);
-    }, [pane.indicators, oscillatorKey, syncIndicatorsToChart]);
+      syncIndicatorsAsync(chart, candlesRef.current, pane.indicators);
+    }, [pane.indicators, oscillatorKey, syncIndicatorsAsync]);
 
     // Re-sync strategy overlays when Strategy Tester testing period changes
     useEffect(() => {
@@ -4896,8 +5669,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           (ind.type === 'PINE' && Boolean(ind.pineCode && parsePineHeader(ind.pineCode).isStrategy))
       );
       if (!hasStrategy) return;
-      syncIndicatorsToChart(chart, candlesRef.current, paneIndicatorsRef.current);
-    }, [strategyTestingPeriod, syncIndicatorsToChart]);
+      syncIndicatorsAsync(chart, candlesRef.current, paneIndicatorsRef.current);
+    }, [strategyTestingPeriod, syncIndicatorsAsync]);
 
     // Prefetch multi-timeframe candles requested by active Pine indicators (request.security)
     useEffect(() => {
@@ -4943,7 +5716,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               );
               const chart = chartRef.current;
               if (chart && candlesRef.current.length > 0) {
-                syncIndicatorsToChart(chart, candlesRef.current, paneIndicatorsRef.current);
+                syncIndicatorsAsync(chart, candlesRef.current, paneIndicatorsRef.current);
               }
             }
           })
@@ -4954,13 +5727,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       if (loadedFromRegistry) {
         const chart = chartRef.current;
         if (chart && candlesRef.current.length > 0) {
-          syncIndicatorsToChart(chart, candlesRef.current, paneIndicatorsRef.current);
+          syncIndicatorsAsync(chart, candlesRef.current, paneIndicatorsRef.current);
         }
       }
       return () => {
         cancelled = true;
       };
-    }, [pane.symbol, pane.interval, pane.indicators, syncIndicatorsToChart]);
+    }, [pane.symbol, pane.interval, pane.indicators, syncIndicatorsAsync]);
 
     // Sync extended historical candles (e.g., from Strategy Tester "Load history") into this pane
     useEffect(() => {
@@ -4985,13 +5758,17 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
           candlesRef.current = merged;
           candleByTimeRef.current = new Map(merged.map((c) => [c.time, c]));
+          candleIndexByTimeRef.current.clear();
+          for (let ci = 0; ci < merged.length; ci += 1) {
+            candleIndexByTimeRef.current.set(merged[ci].time, ci);
+          }
 
           const activeChart = chartRef.current;
           const curPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
           if (activeChart && curPane && mainSeriesRef.current) {
             const prevRange = activeChart.timeScale().getVisibleLogicalRange();
             mainSeriesRef.current.setData(mapCandlesForStyle(merged, curPane.style) as never);
-            syncIndicatorsToChart(activeChart, merged, curPane.indicators);
+            syncIndicatorsAsync(activeChart, merged, curPane.indicators);
             if (prevRange) {
               activeChart.timeScale().setVisibleLogicalRange({
                 from: prevRange.from + shift,
@@ -5014,12 +5791,12 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           if (activeChart && candlesRef.current.length > 0) {
             const curPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
             if (curPane) {
-              syncIndicatorsToChart(activeChart, candlesRef.current, curPane.indicators);
+              syncIndicatorsAsync(activeChart, candlesRef.current, curPane.indicators);
             }
           }
         }
       });
-    }, [pane.id, pane.symbol, pane.interval, syncIndicatorsToChart]);
+    }, [pane.id, pane.symbol, pane.interval, syncIndicatorsAsync]);
 
     const applyRangeShortcut = (label: string, seconds: number | 'all') => {
       setActiveRange(label);
@@ -5277,7 +6054,11 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     type="button"
                     className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-[var(--tv-bg-hover)]"
                     onClick={() => {
-                      openAlertModal(lastCandleRef.current?.close ?? liveTickerPrice ?? null, {
+                      openAlertModal(
+                        lastCandleRef.current?.close ??
+                          useTradeStore.getState().tickers[pane.symbol]?.price ??
+                          null,
+                        {
                         symbol: pane.symbol,
                         interval: pane.interval,
                         sourcePaneId: pane.id,
@@ -5429,7 +6210,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             isPointerDownInChartRef.current = true;
           }}
           onDoubleClick={() => window.requestAnimationFrame(syncAutoScaleFromChart)}
-          onWheel={() => window.requestAnimationFrame(syncAutoScaleFromChart)}
+          onWheel={() => {
+            lastWheelZoomAtRef.current = Date.now();
+            window.requestAnimationFrame(syncAutoScaleFromChart);
+          }}
         >
           <div ref={containerRef} className="h-full w-full" />
 

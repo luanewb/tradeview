@@ -71,6 +71,7 @@ import {
   type PineAlertConditionOutput,
   type PineStrategyEvent,
 } from './pineEngine';
+import { runPineEvalInWorker, type PineEvalResult } from './pineWorkerClient';
 
 const BUILTIN_STRATEGY_TYPES = new Set([
   'STRAT_MA_CROSS',
@@ -251,6 +252,7 @@ export function computeIndicatorEvaluation(
     interval?: string;
     mtfCandles?: Record<string, Candle[]>;
     lastBarConfirmed?: boolean;
+    precomputedEval?: PineEvalResult;
   }
 ): IndicatorEvaluation {
   const plots: AlertPlotOption[] = [];
@@ -290,16 +292,40 @@ export function computeIndicatorEvaluation(
   };
 
   if (ind.type === 'PINE' && ind.pineCode) {
-    let execContext = effectiveContext;
-    if (effectiveContext?.symbol && !effectiveContext.mtfCandles) {
+    if (context?.precomputedEval) {
+      const ev = context.precomputedEval;
+      if (ev.ok) {
+        ev.plots.forEach((pl, idx) => {
+          pushPlot(`plot_${idx}`, pl.title || `Plot ${idx + 1}`, pl.tail);
+        });
+        strategyEvents.push(...ev.strategyEvents);
+        alertConditions = ev.alertConditions;
+        alertCalls = ev.alertCalls;
+      }
+      return { plots, plotMaps, strategyEvents, alertConditions, alertCalls, patternEvents };
+    }
+    let execContext: {
+      symbol?: string;
+      interval?: string;
+      mtfCandles?: Record<string, Candle[]>;
+      lastBarConfirmed?: boolean;
+      skipStrategyReport?: boolean;
+    } = {
+      symbol: effectiveContext?.symbol,
+      interval: effectiveContext?.interval,
+      mtfCandles: effectiveContext?.mtfCandles,
+      lastBarConfirmed: effectiveContext?.lastBarConfirmed,
+      skipStrategyReport: true,
+    };
+    if (execContext.symbol && !execContext.mtfCandles) {
       const reqTfs = extractRequestedTimeframes(ind.pineCode, ind.pineInputs);
       const mtfCandles: Record<string, Candle[]> = {};
       for (const tf of reqTfs) {
-        const cached = getSymbolCandles(effectiveContext.symbol, tf as Interval)?.candles;
+        const cached = getSymbolCandles(execContext.symbol, tf as Interval)?.candles;
         if (cached && cached.length > 0) mtfCandles[tf] = cached;
       }
       if (Object.keys(mtfCandles).length > 0) {
-        execContext = { ...effectiveContext, mtfCandles };
+        execContext = { ...execContext, mtfCandles };
       }
     }
     const res = executePineScript(ind.pineCode, candles, ind.pineInputs, undefined, execContext);
@@ -517,12 +543,26 @@ export function computeIndicatorEvaluation(
       break;
     }
     case 'VOL_24H': {
+      if (context?.precomputedEval) {
+        if (context.precomputedEval.ok) {
+          context.precomputedEval.plots.forEach((pl, idx) => {
+            pushPlot(`plot_${idx}`, pl.title || '24H Volume', pl.tail);
+          });
+        }
+        break;
+      }
       const res = executePineScript(
         BUILTIN_24H_VOLUME_PINE_CODE,
         candles,
         ind.pineInputs,
         undefined,
-        effectiveContext
+        {
+          symbol: effectiveContext?.symbol,
+          interval: effectiveContext?.interval,
+          mtfCandles: effectiveContext?.mtfCandles,
+          lastBarConfirmed: effectiveContext?.lastBarConfirmed,
+          skipStrategyReport: true,
+        }
       );
       if (res.ok) {
         res.plots.forEach((pl, idx) => {
@@ -1020,11 +1060,77 @@ export function seedIndicatorAlertState(
   return { lastTriggeredBarTime: prevTime };
 }
 
+export async function precomputePineEvalsForAlerts(
+  alerts: PriceAlert[],
+  symbol: string,
+  interval: Interval,
+  candles: Candle[],
+  isBarClose: boolean
+): Promise<Map<string, PineEvalResult> | undefined> {
+  if (candles.length < 2) return undefined;
+  const upperSym = symbol.toUpperCase();
+  const scripts: {
+    indicatorId: string;
+    code: string;
+    inputOverrides?: Record<string, number | boolean | string>;
+    skipStrategyReport: boolean;
+  }[] = [];
+  const mtfCandles: Record<string, Candle[]> = {};
+  for (const a of alerts) {
+    if (
+      !a.active ||
+      a.symbol !== upperSym ||
+      !a.indicatorSnapshot ||
+      (a.interval !== undefined && a.interval !== interval)
+    ) {
+      continue;
+    }
+    const freq = a.frequency ?? 'once_per_bar';
+    if (freq === 'once_per_bar_close' && !isBarClose) continue;
+    const ind = a.indicatorSnapshot;
+    const code =
+      ind.type === 'PINE' && ind.pineCode
+        ? ind.pineCode
+        : ind.type === 'VOL_24H'
+        ? BUILTIN_24H_VOLUME_PINE_CODE
+        : '';
+    if (!code) continue;
+    const reqTfs = extractRequestedTimeframes(code, ind.pineInputs);
+    for (const tf of reqTfs) {
+      if (mtfCandles[tf]) continue;
+      const cached = getSymbolCandles(upperSym, tf as Interval)?.candles;
+      if (cached && cached.length > 0) mtfCandles[tf] = cached;
+    }
+    scripts.push({
+      indicatorId: a.id,
+      code,
+      inputOverrides: ind.pineInputs,
+      skipStrategyReport: true,
+    });
+  }
+  if (scripts.length === 0) return undefined;
+  const lastBarConfirmed = isBarClose
+    ? false
+    : getSymbolCandles(upperSym, interval)?.lastBarConfirmed ??
+      estimateLastBarConfirmed(candles, interval);
+  const evals = await runPineEvalInWorker({
+    scope: 'alerts',
+    symbol: upperSym,
+    interval,
+    lastBarConfirmed,
+    candles,
+    mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
+    scripts,
+  });
+  return evals ?? undefined;
+}
+
 export function evaluateIndicatorAlertOnCandles(
   alert: PriceAlert,
   candles: Candle[],
   isBarClose: boolean,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  precomputedEval?: PineEvalResult
 ): EvaluatedAlertTrigger[] {
   if (!alert.active || !alert.indicatorSnapshot || candles.length < 2) return [];
   if (alert.expiration && nowMs >= alert.expiration) return [];
@@ -1060,6 +1166,7 @@ export function evaluateIndicatorAlertOnCandles(
     symbol: alert.symbol,
     interval: alert.interval,
     lastBarConfirmed,
+    precomputedEval,
   });
   const mode = alert.indicatorMode ?? 'plot_condition';
   const plotValues = evalRes.plots.map((pl) => evalRes.plotMaps.get(pl.key)?.get(evalBar.time) ?? NaN);

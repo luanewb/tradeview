@@ -66,6 +66,52 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
     this.requestUpdate?.();
   }
 
+  patchTail(
+    tail: LineBreakPoint[],
+    candleIndexByTime: Map<number, number>,
+    opts?: { removedLast?: boolean }
+  ): boolean {
+    if (opts?.removedLast) {
+      if (this.segments.length === 0) return true;
+      const lastSeg = this.segments[this.segments.length - 1];
+      if (lastSeg.length > 0) {
+        lastSeg.pop();
+        if (lastSeg.length === 0) this.segments.pop();
+        this.requestUpdate?.();
+      }
+      return true;
+    }
+    if (tail.length === 0) return true;
+    let dirty = false;
+    for (let i = 0; i < tail.length; i++) {
+      const pt = tail[i];
+      const lastSeg = this.segments.length > 0 ? this.segments[this.segments.length - 1] : undefined;
+      const lastPt = lastSeg && lastSeg.length > 0 ? lastSeg[lastSeg.length - 1] : undefined;
+      if (lastPt && lastPt.time === pt.time) {
+        if (lastPt.value !== pt.value || lastPt.color !== pt.color) {
+          lastPt.value = pt.value;
+          lastPt.color = pt.color;
+          dirty = true;
+        }
+      } else if (!lastPt || pt.time > lastPt.time) {
+        const prevIdx = lastPt ? candleIndexByTime.get(lastPt.time) : undefined;
+        const curIdx = candleIndexByTime.get(pt.time);
+        if (lastSeg && prevIdx !== undefined && curIdx !== undefined && curIdx - prevIdx === 1) {
+          lastSeg.push({ time: pt.time, value: pt.value, color: pt.color });
+        } else {
+          this.segments.push([{ time: pt.time, value: pt.value, color: pt.color }]);
+        }
+        dirty = true;
+      } else {
+        return false;
+      }
+    }
+    if (dirty) {
+      this.requestUpdate?.();
+    }
+    return true;
+  }
+
   paneViews(): readonly IPrimitivePaneView[] {
     return [this.paneView];
   }

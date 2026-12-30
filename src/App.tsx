@@ -74,6 +74,7 @@ import {
 } from './utils/activeCandlesRegistry';
 import { getMt5BridgeStatus } from './services/marketData';
 import { isIndicatorOrStrategyAlert } from './utils/alerts';
+import { precomputePineEvalsForAlerts } from './utils/indicatorAlerts';
 import { copyTextToClipboard, createAndSaveSnapshot } from './utils/chartSnapshot';
 import { decodeLayoutFromHash, getLayoutIdFromUrl, syncLayoutIdInUrl } from './utils/layoutShare';
 import { initAudioUnlock } from './utils/sound';
@@ -392,7 +393,14 @@ export const App: React.FC = () => {
         const now = Date.now();
         if (isBarClose || isClosed || now - lastEval >= 2000) {
           lastEval = now;
-          useTradeStore.getState().evaluateIndicatorAlertsForCandles(sym, tf, candles, isBarClose);
+          const stBg = useTradeStore.getState();
+          void precomputePineEvalsForAlerts(stBg.alerts, sym, tf, candles, isBarClose).then(
+            (precomputed) => {
+              useTradeStore
+                .getState()
+                .evaluateIndicatorAlertsForCandles(sym, tf, candles, isBarClose, precomputed);
+            }
+          );
           void evaluateAndExecuteAutoTradeBots(sym, tf, candles, isBarClose);
         }
       });
