@@ -1,0 +1,200 @@
+//@version=5
+
+//┌───── •••• ─────┐//
+//   TradeChartist  //
+//└───── •••• ─────┘//
+
+strategy(shorttitle='BB Breakout BTC', title='BB Breakout BTC', overlay=true, pyramiding=1, currency=currency.NONE, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=100)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 1. CHỌN CẤU HÌNH TỐI ƯU (PRESET SELECTION)
+// ═════════════════════════════════════════════════════════════════════════════
+preset = input.string('1. Max Profit (+182,413% | 18.25M USDT)', title='Chọn Cấu Hình (Preset)', options=['1. Max Profit (+182,413% | 18.25M USDT)', '2. Can Bang / Winrate Cao (+132,793% | 13.29M USDT)', '3. Thuan Tin Hieu Nen Dong (+113,510% | 11.36M USDT)', '4. Drawdown Thap Nhat (+102,714% | 10.28M USDT)', '5. Thong So Goc Cu (+28,118% | 2.82M USDT)', '6. Tuy Chinh Thu Cong (Custom)'], group='⚙️ CHỌN CẤU HÌNH (PRESET)')
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 2. CÀI ĐẶT THỦ CÔNG (CHỈ DÙNG KHI CHỌN "6. Tuy Chinh Thu Cong (Custom)")
+// ═════════════════════════════════════════════════════════════════════════════
+src = input.source(close, title='Source', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+manualLength = input.int(35, minval=1, title='SMA length', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+manualMult = input.float(0.58, minval=0.236, maxval=2, title='Standard Deviation', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+manualStopLoss = input.float(15.0, minval=0.1, title='Stop Loss / BB Width %', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+manualUpperBreak = input.float(10.0, minval=0.1, title='Upper Break %', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+manualLowerBreak = input.float(10.2, minval=0.1, title='Lower Break %', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+manualEnableTrailing = input.bool(true, title='Enable Trailing Profit', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+manualTrailingProfit = input.float(70.0, minval=0.1, title='Trailing Profit %', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+manualTrailingDist = input.float(16.0, minval=0.1, title='Trailing Distance %', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+enableTakeProfit = input.bool(false, title='Enable Take Profit', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+takeProfitPercent = input.float(30.0, minval=0.1, title='Take Profit %', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+useCandleStopLoss = input.bool(false, title='Use Candle High/Low for Stop Loss', group='🛠️ CÀI ĐẶT THỦ CÔNG (CUSTOM)')
+
+Show = input.string('Both', options=['Longs Only', 'Shorts Only', 'Both'], title='Trade Type', group='Cài Đặt Chung')
+CC = input.bool(true, 'Color Bars', group='Cài Đặt Chung')
+
+// Backtest time range
+FromMonth = input.int(defval=8, title='From Month', minval=1, maxval=12, group='Khung Thời Gian Backtest')
+FromDay = input.int(defval=17, title='From Day', minval=1, maxval=31, group='Khung Thời Gian Backtest')
+FromYear = input.int(defval=2017, title='From Year', minval=1945, group='Khung Thời Gian Backtest')
+ToMonth = input.int(defval=1, title='To Month', minval=1, maxval=12, group='Khung Thời Gian Backtest')
+ToDay = input.int(defval=1, title='To Day', minval=1, maxval=31, group='Khung Thời Gian Backtest')
+ToYear = input.int(defval=9999, title='To Year', minval=2010, group='Khung Thời Gian Backtest')
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 3. ÁNH XẠ THÔNG SỐ PRESET & TÍNH BOLLINGER BANDS
+// ═════════════════════════════════════════════════════════════════════════════
+isP1 = preset == '1. Max Profit (+182,413% | 18.25M USDT)'
+isP2 = preset == '2. Can Bang / Winrate Cao (+132,793% | 13.29M USDT)'
+isP3 = preset == '3. Thuan Tin Hieu Nen Dong (+113,510% | 11.36M USDT)'
+isP4 = preset == '4. Drawdown Thap Nhat (+102,714% | 10.28M USDT)'
+isP5 = preset == '5. Thong So Goc Cu (+28,118% | 2.82M USDT)'
+
+currentLength         = isP1 ? 35    : isP2 or isP3 ? 42    : isP4 ? 48     : isP5 ? 38   : manualLength
+mult                  = isP1 ? 0.58  : isP2 or isP3 ? 0.564 : isP4 ? 0.2605 : isP5 ? 0.50 : manualMult
+stopLossPercent       = isP1 ? 15.0  : isP2 or isP3 ? 9.5   : isP4 ? 4.15   : isP5 ? 24.0 : manualStopLoss
+upperBreakPercent     = isP1 ? 10.0  : isP2 or isP3 ? 5.5   : isP4 ? 3.65   : isP5 ? 12.0 : manualUpperBreak
+lowerBreakPercent     = isP1 or isP2 or isP3 ? 10.2         : isP4 ? 7.31   : isP5 ? 10.0 : manualLowerBreak
+enableTrailingProfit  = isP1 or isP2 ? true : isP3 or isP4 or isP5 ? false  : manualEnableTrailing
+trailingProfitPercent = isP1 ? 70.0  : isP2 or isP3 ? 68.5  : isP4 or isP5 ? 10.0 : manualTrailingProfit
+trailingDistance      = isP1 ? 16.0  : isP2 or isP3 ? 32.5  : isP4 or isP5 ? 5.0  : manualTrailingDist
+
+basis = ta.sma(src, currentLength)
+dev   = mult * ta.stdev(src, currentLength)
+upper = basis + dev
+lower = basis - dev
+
+// Conditions for Long and Short
+long  = src > upper
+short = src < lower
+
+L1 = ta.barssince(long)
+S1 = ta.barssince(short)
+
+isBullTrend = L1 < S1
+isBearTrend = S1 < L1
+
+longSignal  = isBullTrend and not isBullTrend[1]
+shortSignal = isBearTrend and not isBearTrend[1]
+
+// Filter conditions
+stopLossCondition   = (upper - lower) / basis * 100 > stopLossPercent
+upperBreakCondition = (close - open) / open * 100 <= upperBreakPercent
+lowerBreakCondition = (open - close) / open * 100 <= lowerBreakPercent
+
+validLongSignal  = longSignal and upperBreakCondition
+validShortSignal = shortSignal and lowerBreakCondition
+
+// Plots, Fills & Barcolor
+UPPER_COL   = color.new(#ff0000, 75)
+LOWER_COL   = color.new(#008000, 75)
+TOP_FILL    = color.new(color.teal, 85)
+BOTTOM_FILL = color.new(color.orange, 85)
+TBL_BG      = color.new(color.black, 20)
+TBL_HDR_BG  = color.new(color.blue, 60)
+
+p1 = plot(upper, color=UPPER_COL, title='Upper Band')
+p2 = plot(lower, color=LOWER_COL, title='Lower Band')
+p  = plot(basis, color=isBullTrend ? #008000 : isBearTrend ? #ff0000 : na, linewidth=2, editable=false, title='Basis')
+fill(p, p1, color=TOP_FILL, title='Top Fill')
+fill(p, p2, color=BOTTOM_FILL, title='Bottom Fill')
+
+barcolor(CC ? (long ? #8ceb07 : short ? #ff0000 : src > basis ? color.green : src < basis ? color.red : na) : na, editable=false, title='Color Bars')
+
+// Trade window & direction permissions
+allowLong  = Show != 'Shorts Only'
+allowShort = Show != 'Longs Only'
+inWindow   = time >= timestamp(FromYear, FromMonth, FromDay, 0, 0) and time <= timestamp(ToYear, ToMonth, ToDay, 23, 59)
+
+// Variables for tracking highest/lowest price since entry
+var float highestHigh = na
+var float lowestLow = na
+var float longTrailingStop = na
+var float shortTrailingStop = na
+var bool longTrailingActive = false
+var bool shortTrailingActive = false
+
+// Reset variables only when position closes or stale trackers exist
+if strategy.position_size == 0 and (strategy.position_size[1] != 0 or not na(highestHigh) or not na(lowestLow))
+    highestHigh := na
+    lowestLow := na
+    longTrailingStop := na
+    shortTrailingStop := na
+    longTrailingActive := false
+    shortTrailingActive := false
+
+if inWindow
+    // Entry logic
+    if not stopLossCondition
+        if allowLong and validLongSignal
+            strategy.close_all()
+            strategy.entry('Long', direction=strategy.long)
+            highestHigh := high
+            longTrailingStop := na
+            longTrailingActive := false
+            if useCandleStopLoss
+                strategy.exit('Long SL', 'Long', stop=low)
+
+        if allowShort and validShortSignal
+            strategy.close_all()
+            strategy.entry('Short', direction=strategy.short)
+            lowestLow := low
+            shortTrailingStop := na
+            shortTrailingActive := false
+            if useCandleStopLoss
+                strategy.exit('Short SL', 'Short', stop=high)
+
+    // Signal-based exit
+    if allowLong and shortSignal and strategy.position_size > 0
+        strategy.close('Long', comment='Signal Exit Long')
+
+    if allowShort and longSignal and strategy.position_size < 0
+        strategy.close('Short', comment='Signal Exit Short')
+
+    // Trailing stop & Take Profit logic
+    if enableTrailingProfit or enableTakeProfit
+        if strategy.position_size > 0
+            currentProfit = (close / strategy.position_avg_price - 1) * 100
+            if enableTrailingProfit
+                highestHigh := na(highestHigh) ? high : math.max(high, highestHigh)
+                if currentProfit >= trailingProfitPercent
+                    longTrailingActive := true
+                if longTrailingActive
+                    newTrailingStop = highestHigh * (1 - trailingDistance / 100)
+                    if na(longTrailingStop) or newTrailingStop > longTrailingStop
+                        longTrailingStop := newTrailingStop
+                    if close < longTrailingStop
+                        strategy.close('Long', comment='Trailing Stop')
+            if enableTakeProfit and currentProfit >= takeProfitPercent
+                strategy.close('Long', comment='Take Profit')
+
+        else if strategy.position_size < 0
+            currentProfit = (strategy.position_avg_price / close - 1) * 100
+            if enableTrailingProfit
+                lowestLow := na(lowestLow) ? low : math.min(low, lowestLow)
+                if currentProfit >= trailingProfitPercent
+                    shortTrailingActive := true
+                if shortTrailingActive
+                    newTrailingStop = lowestLow * (1 + trailingDistance / 100)
+                    if na(shortTrailingStop) or newTrailingStop < shortTrailingStop
+                        shortTrailingStop := newTrailingStop
+                    if close > shortTrailingStop
+                        strategy.close('Short', comment='Trailing Stop')
+            if enableTakeProfit and currentProfit >= takeProfitPercent
+                strategy.close('Short', comment='Take Profit')
+
+// Visualization for trailing stops & signals
+plot(strategy.position_size > 0 and longTrailingActive ? longTrailingStop : na, color=color.purple, linewidth=2, style=plot.style_linebr, title="Long Trailing Stop")
+plot(strategy.position_size < 0 and shortTrailingActive ? shortTrailingStop : na, color=color.orange, linewidth=2, style=plot.style_linebr, title="Short Trailing Stop")
+
+plotshape(series=validLongSignal, title="Long Signal", location=location.belowbar, color=color.green, style=shape.labelup, text="BUY", textcolor=color.white)
+plotshape(series=validShortSignal, title="Short Signal", location=location.abovebar, color=color.red, style=shape.labeldown, text="SELL", textcolor=color.white)
+
+// Bảng thông tin hiển thị Preset đang chọn (chỉ vẽ 1 lần)
+var table infoTable = table.new(position=position.top_right, columns=2, rows=4, bgcolor=TBL_BG, border_color=color.gray, border_width=1)
+if barstate.isfirst
+    table.cell(infoTable, 0, 0, "Cấu Hình (Preset):", bgcolor=TBL_HDR_BG, text_color=color.white, text_size=size.small)
+    table.cell(infoTable, 1, 0, preset, bgcolor=TBL_HDR_BG, text_color=color.yellow, text_size=size.small)
+    table.cell(infoTable, 0, 1, "Thông Số BB:", text_color=color.white, text_size=size.small)
+    table.cell(infoTable, 1, 1, "SMA " + str.tostring(currentLength) + " | Dev " + str.tostring(mult), text_color=color.white, text_size=size.small)
+    table.cell(infoTable, 0, 2, "Bộ Lọc (Width/Break):", text_color=color.white, text_size=size.small)
+    table.cell(infoTable, 1, 2, str.tostring(stopLossPercent) + "% | Up " + str.tostring(upperBreakPercent) + "% | Low " + str.tostring(lowerBreakPercent) + "%", text_color=color.white, text_size=size.small)
+    table.cell(infoTable, 0, 3, "Trailing Stop:", text_color=color.white, text_size=size.small)
+    table.cell(infoTable, 1, 3, enableTrailingProfit ? ("BẬT (" + str.tostring(trailingProfitPercent) + "% / " + str.tostring(trailingDistance) + "%)") : "TẮT", text_color=enableTrailingProfit ? color.green : color.red, text_size=size.small)
