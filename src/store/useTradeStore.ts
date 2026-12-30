@@ -10,13 +10,18 @@ import {
   isOscillatorIndicator,
 } from '../constants/defaults';
 import { PINE_TEMPLATES } from '../constants/pineTemplates';
-import { extractDrawingStyleDefaults, resolveDrawingStyle } from '../constants/drawingTools';
+import {
+  extractDrawingStyleDefaults,
+  isSyncedOrderPositionDrawing,
+  resolveDrawingStyle,
+} from '../constants/drawingTools';
 import { getSymbolInfo, mergePersistedCustomSymbols, resolveUserSymbolInput } from '../constants/markets';
 import {
   claimAlertTriggerOnServer,
   runWithRemoteSnapshotGuard,
   type AlertSyncData,
   type IndicatorSyncData,
+  type PositionDrawingSyncData,
   type RightPanelSyncData,
   type WatchlistSyncData,
 } from '../services/accountSync';
@@ -149,6 +154,12 @@ const WATCHLIST_SYNC_STORAGE_KEY = 'tradeview-watchlist-sync-v1';
 const ALERT_SYNC_STORAGE_KEY = 'tradeview-alert-sync-v1';
 const INDICATOR_SYNC_STORAGE_KEY = 'tradeview-indicator-sync-v1';
 const RIGHT_PANEL_SYNC_STORAGE_KEY = 'tradeview-right-panel-sync-v1';
+const POSITION_DRAWING_SYNC_STORAGE_KEY = 'tradeview-position-drawing-sync-v1';
+
+function nextPositionDrawingsUpdatedAt(current: number): number {
+  const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
+  return Math.max(Date.now(), safe + 1);
+}
 
 function nextRightPanelUpdatedAt(current: number): number {
   const safe = typeof current === 'number' && Number.isFinite(current) ? current : 0;
@@ -644,6 +655,84 @@ function cloneDrawings(drawings: DrawingObject[]): DrawingObject[] {
   }));
 }
 
+function extractSyncedOrderPositionDrawings(drawings: DrawingObject[]): DrawingObject[] {
+  if (!Array.isArray(drawings) || drawings.length === 0) return [];
+  return cloneDrawings(drawings.filter(isSyncedOrderPositionDrawing)).map((d) => ({
+    ...d,
+    fromFilledOrder: true,
+  }));
+}
+
+function pricesMatchClose(a: number, b: number): boolean {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
+  return Math.abs(a - b) <= Math.max(1e-9, Math.abs(a) * 1e-7);
+}
+
+function dedupeSyncedOrderPositionDrawings(lists: DrawingObject[][]): DrawingObject[] {
+  const out: DrawingObject[] = [];
+  const seenIds = new Set<string>();
+  const seenLinkedIds = new Set<string>();
+
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      if (!isSyncedOrderPositionDrawing(raw)) continue;
+      if (raw.id && seenIds.has(raw.id)) continue;
+      if (raw.linkedPositionId && seenLinkedIds.has(raw.linkedPositionId)) continue;
+
+      if (raw.points && raw.points.length >= 3) {
+        const sym = raw.symbol.toUpperCase();
+        const entry = raw.points[0].price;
+        const tp = raw.points[1].price;
+        const sl = raw.points[2].price;
+        const isDup = out.some(
+          (existing) =>
+            existing.symbol.toUpperCase() === sym &&
+            existing.tool === raw.tool &&
+            existing.points.length >= 3 &&
+            pricesMatchClose(existing.points[0].price, entry) &&
+            pricesMatchClose(existing.points[1].price, tp) &&
+            pricesMatchClose(existing.points[2].price, sl)
+        );
+        if (isDup) continue;
+      }
+
+      if (raw.id) seenIds.add(raw.id);
+      if (raw.linkedPositionId) seenLinkedIds.add(raw.linkedPositionId);
+      const cloned = cloneDrawings([raw])[0];
+      cloned.fromFilledOrder = true;
+      out.push(cloned);
+    }
+  }
+
+  return out;
+}
+
+function replaceSyncedOrderPositionDrawingsInList(
+  drawings: DrawingObject[],
+  syncedPositionDrawings: DrawingObject[]
+): DrawingObject[] {
+  const manual = Array.isArray(drawings)
+    ? drawings.filter((d) => !isSyncedOrderPositionDrawing(d))
+    : [];
+  if (syncedPositionDrawings.length === 0) return manual;
+  return [
+    ...manual,
+    ...cloneDrawings(syncedPositionDrawings).map((d) => ({ ...d, fromFilledOrder: true })),
+  ];
+}
+
+function haveSyncedOrderPositionDrawingsChanged(
+  prev: DrawingObject[],
+  next: DrawingObject[]
+): boolean {
+  const prevSynced = prev.filter(isSyncedOrderPositionDrawing);
+  const nextSynced = next.filter(isSyncedOrderPositionDrawing);
+  if (prevSynced.length !== nextSynced.length) return true;
+  if (prevSynced.length === 0) return false;
+  return JSON.stringify(prevSynced) !== JSON.stringify(nextSynced);
+}
+
 function createDefaultSavedLayout(seed?: {
   layout?: LayoutMode;
   syncCrosshair?: boolean;
@@ -678,31 +767,57 @@ function withLayoutSync(state: TradeStore, patch: Partial<TradeStore>): Partial<
   const nextActivePaneId = patch.activePaneId ?? state.activePaneId;
   const nextPanes = patch.panes ?? state.panes;
   const nextDrawings = patch.drawings ?? state.drawings;
+  const orderPosChanged =
+    patch.drawings !== undefined &&
+    haveSyncedOrderPositionDrawingsChanged(state.drawings, patch.drawings);
+  const nextSyncedPos = orderPosChanged
+    ? extractSyncedOrderPositionDrawings(patch.drawings!)
+    : null;
+  const posMeta = orderPosChanged
+    ? { positionDrawingsUpdatedAt: nextPositionDrawingsUpdatedAt(state.positionDrawingsUpdatedAt) }
+    : {};
 
   if (state.layoutAutosave) {
     const now = Date.now();
     return {
       ...patch,
+      ...posMeta,
       layoutHasUnsavedChanges: false,
-      savedLayouts: state.savedLayouts.map((entry) =>
-        entry.id === state.activeLayoutId
-          ? {
-              ...entry,
-              layout: nextLayout,
-              syncCrosshair: nextSyncCrosshair,
-              activePaneId: nextActivePaneId,
-              panes: clonePanes(nextPanes),
-              drawings: cloneDrawings(nextDrawings),
-              updatedAt: now,
-            }
-          : entry
-      ),
+      savedLayouts: state.savedLayouts.map((entry) => {
+        if (entry.id === state.activeLayoutId) {
+          return {
+            ...entry,
+            layout: nextLayout,
+            syncCrosshair: nextSyncCrosshair,
+            activePaneId: nextActivePaneId,
+            panes: clonePanes(nextPanes),
+            drawings: cloneDrawings(nextDrawings),
+            updatedAt: now,
+          };
+        }
+        if (orderPosChanged && nextSyncedPos) {
+          return {
+            ...entry,
+            drawings: replaceSyncedOrderPositionDrawingsInList(entry.drawings, nextSyncedPos),
+          };
+        }
+        return entry;
+      }),
     };
   }
 
   return {
     ...patch,
+    ...posMeta,
     layoutHasUnsavedChanges: true,
+    ...(orderPosChanged && nextSyncedPos
+      ? {
+          savedLayouts: state.savedLayouts.map((entry) => ({
+            ...entry,
+            drawings: replaceSyncedOrderPositionDrawingsInList(entry.drawings, nextSyncedPos),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -820,6 +935,7 @@ interface TradeStore {
   drawingToolDefaults: Partial<Record<FavoriteDrawingTool, DrawingToolStyleDefaults>>;
   drawingToolbarPos: { x: number; y: number } | null;
   drawings: DrawingObject[];
+  positionDrawingsUpdatedAt: number;
   selectedDrawingId: string | null;
   undoStack: DrawingObject[][];
   redoStack: DrawingObject[][];
@@ -1072,6 +1188,10 @@ interface TradeStore {
     incoming: Partial<RightPanelSyncData>,
     options?: { force?: boolean }
   ) => boolean;
+  syncPositionDrawingsFromRemote: (
+    incoming: Partial<PositionDrawingSyncData>,
+    options?: { force?: boolean }
+  ) => boolean;
   setTelegramConfig: (patch: Partial<TelegramConfig>) => void;
   evaluateIndicatorAlertsForCandles: (
     symbol: string,
@@ -1124,6 +1244,11 @@ interface TradeStore {
     entryTime?: number;
     stepSec?: number;
   }) => string;
+  unlinkClosedBinancePositionDrawings: (
+    symbol: string,
+    binanceSymbol: string,
+    activePositionKeys: string[]
+  ) => void;
   resetPaperAccount: () => void;
   processPriceTick: (symbol: string, price: number) => void;
   hydrateFromAccountSnapshot: (
@@ -1166,6 +1291,7 @@ export function extractPersistedTradeSnapshot(state: TradeStore): Record<string,
     drawingToolDefaults: state.drawingToolDefaults,
     drawingToolbarPos: state.drawingToolbarPos,
     drawings: state.drawings,
+    positionDrawingsUpdatedAt: state.positionDrawingsUpdatedAt,
     watchlists: state.watchlists,
     activeWatchlistId: state.activeWatchlistId,
     showWatchlistChg: state.showWatchlistChg,
@@ -1397,6 +1523,57 @@ function normalizePersistedSnapshot(
   }
   merged.panes = clonePanes(merged.panes);
   merged.drawings = normalizeMt5CalendarDrawings(merged.drawings ?? [], merged.panes ?? []);
+  merged.positionDrawingsUpdatedAt =
+    typeof persisted.positionDrawingsUpdatedAt === 'number' &&
+    Number.isFinite(persisted.positionDrawingsUpdatedAt) &&
+    persisted.positionDrawingsUpdatedAt >= 0
+      ? persisted.positionDrawingsUpdatedAt
+      : 0;
+
+  let cachedPositionDrawings: DrawingObject[] | null = null;
+  if (!options.fromAccountSnapshot && typeof localStorage !== 'undefined') {
+    try {
+      const rawPosSync = localStorage.getItem(POSITION_DRAWING_SYNC_STORAGE_KEY);
+      if (rawPosSync) {
+        const packet = JSON.parse(rawPosSync) as Partial<PositionDrawingSyncData>;
+        if (
+          packet &&
+          typeof packet === 'object' &&
+          Array.isArray(packet.positionDrawings) &&
+          typeof packet.positionDrawingsUpdatedAt === 'number' &&
+          Number.isFinite(packet.positionDrawingsUpdatedAt) &&
+          packet.positionDrawingsUpdatedAt > merged.positionDrawingsUpdatedAt
+        ) {
+          cachedPositionDrawings = dedupeSyncedOrderPositionDrawings([packet.positionDrawings]);
+          merged.positionDrawingsUpdatedAt = packet.positionDrawingsUpdatedAt;
+        }
+      }
+    } catch {
+      // Ignore malformed position drawing sync cache
+    }
+  }
+
+  const canonicalSyncedOrderDrawings = cachedPositionDrawings
+    ? cachedPositionDrawings
+    : merged.positionDrawingsUpdatedAt > 0
+    ? dedupeSyncedOrderPositionDrawings([merged.drawings ?? []])
+    : dedupeSyncedOrderPositionDrawings([
+        merged.drawings ?? [],
+        ...merged.savedLayouts.map((l) => l.drawings ?? []),
+      ]);
+
+  merged.drawings = replaceSyncedOrderPositionDrawingsInList(
+    merged.drawings ?? [],
+    canonicalSyncedOrderDrawings
+  );
+  merged.savedLayouts = merged.savedLayouts.map((l) => ({
+    ...l,
+    drawings: replaceSyncedOrderPositionDrawingsInList(
+      l.drawings ?? [],
+      canonicalSyncedOrderDrawings
+    ),
+  }));
+
   if (!merged.panes.some((p) => p.id === merged.activePaneId)) {
     merged.activePaneId = merged.panes[0].id;
   }
@@ -1640,6 +1817,7 @@ export const useTradeStore = create<TradeStore>()(
       drawingToolDefaults: {},
       drawingToolbarPos: null,
       drawings: [],
+      positionDrawingsUpdatedAt: 0,
       selectedDrawingId: null,
       undoStack: [],
       redoStack: [],
@@ -1901,6 +2079,7 @@ export const useTradeStore = create<TradeStore>()(
           }
           return entry;
         });
+        const currentSyncedPos = extractSyncedOrderPositionDrawings(state.drawings);
         const nextPanes = clonePanes(target.panes.length > 0 ? target.panes : DEFAULT_PANES);
         const nextActivePaneId = nextPanes.some((p) => p.id === target.activePaneId)
           ? target.activePaneId
@@ -1912,7 +2091,7 @@ export const useTradeStore = create<TradeStore>()(
           syncCrosshair: target.syncCrosshair,
           activePaneId: nextActivePaneId,
           panes: nextPanes,
-          drawings: cloneDrawings(target.drawings),
+          drawings: replaceSyncedOrderPositionDrawingsInList(target.drawings, currentSyncedPos),
           selectedDrawingId: null,
           undoStack: [],
           redoStack: [],
@@ -1954,6 +2133,7 @@ export const useTradeStore = create<TradeStore>()(
             ? state.activePaneId
             : nextPanes[0].id;
 
+        const syncedOrderDrawings = extractSyncedOrderPositionDrawings(state.drawings);
         const newId = `layout-${now}-${Math.random().toString(36).slice(2, 6)}`;
         const created: SavedChartLayout = {
           id: newId,
@@ -1964,7 +2144,7 @@ export const useTradeStore = create<TradeStore>()(
           syncCrosshair: nextSyncCrosshair,
           activePaneId: nextActivePaneId,
           panes: nextPanes,
-          drawings: [],
+          drawings: cloneDrawings(syncedOrderDrawings),
           updatedAt: now,
           lastUsedAt: now,
         };
@@ -1976,7 +2156,7 @@ export const useTradeStore = create<TradeStore>()(
           syncCrosshair: nextSyncCrosshair,
           activePaneId: nextActivePaneId,
           panes: clonePanes(nextPanes),
-          drawings: [],
+          drawings: cloneDrawings(syncedOrderDrawings),
           selectedDrawingId: null,
           undoStack: [],
           redoStack: [],
@@ -2069,6 +2249,7 @@ export const useTradeStore = create<TradeStore>()(
       syncSavedLayoutsFromStorage: (incomingLayouts) => {
         if (!Array.isArray(incomingLayouts) || incomingLayouts.length === 0) return;
         const state = get();
+        const currentSyncedPos = extractSyncedOrderPositionDrawings(state.drawings);
         const localActive = state.savedLayouts.find((l) => l.id === state.activeLayoutId);
         let hasActive = false;
 
@@ -2080,17 +2261,30 @@ export const useTradeStore = create<TradeStore>()(
               name: incoming.name,
               starred: incoming.starred,
               shared: incoming.shared,
+              drawings: replaceSyncedOrderPositionDrawingsInList(
+                localActive.drawings,
+                currentSyncedPos
+              ),
             };
           }
+          const incomingDrawings = Array.isArray(incoming.drawings)
+            ? cloneDrawings(incoming.drawings)
+            : [];
           return {
             ...incoming,
             panes: Array.isArray(incoming.panes) ? clonePanes(incoming.panes) : clonePanes(DEFAULT_PANES),
-            drawings: Array.isArray(incoming.drawings) ? cloneDrawings(incoming.drawings) : [],
+            drawings: replaceSyncedOrderPositionDrawingsInList(incomingDrawings, currentSyncedPos),
           };
         });
 
         if (!hasActive && localActive) {
-          nextSavedLayouts.push(localActive);
+          nextSavedLayouts.push({
+            ...localActive,
+            drawings: replaceSyncedOrderPositionDrawingsInList(
+              localActive.drawings,
+              currentSyncedPos
+            ),
+          });
         }
 
         if (JSON.stringify(nextSavedLayouts) === JSON.stringify(state.savedLayouts)) {
@@ -2115,6 +2309,7 @@ export const useTradeStore = create<TradeStore>()(
           set({ savedLayouts: remaining });
           return;
         }
+        const currentSyncedPos = extractSyncedOrderPositionDrawings(state.drawings);
         const nextTarget = [...remaining].sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0];
         const nextPanes = clonePanes(nextTarget.panes.length > 0 ? nextTarget.panes : DEFAULT_PANES);
         const nextActivePaneId = nextPanes.some((p) => p.id === nextTarget.activePaneId)
@@ -2129,7 +2324,7 @@ export const useTradeStore = create<TradeStore>()(
           syncCrosshair: nextTarget.syncCrosshair,
           activePaneId: nextActivePaneId,
           panes: nextPanes,
-          drawings: cloneDrawings(nextTarget.drawings),
+          drawings: replaceSyncedOrderPositionDrawingsInList(nextTarget.drawings, currentSyncedPos),
           selectedDrawingId: null,
           undoStack: [],
           redoStack: [],
@@ -2188,12 +2383,23 @@ export const useTradeStore = create<TradeStore>()(
           payload.activePaneId && normalizedPanes.some((p) => p.id === payload.activePaneId)
             ? payload.activePaneId
             : normalizedPanes[0].id;
-        const nextDrawings = Array.isArray(payload.drawings) ? cloneDrawings(payload.drawings) : [];
+        const currentSyncedPos = extractSyncedOrderPositionDrawings(state.drawings);
+        const rawNextDrawings = Array.isArray(payload.drawings) ? cloneDrawings(payload.drawings) : [];
+        const mergedSyncedPos = dedupeSyncedOrderPositionDrawings([
+          currentSyncedPos,
+          rawNextDrawings,
+        ]);
+        const importedPosChanged =
+          JSON.stringify(currentSyncedPos) !== JSON.stringify(mergedSyncedPos);
+        const nextDrawings = replaceSyncedOrderPositionDrawingsInList(
+          rawNextDrawings,
+          mergedSyncedPos
+        );
         const newId = `layout-${now}-${Math.random().toString(36).slice(2, 6)}`;
         const cleanName = (payload.name || 'Imported Layout').trim() || 'Imported Layout';
 
         const livePanes = applyLivePaneViewportsToPanes(state.panes, captureAllPaneViewports());
-        const savedBeforeImport = state.layoutAutosave
+        const savedBeforeImport = (state.layoutAutosave
           ? state.savedLayouts.map((entry) =>
               entry.id === state.activeLayoutId
                 ? {
@@ -2207,7 +2413,18 @@ export const useTradeStore = create<TradeStore>()(
                   }
                 : entry
             )
-          : state.savedLayouts;
+          : state.savedLayouts
+        ).map((entry) =>
+          importedPosChanged
+            ? {
+                ...entry,
+                drawings: replaceSyncedOrderPositionDrawingsInList(
+                  entry.drawings,
+                  mergedSyncedPos
+                ),
+              }
+            : entry
+        );
 
         const imported: SavedChartLayout = {
           id: newId,
@@ -2231,6 +2448,13 @@ export const useTradeStore = create<TradeStore>()(
           activePaneId: nextActivePaneId,
           panes: clonePanes(normalizedPanes),
           drawings: cloneDrawings(nextDrawings),
+          ...(importedPosChanged
+            ? {
+                positionDrawingsUpdatedAt: nextPositionDrawingsUpdatedAt(
+                  state.positionDrawingsUpdatedAt
+                ),
+              }
+            : {}),
           selectedDrawingId: null,
           undoStack: [],
           redoStack: [],
@@ -2729,6 +2953,66 @@ export const useTradeStore = create<TradeStore>()(
         }
         return true;
       },
+      syncPositionDrawingsFromRemote: (incoming, options) => {
+        if (!incoming || !Array.isArray(incoming.positionDrawings)) {
+          return false;
+        }
+        const state = get();
+        const incomingTs =
+          typeof incoming.positionDrawingsUpdatedAt === 'number' &&
+          Number.isFinite(incoming.positionDrawingsUpdatedAt)
+            ? incoming.positionDrawingsUpdatedAt
+            : 0;
+        if (!options?.force && incomingTs <= state.positionDrawingsUpdatedAt) {
+          return false;
+        }
+
+        const nextSyncedPos = dedupeSyncedOrderPositionDrawings([incoming.positionDrawings]);
+        const nextDrawings = replaceSyncedOrderPositionDrawingsInList(
+          state.drawings,
+          nextSyncedPos
+        );
+        const nextSavedLayouts = state.savedLayouts.map((l) => ({
+          ...l,
+          drawings: replaceSyncedOrderPositionDrawingsInList(l.drawings, nextSyncedPos),
+        }));
+        const nextTs = options?.force
+          ? Math.max(incomingTs, state.positionDrawingsUpdatedAt)
+          : incomingTs;
+
+        const layoutsChanged = state.savedLayouts.some(
+          (l, idx) =>
+            JSON.stringify(l.drawings.filter(isSyncedOrderPositionDrawing)) !==
+            JSON.stringify(nextSavedLayouts[idx].drawings.filter(isSyncedOrderPositionDrawing))
+        );
+        const activeChanged = haveSyncedOrderPositionDrawingsChanged(state.drawings, nextDrawings);
+        if (!activeChanged && !layoutsChanged && nextTs === state.positionDrawingsUpdatedAt) {
+          return false;
+        }
+
+        const selectedStillExists =
+          !state.selectedDrawingId || nextDrawings.some((d) => d.id === state.selectedDrawingId);
+        const editingStillExists =
+          !state.editingDrawingId || nextDrawings.some((d) => d.id === state.editingDrawingId);
+
+        suppressPersistWrite = true;
+        try {
+          runWithRemoteSnapshotGuard(() => {
+            set({
+              drawings: nextDrawings,
+              savedLayouts: nextSavedLayouts,
+              positionDrawingsUpdatedAt: nextTs,
+              ...(selectedStillExists ? {} : { selectedDrawingId: null }),
+              ...(editingStillExists
+                ? {}
+                : { editingDrawingId: null, editingDrawingInitialTab: null }),
+            });
+          });
+        } finally {
+          suppressPersistWrite = false;
+        }
+        return true;
+      },
       addPineIndicatorToChart: (payload, paneId) => {
         const targetId = paneId ?? get().activePaneId;
         const state = get();
@@ -3008,6 +3292,8 @@ export const useTradeStore = create<TradeStore>()(
             ...src,
             id: `drw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             points: src.points.map((p) => ({ time: p.time, price: p.price + offset })),
+            linkedPositionId: undefined,
+            fromFilledOrder: undefined,
             locked: false,
           };
           return withLayoutSync(s, {
@@ -4547,6 +4833,7 @@ export const useTradeStore = create<TradeStore>()(
             ...resolvedStyle,
             showLabels: false,
             linkedPositionId: posId,
+            fromFilledOrder: true,
             visible: true,
             locked: false,
           };
@@ -4655,7 +4942,11 @@ export const useTradeStore = create<TradeStore>()(
               if (!hasTp && !hasSl) {
                 continue; // remove empty placeholder drawing
               }
-              nextDrawings.push({ ...d, linkedPositionId: undefined });
+              nextDrawings.push({
+                ...d,
+                linkedPositionId: undefined,
+                fromFilledOrder: true,
+              });
             } else {
               nextDrawings.push(d);
             }
@@ -4815,9 +5106,14 @@ export const useTradeStore = create<TradeStore>()(
             curStartT < paperFillTime - resolvedStep
               ? paperFillTime
               : curStartT;
-          const widthSec = Math.max(resolvedStep, curEndT - curStartT);
+          const existingWidth = curEndT - curStartT;
+          const widthSec =
+            existing.points.length >= 3 && existingWidth > 0
+              ? existingWidth
+              : Math.max(resolvedStep, 20 * resolvedStep);
           const endT = startT + widthSec;
           const needUpdate =
+            !existing.fromFilledOrder ||
             existing.points.length < 3 ||
             Math.abs(existing.points[0].price - entryPrice) > 1e-12 ||
             Math.abs(existing.points[1].price - nextTp) > 1e-12 ||
@@ -4831,6 +5127,7 @@ export const useTradeStore = create<TradeStore>()(
                 if (d.id !== existing.id || d.points.length < 3) return d;
                 return {
                   ...d,
+                  fromFilledOrder: true,
                   points: [
                     { time: startT, price: entryPrice },
                     { time: endT, price: nextTp },
@@ -4861,7 +5158,14 @@ export const useTradeStore = create<TradeStore>()(
         const endT = startT + 20 * resolvedStep;
         const tpPrice = takeProfit && takeProfit > 0 ? takeProfit : entryPrice;
         const slPrice = stopLoss && stopLoss > 0 ? stopLoss : entryPrice;
-        const newId = `drw-pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        let newId = `drw-pos-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        if (linkedPositionId.startsWith('binance:') && entryTime && entryTime > 0) {
+          const safeKey = linkedPositionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const deterministicId = `drw-pos-bn-${safeKey}-${Math.round(entryPrice * 1e6)}`;
+          if (!state.drawings.some((d) => d.id === deterministicId)) {
+            newId = deterministicId;
+          }
+        }
         const drawing: DrawingObject = {
           id: newId,
           symbol: sym,
@@ -4874,6 +5178,7 @@ export const useTradeStore = create<TradeStore>()(
           ...resolvedStyle,
           showLabels: false,
           linkedPositionId,
+          fromFilledOrder: true,
           visible: true,
           locked: false,
         };
@@ -4889,6 +5194,40 @@ export const useTradeStore = create<TradeStore>()(
           });
         });
         return newId;
+      },
+      unlinkClosedBinancePositionDrawings: (_symbol, binanceSymbol, activePositionKeys) => {
+        const prefix = `binance:${binanceSymbol.toUpperCase()}:`;
+        const activeSet = new Set(activePositionKeys);
+        set((s) => {
+          let changed = false;
+          const nextDrawings: DrawingObject[] = [];
+          for (const d of s.drawings) {
+            if (
+              d.linkedPositionId &&
+              d.linkedPositionId.startsWith(prefix) &&
+              !activeSet.has(d.linkedPositionId)
+            ) {
+              changed = true;
+              const entryP = d.points[0]?.price ?? 0;
+              const tpP = d.points[1]?.price ?? entryP;
+              const slP = d.points[2]?.price ?? entryP;
+              const hasTp = Math.abs(tpP - entryP) > 1e-12;
+              const hasSl = Math.abs(slP - entryP) > 1e-12;
+              if (!hasTp && !hasSl) {
+                continue;
+              }
+              nextDrawings.push({
+                ...d,
+                linkedPositionId: undefined,
+                fromFilledOrder: true,
+              });
+            } else {
+              nextDrawings.push(d);
+            }
+          }
+          if (!changed) return s;
+          return withLayoutSync(s, { drawings: nextDrawings });
+        });
       },
       resetPaperAccount: () => {
         set({
@@ -5118,6 +5457,7 @@ export const useTradeStore = create<TradeStore>()(
                 ...resolvedStyle,
                 showLabels: false,
                 linkedPositionId: posId,
+                fromFilledOrder: true,
                 visible: true,
                 locked: false,
               };
@@ -5423,6 +5763,7 @@ export const useTradeStore = create<TradeStore>()(
           drawingToolDefaults: {},
           drawingToolbarPos: null,
           drawings: [],
+          positionDrawingsUpdatedAt: nextPositionDrawingsUpdatedAt(get().positionDrawingsUpdatedAt),
           selectedDrawingId: null,
           editingDrawingId: null,
           editingDrawingInitialTab: null,

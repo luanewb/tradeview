@@ -19,6 +19,7 @@ import type {
   AlertNotificationsConfig,
   AlertSortKey,
   AlertStatusFilter,
+  DrawingObject,
   PineScriptItem,
   PriceAlert,
   RightPanelTab,
@@ -125,6 +126,23 @@ export interface RightPanelPatchResponse {
   rightPanelUpdatedAt?: number;
   updatedAt?: number;
   rightPanelSync?: RightPanelSyncData;
+}
+
+export interface PositionDrawingSyncData {
+  positionDrawings: DrawingObject[];
+  positionDrawingsUpdatedAt: number;
+}
+
+export interface PositionDrawingPatchRequest extends PositionDrawingSyncData {
+  clientId: string;
+}
+
+export interface PositionDrawingPatchResponse {
+  ok: boolean;
+  stale?: boolean;
+  positionDrawingsUpdatedAt?: number;
+  updatedAt?: number;
+  positionDrawingSync?: PositionDrawingSyncData;
 }
 
 interface SessionResponse {
@@ -376,6 +394,31 @@ export function beaconPatchAccountRightPanel(
       type: 'application/json',
     });
     return navigator.sendBeacon('/api/profile/right-panel', blob);
+  } catch {
+    return false;
+  }
+}
+
+export function patchAccountPositionDrawings(
+  payload: PositionDrawingPatchRequest
+): Promise<PositionDrawingPatchResponse> {
+  return requestJson<PositionDrawingPatchResponse>('/api/profile/position-drawings', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function beaconPatchAccountPositionDrawings(
+  payload: PositionDrawingPatchRequest
+): boolean {
+  if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') {
+    return false;
+  }
+  try {
+    const blob = new Blob([JSON.stringify(payload)], {
+      type: 'application/json',
+    });
+    return navigator.sendBeacon('/api/profile/position-drawings', blob);
   } catch {
     return false;
   }

@@ -105,6 +105,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     positionOrderSettings,
     binanceConfig,
     binanceAccount,
+    binanceLoading,
+    binanceError,
     balance,
     positions,
     openOrders,
@@ -121,6 +123,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     updateOrderPrice,
     updatePositionTpSl,
     ensurePositionDrawing,
+    unlinkClosedBinancePositionDrawings,
     updateDrawing,
     refreshBinanceAccount,
     setApiSettingsModalOpen,
@@ -134,6 +137,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       positionOrderSettings: s.positionOrderSettings,
       binanceConfig: s.binanceConfig,
       binanceAccount: s.binanceAccount,
+      binanceLoading: s.binanceLoading,
+      binanceError: s.binanceError,
       balance: s.balance,
       positions: s.positions,
       openOrders: s.openOrders,
@@ -150,6 +155,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       updateOrderPrice: s.updateOrderPrice,
       updatePositionTpSl: s.updatePositionTpSl,
       ensurePositionDrawing: s.ensurePositionDrawing,
+      unlinkClosedBinancePositionDrawings: s.unlinkClosedBinancePositionDrawings,
       updateDrawing: s.updateDrawing,
       refreshBinanceAccount: s.refreshBinanceAccount,
       setApiSettingsModalOpen: s.setApiSettingsModalOpen,
@@ -427,7 +433,29 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
         });
       }
     }
-  }, [isBinanceActive, binanceAccount, bnResolved, symbol, interval, ensurePositionDrawing]);
+
+    if (
+      !binanceLoading &&
+      !binanceError &&
+      binanceAccount.market === positionOrderSettings.marketType
+    ) {
+      const activePosKeys = bnPositions.map(
+        (p) => `binance:${p.symbol.toUpperCase()}:${p.positionSide || 'BOTH'}`
+      );
+      unlinkClosedBinancePositionDrawings(symbol, targetBn, activePosKeys);
+    }
+  }, [
+    isBinanceActive,
+    binanceAccount,
+    binanceLoading,
+    binanceError,
+    bnResolved,
+    positionOrderSettings.marketType,
+    symbol,
+    interval,
+    ensurePositionDrawing,
+    unlinkClosedBinancePositionDrawings,
+  ]);
 
   const visibleTradingLines = useMemo(
     () => (showChartOrders ? tradingLines : []),

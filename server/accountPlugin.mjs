@@ -549,6 +549,89 @@ function extractRightPanelSyncFromProfile(profileData) {
   };
 }
 
+function isSyncedOrderPositionDrawing(d) {
+  if (!isPlainObject(d)) return false;
+  if (d.tool !== 'long_position' && d.tool !== 'short_position') return false;
+  return Boolean(
+    d.fromFilledOrder ||
+      d.linkedPositionId ||
+      (typeof d.id === 'string' && d.id.startsWith('drw-pos-'))
+  );
+}
+
+function cloneDrawingObj(d) {
+  return {
+    ...d,
+    fromFilledOrder: true,
+    points: Array.isArray(d.points) ? d.points.map((pt) => ({ ...pt })) : [],
+    ...(Array.isArray(d.customLevels)
+      ? { customLevels: d.customLevels.map((lvl) => ({ ...lvl })) }
+      : {}),
+    ...(isPlainObject(d.visibility) ? { visibility: { ...d.visibility } } : {}),
+  };
+}
+
+function normalizePositionDrawings(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!isPlainObject(item)) continue;
+    if (typeof item.id !== 'string' || !item.id.trim()) continue;
+    if (typeof item.symbol !== 'string' || !item.symbol.trim()) continue;
+    if (item.tool !== 'long_position' && item.tool !== 'short_position') continue;
+    if (!Array.isArray(item.points)) continue;
+    if (seenIds.has(item.id)) continue;
+    seenIds.add(item.id);
+    out.push(cloneDrawingObj(item));
+  }
+  return out;
+}
+
+function replaceSyncedOrderPositionDrawingsInList(drawings, positionDrawings) {
+  const manual = Array.isArray(drawings)
+    ? drawings.filter((d) => !isSyncedOrderPositionDrawing(d))
+    : [];
+  if (!Array.isArray(positionDrawings) || positionDrawings.length === 0) return manual;
+  return [...manual, ...positionDrawings.map(cloneDrawingObj)];
+}
+
+function extractPositionDrawingSyncFromProfile(profileData) {
+  if (!isPlainObject(profileData) || !isPlainObject(profileData.storeState)) return null;
+  const st = profileData.storeState;
+  const hasTs =
+    typeof st.positionDrawingsUpdatedAt === 'number' &&
+    Number.isFinite(st.positionDrawingsUpdatedAt);
+  const fromActive = Array.isArray(st.drawings)
+    ? st.drawings.filter(isSyncedOrderPositionDrawing)
+    : [];
+  if (!hasTs && fromActive.length === 0) {
+    return null;
+  }
+  return {
+    positionDrawings: normalizePositionDrawings(fromActive),
+    positionDrawingsUpdatedAt: hasTs ? st.positionDrawingsUpdatedAt : 0,
+  };
+}
+
+function broadcastPositionDrawingsEvent(userId, payload, excludeClientId) {
+  const clients = sseClientsByUser.get(userId);
+  if (!clients || clients.size === 0) return;
+  const frame = `event: positionDrawings\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of Array.from(clients)) {
+    if (excludeClientId && client.clientId === excludeClientId) continue;
+    try {
+      if (client.res.destroyed || client.res.writableEnded) {
+        removeSseClient(userId, client);
+        continue;
+      }
+      client.res.write(frame);
+    } catch {
+      removeSseClient(userId, client);
+    }
+  }
+}
+
 function broadcastRightPanelEvent(userId, payload, excludeClientId) {
   const clients = sseClientsByUser.get(userId);
   if (!clients || clients.size === 0) return;
@@ -869,6 +952,7 @@ export function createAccountMiddleware() {
         const alertSync = extractAlertSyncFromProfile(meta.data);
         const indicatorSync = extractIndicatorSyncFromProfile(meta.data);
         const rightPanelSync = extractRightPanelSyncFromProfile(meta.data);
+        const positionDrawingSync = extractPositionDrawingSyncFromProfile(meta.data);
 
         const client = {
           res,
@@ -903,7 +987,7 @@ export function createAccountMiddleware() {
         res.on('close', cleanup);
 
         res.write(
-          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync, alertSync, indicatorSync, rightPanelSync })}\n\n`
+          `event: connected\ndata: ${JSON.stringify({ ok: true, watchlistSync, alertSync, indicatorSync, rightPanelSync, positionDrawingSync })}\n\n`
         );
         return;
       }
@@ -1301,6 +1385,95 @@ export function createAccountMiddleware() {
         return;
       }
 
+      if (
+        pathname === '/api/profile/position-drawings' &&
+        (method === 'PATCH' || method === 'POST' || method === 'PUT')
+      ) {
+        const auth = getAuthenticatedSession(req);
+        if (!auth) {
+          sendJson(res, 401, { error: 'Authentication required.' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        if (!Array.isArray(body.positionDrawings)) {
+          sendJson(res, 400, { error: 'positionDrawings must be an array.' });
+          return;
+        }
+
+        const incomingTs =
+          typeof body.positionDrawingsUpdatedAt === 'number' &&
+          Number.isFinite(body.positionDrawingsUpdatedAt)
+            ? body.positionDrawingsUpdatedAt
+            : Date.now();
+        const clientId = typeof body.clientId === 'string' ? body.clientId : '';
+
+        const userId = auth.user.id;
+        const meta = loadProfileMeta(userId);
+        const existingPos = extractPositionDrawingSyncFromProfile(meta.data);
+        if (existingPos && existingPos.positionDrawingsUpdatedAt > incomingTs) {
+          sendJson(res, 200, {
+            ok: true,
+            stale: true,
+            positionDrawingsUpdatedAt: existingPos.positionDrawingsUpdatedAt,
+            positionDrawingSync: existingPos,
+          });
+          return;
+        }
+
+        const existingProfile = isPlainObject(meta.data) ? meta.data : {};
+        const existingStoreState = isPlainObject(existingProfile.storeState)
+          ? existingProfile.storeState
+          : {};
+        const nextPositionDrawings = normalizePositionDrawings(body.positionDrawings);
+        const nextDrawings = replaceSyncedOrderPositionDrawingsInList(
+          existingStoreState.drawings,
+          nextPositionDrawings
+        );
+        const nextSavedLayouts = Array.isArray(existingStoreState.savedLayouts)
+          ? existingStoreState.savedLayouts.map((layoutEntry) =>
+              isPlainObject(layoutEntry)
+                ? {
+                    ...layoutEntry,
+                    drawings: replaceSyncedOrderPositionDrawingsInList(
+                      layoutEntry.drawings,
+                      nextPositionDrawings
+                    ),
+                  }
+                : layoutEntry
+            )
+          : existingStoreState.savedLayouts;
+
+        const nextProfile = {
+          ...existingProfile,
+          storeState: {
+            ...existingStoreState,
+            drawings: nextDrawings,
+            ...(Array.isArray(nextSavedLayouts) ? { savedLayouts: nextSavedLayouts } : {}),
+            positionDrawingsUpdatedAt: incomingTs,
+          },
+        };
+
+        const updatedAt = saveProfileData(userId, nextProfile);
+        broadcastPositionDrawingsEvent(
+          userId,
+          {
+            positionDrawings: nextPositionDrawings,
+            positionDrawingsUpdatedAt: incomingTs,
+            senderId: clientId,
+            userId,
+          },
+          clientId
+        );
+
+        sendJson(res, 200, {
+          ok: true,
+          stale: false,
+          positionDrawingsUpdatedAt: incomingTs,
+          updatedAt,
+        });
+        return;
+      }
+
       if (pathname === '/api/profile' && method === 'GET') {
         const auth = getAuthenticatedSession(req);
         if (!auth) {
@@ -1334,6 +1507,7 @@ export function createAccountMiddleware() {
         const existingAlert = extractAlertSyncFromProfile(existingMeta.data);
         const existingInd = extractIndicatorSyncFromProfile(existingMeta.data);
         const existingRightPanel = extractRightPanelSyncFromProfile(existingMeta.data);
+        const existingPos = extractPositionDrawingSyncFromProfile(existingMeta.data);
         const incomingStoreState = isPlainObject(profileData.storeState)
           ? profileData.storeState
           : null;
@@ -1357,11 +1531,17 @@ export function createAccountMiddleware() {
           Number.isFinite(incomingStoreState.rightPanelUpdatedAt)
             ? incomingStoreState.rightPanelUpdatedAt
             : 0;
+        const incomingPosTs =
+          typeof incomingStoreState?.positionDrawingsUpdatedAt === 'number' &&
+          Number.isFinite(incomingStoreState.positionDrawingsUpdatedAt)
+            ? incomingStoreState.positionDrawingsUpdatedAt
+            : 0;
 
         let shouldBroadcastWatchlist = false;
         let shouldBroadcastAlerts = false;
         let shouldBroadcastIndicators = false;
         let shouldBroadcastRightPanel = false;
+        let shouldBroadcastPositionDrawings = false;
         let nextProfile = profileData;
         let nextStoreState = incomingStoreState ? { ...incomingStoreState } : null;
 
@@ -1454,6 +1634,40 @@ export function createAccountMiddleware() {
           shouldBroadcastRightPanel = true;
         }
 
+        if (
+          existingPos &&
+          nextStoreState &&
+          existingPos.positionDrawingsUpdatedAt > incomingPosTs
+        ) {
+          nextStoreState.drawings = replaceSyncedOrderPositionDrawingsInList(
+            nextStoreState.drawings,
+            existingPos.positionDrawings
+          );
+          if (Array.isArray(nextStoreState.savedLayouts)) {
+            nextStoreState.savedLayouts = nextStoreState.savedLayouts.map((layoutEntry) =>
+              isPlainObject(layoutEntry)
+                ? {
+                    ...layoutEntry,
+                    drawings: replaceSyncedOrderPositionDrawingsInList(
+                      layoutEntry.drawings,
+                      existingPos.positionDrawings
+                    ),
+                  }
+                : layoutEntry
+            );
+          }
+          nextStoreState.positionDrawingsUpdatedAt = existingPos.positionDrawingsUpdatedAt;
+          nextProfile = {
+            ...nextProfile,
+            storeState: nextStoreState,
+          };
+        } else if (
+          nextStoreState &&
+          (!existingPos || incomingPosTs > existingPos.positionDrawingsUpdatedAt)
+        ) {
+          shouldBroadcastPositionDrawings = true;
+        }
+
         const updatedAt = saveProfileData(userId, nextProfile);
 
         if (shouldBroadcastWatchlist) {
@@ -1508,6 +1722,21 @@ export function createAccountMiddleware() {
               userId,
               {
                 ...broadcastRp,
+                senderId: '',
+                userId,
+              },
+              ''
+            );
+          }
+        }
+
+        if (shouldBroadcastPositionDrawings) {
+          const broadcastPos = extractPositionDrawingSyncFromProfile(nextProfile);
+          if (broadcastPos) {
+            broadcastPositionDrawingsEvent(
+              userId,
+              {
+                ...broadcastPos,
                 senderId: '',
                 userId,
               },

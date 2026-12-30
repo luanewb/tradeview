@@ -108,6 +108,17 @@ export function isPositionTool(tool: DrawingTool): boolean {
   return tool === 'long_position' || tool === 'short_position';
 }
 
+export function isSyncedOrderPositionDrawing(
+  d: Pick<DrawingObject, 'id' | 'tool' | 'linkedPositionId' | 'fromFilledOrder'> | null | undefined
+): boolean {
+  if (!d || !isPositionTool(d.tool)) return false;
+  return Boolean(
+    d.fromFilledOrder ||
+      d.linkedPositionId ||
+      (typeof d.id === 'string' && d.id.startsWith('drw-pos-'))
+  );
+}
+
 export function isAngleSnapLineTool(tool: DrawingTool): boolean {
   return (
     tool === 'trendline' ||

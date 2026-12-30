@@ -368,6 +368,7 @@ export interface DrawingObject {
   visibility?: DrawingVisibility;
   closed?: boolean;
   linkedPositionId?: string;
+  fromFilledOrder?: boolean;
   visible: boolean;
   locked: boolean;
 }

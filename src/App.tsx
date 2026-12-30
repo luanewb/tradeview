@@ -55,6 +55,11 @@ import {
   startRightPanelSync,
 } from './services/rightPanelSync';
 import {
+  flushPendingPositionDrawingPatch,
+  publishLocalPositionDrawingChange,
+  startPositionDrawingSync,
+} from './services/positionDrawingSync';
+import {
   flushPendingWatchlistPatch,
   publishLocalWatchlistChange,
   startWatchlistSync,
@@ -475,6 +480,9 @@ export const App: React.FC = () => {
   // Keep right panel tab & width synchronized in real time across tabs & devices
   useEffect(() => startRightPanelSync(), []);
 
+  // Keep filled-order SL/Entry/TP position boxes synchronized across layouts, tabs & devices
+  useEffect(() => startPositionDrawingSync(), []);
+
   // Automatically sync persisted chart settings to the signed-in account
   useEffect(() => {
     const WATCHLIST_SYNC_KEYS = new Set([
@@ -506,6 +514,9 @@ export const App: React.FC = () => {
       'rightSidebarWidth',
       'rightPanelUpdatedAt',
     ]);
+    const POSITION_DRAWING_SYNC_KEYS = new Set([
+      'positionDrawingsUpdatedAt',
+    ]);
     let prevSnapshot = extractPersistedTradeSnapshot(useTradeStore.getState());
     const keys = Object.keys(prevSnapshot);
 
@@ -515,6 +526,7 @@ export const App: React.FC = () => {
       let alertChanged = false;
       let indicatorChanged = false;
       let rightPanelChanged = false;
+      let positionDrawingsChanged = false;
       let otherChanged = false;
       for (let i = 0; i < keys.length; i += 1) {
         const k = keys[i];
@@ -527,6 +539,8 @@ export const App: React.FC = () => {
             indicatorChanged = true;
           } else if (RIGHT_PANEL_SYNC_KEYS.has(k)) {
             rightPanelChanged = true;
+          } else if (POSITION_DRAWING_SYNC_KEYS.has(k)) {
+            positionDrawingsChanged = true;
           } else {
             otherChanged = true;
           }
@@ -537,6 +551,7 @@ export const App: React.FC = () => {
         !alertChanged &&
         !indicatorChanged &&
         !rightPanelChanged &&
+        !positionDrawingsChanged &&
         !otherChanged
       )
         return;
@@ -553,6 +568,9 @@ export const App: React.FC = () => {
       }
       if (rightPanelChanged) {
         publishLocalRightPanelChange();
+      }
+      if (positionDrawingsChanged) {
+        publishLocalPositionDrawingChange();
       }
       if (otherChanged) {
         useAuthStore.getState().scheduleAutoSync();
@@ -571,6 +589,7 @@ export const App: React.FC = () => {
         flushPendingAlertPatch();
         flushPendingIndicatorPatch();
         flushPendingRightPanelPatch();
+        flushPendingPositionDrawingPatch();
         useAuthStore.getState().flushBeaconSync();
       }
     };
@@ -580,6 +599,7 @@ export const App: React.FC = () => {
       flushPendingAlertPatch();
       flushPendingIndicatorPatch();
       flushPendingRightPanelPatch();
+      flushPendingPositionDrawingPatch();
       useAuthStore.getState().flushBeaconSync();
     };
 
