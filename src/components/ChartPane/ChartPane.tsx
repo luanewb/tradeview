@@ -5135,13 +5135,25 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
       };
 
+      let triggerResumeDeltaSync: (() => void) | null = null;
+      let lastLiveGapSyncAt = 0;
+
       const handleVisibilityChange = () => {
-        if (typeof document !== 'undefined' && !document.hidden && pendingIndSync) {
-          runLiveIndicatorSync();
+        if (typeof document !== 'undefined' && !document.hidden) {
+          if (pendingIndSync) {
+            runLiveIndicatorSync();
+          }
+          triggerResumeDeltaSync?.();
         }
+      };
+      const handleOnline = () => {
+        triggerResumeDeltaSync?.();
       };
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.addEventListener('online', handleOnline);
       }
 
       // Update default quick qty proportional to coin price
@@ -5388,14 +5400,17 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         window.requestAnimationFrame(measurePane0);
       };
 
-      const startBackgroundDeltaSync = (cachedEntry: {
-        symbol: string;
-        interval: Interval;
-        candles: Candle[];
-        fetchedAt: number;
-        activeExchange?: string;
-      }) => {
-        void syncKlinesDelta(pane.symbol, pane.interval, cachedEntry).then((updated) => {
+      const startBackgroundDeltaSync = (
+        cachedEntry: {
+          symbol: string;
+          interval: Interval;
+          candles: Candle[];
+          fetchedAt: number;
+          activeExchange?: string;
+        },
+        syncOptions?: { force?: boolean; minTailLimit?: number }
+      ) => {
+        void syncKlinesDelta(pane.symbol, pane.interval, cachedEntry, syncOptions).then((updated) => {
           if (cancelled || !updated || updated.candles.length === 0) return;
           renderLoadedCandles(
             updated.candles,
@@ -5406,6 +5421,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             { preserveCurrentViewport: true }
           );
         });
+      };
+
+      triggerResumeDeltaSync = () => {
+        if (cancelled || isDemoRef.current) return;
+        const cached = getCachedKlines(pane.symbol, pane.interval);
+        if (!cached || cached.candles.length === 0) return;
+        startBackgroundDeltaSync(cached);
       };
 
       // Path A: L1 RAM HIT — instant 0ms render, no loading overlay
@@ -5484,9 +5506,26 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           if (liveCandle.time === last.time) {
             arr[arr.length - 1] = liveCandle;
           } else {
+            const step = INTERVAL_SECONDS[pane.interval];
+            const timeDelta = liveCandle.time - last.time;
             arr.push(liveCandle);
             candleIndexByTimeRef.current.set(liveCandle.time, arr.length - 1);
             setPrevClose(last.close);
+            if (
+              pane.interval !== '1M' &&
+              timeDelta > step &&
+              Date.now() - lastLiveGapSyncAt >= 15_000
+            ) {
+              lastLiveGapSyncAt = Date.now();
+              const gapBars = Math.floor(timeDelta / step);
+              const cached = getCachedKlines(pane.symbol, pane.interval);
+              if (cached && cached.candles.length > 0) {
+                startBackgroundDeltaSync(
+                  cached,
+                  gapBars <= 240 ? { force: true, minTailLimit: gapBars + 10 } : undefined
+                );
+              }
+            }
           }
           candleByTimeRef.current.set(liveCandle.time, liveCandle);
           lastCandleRef.current = liveCandle;
@@ -5603,6 +5642,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         if (indSyncTimer !== null) window.clearTimeout(indSyncTimer);
         if (typeof document !== 'undefined') {
           document.removeEventListener('visibilitychange', handleVisibilityChange);
+        }
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('online', handleOnline);
         }
         unsubWs?.();
       };

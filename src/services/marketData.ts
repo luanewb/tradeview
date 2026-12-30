@@ -1173,7 +1173,138 @@ const INTRADAY_INTERVALS = new Set<Interval>([
   '12h',
 ]);
 const MAX_INTRADAY_FUTURE_SEC = 300;
+const MAX_BINANCE_KLINE_LIMIT = 1000;
+const MAX_NON_BINANCE_KLINE_LIMIT = 500;
+const MAX_DELTA_BACKFILL_PAGES = 4;
+const MAX_INTERNAL_GAP_BACKFILL_BARS = 4000;
+const MAX_UNFILLABLE_GAPS_PER_KEY = 50;
 const cacheNeedsFullRepair = new Set<string>();
+const unfillableGapKeys = new Map<string, Set<string>>();
+
+interface CandleGap {
+  prevTime: number;
+  nextTime: number;
+  missingBars: number;
+}
+
+function isBinanceSource(source: DataSource): boolean {
+  return (
+    source === 'binance_spot' ||
+    source === 'binance_fapi' ||
+    source === 'binance_dapi'
+  );
+}
+
+function isContinuousBinanceInterval(info: SymbolInfo, interval: Interval): boolean {
+  return (
+    isBinanceSource(info.source) &&
+    interval !== '1M' &&
+    info.contractType !== 'TRADIFI_PERPETUAL'
+  );
+}
+
+function getBatchLimitForSource(source: DataSource): number {
+  return isBinanceSource(source) ? MAX_BINANCE_KLINE_LIMIT : MAX_NON_BINANCE_KLINE_LIMIT;
+}
+
+function findInternalCandleGaps(candles: Candle[], interval: Interval): CandleGap[] {
+  if (interval === '1M' || candles.length < 2) return [];
+  const step = INTERVAL_SECONDS[interval];
+  const gaps: CandleGap[] = [];
+  for (let i = 1; i < candles.length; i += 1) {
+    const prevTime = candles[i - 1].time;
+    const nextTime = candles[i].time;
+    const diff = nextTime - prevTime;
+    if (diff > step) {
+      gaps.push({
+        prevTime,
+        nextTime,
+        missingBars: Math.floor(diff / step) - 1,
+      });
+    }
+  }
+  return gaps;
+}
+
+function getRepairableInternalGaps(
+  symbol: string,
+  interval: Interval,
+  candles: Candle[]
+): CandleGap[] {
+  const info = getSymbolInfo(symbol);
+  if (!isContinuousBinanceInterval(info, interval)) return [];
+  const syncKey = getKlineCacheKey(symbol, interval);
+  const ignored = unfillableGapKeys.get(syncKey);
+  return findInternalCandleGaps(candles, interval).filter(
+    (g) => !ignored?.has(`${g.prevTime}-${g.nextTime}`)
+  );
+}
+
+function markGapUnfillable(syncKey: string, prevTime: number, nextTime: number): void {
+  let set = unfillableGapKeys.get(syncKey);
+  if (!set) {
+    set = new Set<string>();
+    unfillableGapKeys.set(syncKey, set);
+  }
+  const gapKey = `${prevTime}-${nextTime}`;
+  set.add(gapKey);
+  while (set.size > MAX_UNFILLABLE_GAPS_PER_KEY) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
+async function fetchBackfillRange(
+  upper: string,
+  interval: Interval,
+  targetStartTimeSec: number,
+  endBeforeTimeSec: number,
+  batchLimit: number,
+  maxPages: number
+): Promise<{ candles: Candle[]; bridged: boolean; pagesUsed: number }> {
+  const step = INTERVAL_SECONDS[interval];
+  let cursorEndMs = endBeforeTimeSec * 1000 - 1;
+  const collected: Candle[] = [];
+  let bridged = false;
+  let pagesUsed = 0;
+
+  while (pagesUsed < maxPages) {
+    const rs = getRateLimitSourceForSymbol(upper);
+    if (rs && getBinanceRateLimitInfo(rs)) break;
+
+    const remainingBars = Math.max(
+      1,
+      Math.ceil((cursorEndMs / 1000 - targetStartTimeSec) / step)
+    );
+    const reqLimit = Math.min(batchLimit, Math.max(10, remainingBars + 5));
+    pagesUsed += 1;
+
+    const page = await fetchKlinesNetwork(upper, interval, reqLimit, cursorEndMs);
+    if (page.isDemo || page.candles.length === 0) break;
+
+    const filtered = filterValidCandles(interval, page.candles).candles.filter(
+      (c) => c.time < endBeforeTimeSec
+    );
+    if (filtered.length === 0) break;
+
+    const earliest = filtered[0].time;
+    if (earliest >= Math.floor(cursorEndMs / 1000) + 1) break;
+
+    collected.push(...filtered);
+    if (earliest <= targetStartTimeSec + step) {
+      bridged = true;
+      break;
+    }
+    cursorEndMs = earliest * 1000 - 1;
+  }
+
+  return {
+    candles: mergeCandlesByTime(undefined, collected),
+    bridged,
+    pagesUsed,
+  };
+}
 
 function isFutureIntradayTime(
   interval: Interval,
@@ -1752,7 +1883,8 @@ export async function fetchKlines(
 export async function syncKlinesDelta(
   symbol: string,
   interval: Interval,
-  existing?: CachedKlinesEntry
+  existing?: CachedKlinesEntry,
+  options?: { force?: boolean; minTailLimit?: number }
 ): Promise<FetchKlinesResult | null> {
   const upper = symbol.toUpperCase();
   const base = existing ?? getCachedKlines(upper, interval);
@@ -1771,12 +1903,19 @@ export async function syncKlinesDelta(
   const needsFullReplace =
     (expectsMt5 && baseEx !== 'MT5') || hasFutureBar || cacheNeedsFullRepair.has(syncKey);
 
-  if (!needsFullReplace && elapsedBars === 0) {
-    if (info.source === 'yahoo' || info.source === 'twelvedata_fxcm') {
-      if (ageMs < 30_000) return null;
-    } else if (ageMs < 5_000) {
-      return null;
-    }
+  const repairableGaps = getRepairableInternalGaps(upper, interval, base.candles);
+  const hasInternalGaps = repairableGaps.length > 0;
+
+  const needsTailFetch =
+    Boolean(options?.force) ||
+    needsFullReplace ||
+    elapsedBars > 0 ||
+    (info.source === 'yahoo' || info.source === 'twelvedata_fxcm'
+      ? ageMs >= 30_000
+      : ageMs >= 5_000);
+
+  if (!needsTailFetch && !hasInternalGaps) {
+    return null;
   }
 
   const rateSource = getRateLimitSourceForSymbol(upper);
@@ -1787,54 +1926,182 @@ export async function syncKlinesDelta(
   const inflight = inflightDeltaSync.get(syncKey);
   if (inflight) return inflight;
 
-  const tailLimit = needsFullReplace ? 500 : Math.min(500, Math.max(10, elapsedBars + 5));
-  const req = fetchKlines(upper, interval, tailLimit, undefined, {
-    bypassInflight: true,
-    skipCacheWrite: true,
-  })
-    .then((res): FetchKlinesResult | null => {
-      if (res.isDemo || res.candles.length === 0) return null;
-      const latestBase = getCachedKlines(upper, interval) ?? base;
-      const latestEx = normalizeExchange(latestBase.activeExchange);
-      const resEx = normalizeExchange(res.activeExchange);
+  const req = (async (): Promise<FetchKlinesResult | null> => {
+    const batchLimit = getBatchLimitForSource(info.source);
+    const isContinuous = isContinuousBinanceInterval(info, interval);
+    const supportsEndTimePagination =
+      isBinanceSource(info.source) || info.source === 'mt5' || isSymbolServedByMt5(upper);
 
-      // Protect clean MT5 cache from transient fallback overwrites
-      if (latestEx === 'MT5' && resEx && resEx !== 'MT5') {
-        return null;
-      }
+    let latestBase = getCachedKlines(upper, interval) ?? base;
+    let nextCandles = latestBase.candles.slice();
+    let activeExchange = latestBase.activeExchange;
+    let shouldReplace = needsFullReplace;
+    let removedExisting = false;
+    let didMutate = false;
 
-      const exchangeChanged = Boolean(latestEx && resEx && latestEx !== resEx);
-      const shouldReplace = needsFullReplace || exchangeChanged;
-      let nextCandles: Candle[];
-      let removedExisting = false;
-      if (shouldReplace) {
-        const filtered = filterValidCandles(interval, res.candles);
-        if (filtered.candles.length === 0) return null;
-        nextCandles = filtered.candles;
-        cacheNeedsFullRepair.delete(syncKey);
-      } else {
-        const tailMerge = mergeTailCandlesByTime(latestBase.candles, res.candles, interval);
-        nextCandles = tailMerge.candles;
-        removedExisting = tailMerge.removedExisting;
+    // Phase 1 — Tail sync (with backward pagination when gap exceeds single request)
+    if (needsTailFetch) {
+      const requestedTail = Math.max(10, elapsedBars + 5, options?.minTailLimit ?? 0);
+      const tailLimit = needsFullReplace ? batchLimit : Math.min(batchLimit, requestedTail);
+      const res = await fetchKlines(upper, interval, tailLimit, undefined, {
+        bypassInflight: true,
+        skipCacheWrite: true,
+      });
+
+      if (!res.isDemo && res.candles.length > 0) {
+        latestBase = getCachedKlines(upper, interval) ?? base;
+        const latestEx = normalizeExchange(latestBase.activeExchange);
+        const resEx = normalizeExchange(res.activeExchange);
+
+        // Protect clean MT5 cache from transient fallback overwrites
+        if (latestEx === 'MT5' && resEx && resEx !== 'MT5') {
+          return null;
+        }
+
+        const exchangeChanged = Boolean(latestEx && resEx && latestEx !== resEx);
+        shouldReplace = needsFullReplace || exchangeChanged;
+        activeExchange = res.activeExchange ?? latestBase.activeExchange;
+
+        const filteredTail = filterValidCandles(interval, res.candles).candles;
+        if (filteredTail.length > 0) {
+          if (shouldReplace) {
+            nextCandles = filteredTail;
+            cacheNeedsFullRepair.delete(syncKey);
+            didMutate = true;
+          } else {
+            const baseLastTime = latestBase.candles[latestBase.candles.length - 1]?.time ?? 0;
+            let combinedTail = filteredTail;
+
+            if (
+              interval !== '1M' &&
+              baseLastTime > 0 &&
+              combinedTail[0].time > baseLastTime + step
+            ) {
+              const missingTailBars =
+                Math.floor((combinedTail[0].time - baseLastTime) / step) - 1;
+              if (
+                supportsEndTimePagination &&
+                missingTailBars <= MAX_INTERNAL_GAP_BACKFILL_BARS
+              ) {
+                const backfill = await fetchBackfillRange(
+                  upper,
+                  interval,
+                  baseLastTime,
+                  combinedTail[0].time,
+                  batchLimit,
+                  MAX_DELTA_BACKFILL_PAGES
+                );
+                if (backfill.candles.length > 0) {
+                  combinedTail = mergeCandlesByTime(backfill.candles, combinedTail);
+                }
+              }
+
+              if (
+                isContinuous &&
+                combinedTail[0].time > baseLastTime + step &&
+                missingTailBars > MAX_INTERNAL_GAP_BACKFILL_BARS
+              ) {
+                // Cache is too stale to bridge cleanly — replace with recent contiguous tail
+                shouldReplace = true;
+                removedExisting = true;
+                nextCandles = combinedTail;
+                didMutate = true;
+              } else {
+                const tailMerge = mergeTailCandlesByTime(
+                  latestBase.candles,
+                  combinedTail,
+                  interval
+                );
+                nextCandles = tailMerge.candles;
+                removedExisting = tailMerge.removedExisting;
+                didMutate = true;
+              }
+            } else {
+              const tailMerge = mergeTailCandlesByTime(
+                latestBase.candles,
+                combinedTail,
+                interval
+              );
+              nextCandles = tailMerge.candles;
+              removedExisting = tailMerge.removedExisting;
+              didMutate = true;
+            }
+          }
+        }
       }
-      const activeExchange = res.activeExchange ?? latestBase.activeExchange;
-      const { stored, replaced } = setRamCachedKlines(
-        {
-          symbol: upper,
+    }
+
+    // Phase 2 — Internal gap repair for continuous 24/7 Binance markets
+    if (isContinuous && nextCandles.length >= 2) {
+      const gaps = getRepairableInternalGaps(upper, interval, nextCandles);
+      let remainingPages = MAX_DELTA_BACKFILL_PAGES;
+
+      for (let gIdx = gaps.length - 1; gIdx >= 0 && remainingPages > 0; gIdx -= 1) {
+        const gap = gaps[gIdx];
+        if (gap.missingBars > MAX_INTERNAL_GAP_BACKFILL_BARS) {
+          const afterGap = nextCandles.filter((c) => c.time >= gap.nextTime);
+          if (afterGap.length >= 300) {
+            nextCandles = afterGap;
+            removedExisting = true;
+            didMutate = true;
+            break;
+          }
+          markGapUnfillable(syncKey, gap.prevTime, gap.nextTime);
+          continue;
+        }
+
+        const gapPageBudget = remainingPages;
+        const backfill = await fetchBackfillRange(
+          upper,
           interval,
-          candles: nextCandles,
-          fetchedAt: Date.now(),
-          activeExchange,
-        },
-        { replace: shouldReplace || removedExisting }
-      );
-      scheduleDiskCacheWrite(stored, true, shouldReplace || removedExisting || replaced);
-      return {
-        candles: stored.candles.slice(),
-        isDemo: false,
-        activeExchange: stored.activeExchange,
-      };
-    })
+          gap.prevTime,
+          gap.nextTime,
+          batchLimit,
+          gapPageBudget
+        );
+        remainingPages -= backfill.pagesUsed;
+
+        const strictlyInside = backfill.candles.filter(
+          (c) => c.time > gap.prevTime && c.time < gap.nextTime
+        );
+        if (strictlyInside.length > 0) {
+          // Use mergeCandlesByTime so candles after gap.nextTime are preserved.
+          nextCandles = mergeCandlesByTime(nextCandles, strictlyInside);
+          didMutate = true;
+        }
+
+        if (!backfill.bridged) {
+          if (strictlyInside.length === 0) {
+            markGapUnfillable(syncKey, gap.prevTime, gap.nextTime);
+          } else if (backfill.pagesUsed < gapPageBudget) {
+            const subNext = strictlyInside[0].time;
+            if (subNext > gap.prevTime + step) {
+              markGapUnfillable(syncKey, gap.prevTime, subNext);
+            }
+          }
+        }
+      }
+    }
+
+    if (!didMutate) return null;
+
+    const { stored, replaced } = setRamCachedKlines(
+      {
+        symbol: upper,
+        interval,
+        candles: nextCandles,
+        fetchedAt: Date.now(),
+        activeExchange,
+      },
+      { replace: shouldReplace || removedExisting }
+    );
+    scheduleDiskCacheWrite(stored, true, shouldReplace || removedExisting || replaced);
+    return {
+      candles: stored.candles.slice(),
+      isDemo: false,
+      activeExchange: stored.activeExchange,
+    };
+  })()
     .catch(() => null)
     .finally(() => {
       inflightDeltaSync.delete(syncKey);
@@ -1855,7 +2122,8 @@ export async function prefetchKlines(
   if (ramHit && ramHit.candles.length > 0) {
     const lastTime = ramHit.candles[ramHit.candles.length - 1]?.time ?? 0;
     const elapsedBars = Math.max(0, Math.floor((Date.now() / 1000 - lastTime) / step));
-    if (Date.now() - ramHit.fetchedAt < 60_000 && elapsedBars < 2) {
+    const hasGaps = getRepairableInternalGaps(upper, interval, ramHit.candles).length > 0;
+    if (!hasGaps && Date.now() - ramHit.fetchedAt < 60_000 && elapsedBars < 2) {
       return 'ram';
     }
     const rateSource = getRateLimitSourceForSymbol(upper);
@@ -1870,7 +2138,8 @@ export async function prefetchKlines(
   if (diskHit && diskHit.candles.length > 0) {
     const lastTime = diskHit.candles[diskHit.candles.length - 1]?.time ?? 0;
     const elapsedBars = Math.max(0, Math.floor((Date.now() / 1000 - lastTime) / step));
-    if (elapsedBars >= 1 || Date.now() - diskHit.fetchedAt >= 20_000) {
+    const hasGaps = getRepairableInternalGaps(upper, interval, diskHit.candles).length > 0;
+    if (hasGaps || elapsedBars >= 1 || Date.now() - diskHit.fetchedAt >= 20_000) {
       const rateSource = getRateLimitSourceForSymbol(upper);
       if (!rateSource || !getBinanceRateLimitInfo(rateSource)) {
         void syncKlinesDelta(upper, interval, diskHit);
