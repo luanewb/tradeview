@@ -1,0 +1,92 @@
+//@version=5
+indicator(title="EMA Cross (34/89)", shorttitle="EMA Cross 34/89", overlay=true)
+
+// --- Inputs -----------------------------------------------------------------
+ema_fast_len = input.int(34, title="Fast EMA", minval=1, group="EMA Settings")
+ema_slow_len = input.int(89, title="Slow EMA", minval=1, group="EMA Settings")
+ema_src      = input.source(close, title="Price Source", group="EMA Settings")
+
+trend_group = "Trend Statistics"
+show_stats  = input.bool(false, title="Show Trend Table", group=trend_group)
+show_m5     = input.bool(true, title="M5", group=trend_group, inline="tf_1")
+show_m15    = input.bool(true, title="M15", group=trend_group, inline="tf_1")
+show_h1     = input.bool(true, title="H1", group=trend_group, inline="tf_2")
+show_h4     = input.bool(true, title="H4", group=trend_group, inline="tf_2")
+show_d1     = input.bool(true, title="D1", group=trend_group, inline="tf_2")
+
+// --- Constants --------------------------------------------------------------
+BULL_BG    = color.new(color.green, 85)
+BEAR_BG    = color.new(color.red, 85)
+TBL_BG     = color.rgb(20, 24, 35)
+TBL_BORDER = color.rgb(43, 49, 67)
+HEADER_BG  = color.rgb(30, 36, 50)
+LABEL_BG   = color.rgb(26, 32, 44)
+UP_BG      = color.rgb(38, 166, 154)
+DOWN_BG    = color.rgb(239, 83, 80)
+UNDEF_BG   = color.rgb(120, 123, 134)
+
+// --- EMA Calculation & Plots ------------------------------------------------
+ema_fast = ta.ema(ema_src, ema_fast_len)
+ema_slow = ta.ema(ema_src, ema_slow_len)
+
+plot(ema_fast, title="Fast EMA", color=color.green, linewidth=2)
+plot(ema_slow, title="Slow EMA", color=color.orange, linewidth=2)
+
+// --- Crossover Detection & Signals ------------------------------------------
+bull_cross = ta.crossover(ema_fast, ema_slow)
+bear_cross = ta.crossunder(ema_fast, ema_slow)
+
+plotshape(bull_cross, title="Buy Signal", style=shape.labelup,
+     location=location.belowbar, color=color.green,
+     textcolor=color.white, text="BUY", size=size.small)
+
+plotshape(bear_cross, title="Sell Signal", style=shape.labeldown,
+     location=location.abovebar, color=color.red,
+     textcolor=color.white, text="SELL", size=size.small)
+
+bgcolor(bull_cross ? BULL_BG : bear_cross ? BEAR_BG : na, title="Crossover Background")
+
+// --- Alerts -----------------------------------------------------------------
+alertcondition(bull_cross, title="EMA Cross Up", message="The fast EMA crossed above the slow EMA - BUY signal!")
+alertcondition(bear_cross, title="EMA Cross Down", message="The fast EMA crossed below the slow EMA - SELL signal!")
+
+// --- Multi-Timeframe Trend Data (5 single series instead of 10) -------------
+m5_diff  = request.security(syminfo.tickerid, "5",   ta.ema(ema_src, ema_fast_len) - ta.ema(ema_src, ema_slow_len))
+m15_diff = request.security(syminfo.tickerid, "15",  ta.ema(ema_src, ema_fast_len) - ta.ema(ema_src, ema_slow_len))
+h1_diff  = request.security(syminfo.tickerid, "60",  ta.ema(ema_src, ema_fast_len) - ta.ema(ema_src, ema_slow_len))
+h4_diff  = request.security(syminfo.tickerid, "240", ta.ema(ema_src, ema_fast_len) - ta.ema(ema_src, ema_slow_len))
+d1_diff  = request.security(syminfo.tickerid, "D",   ta.ema(ema_src, ema_fast_len) - ta.ema(ema_src, ema_slow_len))
+
+// --- Trend Table ------------------------------------------------------------
+visible_rows = (show_m5 ? 1 : 0) + (show_m15 ? 1 : 0) + (show_h1 ? 1 : 0) + (show_h4 ? 1 : 0) + (show_d1 ? 1 : 0)
+
+drawTrendRow(tbl, row, tf_label, diff) =>
+    trend_up    = diff > 0
+    trend_down  = diff < 0
+    trend_color = trend_up ? UP_BG : trend_down ? DOWN_BG : UNDEF_BG
+    trend_text  = trend_up ? "UP" : trend_down ? "DOWN" : "UNDEFINED"
+    table.cell(tbl, 0, row, tf_label, text_color=color.white, bgcolor=LABEL_BG, text_size=size.small)
+    table.cell(tbl, 1, row, trend_text, text_color=color.white, bgcolor=trend_color, text_size=size.small)
+
+var table trendTable = show_stats and visible_rows > 0 ? table.new(position=position.bottom_left, columns=2, rows=visible_rows + 1, bgcolor=TBL_BG, border_color=TBL_BORDER, border_width=1) : na
+
+if barstate.isfirst and not na(trendTable)
+    table.cell(trendTable, 0, 0, "Timeframe", text_color=color.white, bgcolor=HEADER_BG, text_size=size.small)
+    table.cell(trendTable, 1, 0, "Trend", text_color=color.white, bgcolor=HEADER_BG, text_size=size.small)
+
+if barstate.islast and not na(trendTable)
+    row = 1
+    if show_m5
+        drawTrendRow(trendTable, row, "M5", m5_diff)
+        row += 1
+    if show_m15
+        drawTrendRow(trendTable, row, "M15", m15_diff)
+        row += 1
+    if show_h1
+        drawTrendRow(trendTable, row, "H1", h1_diff)
+        row += 1
+    if show_h4
+        drawTrendRow(trendTable, row, "H4", h4_diff)
+        row += 1
+    if show_d1
+        drawTrendRow(trendTable, row, "D1", d1_diff)
