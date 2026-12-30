@@ -1,0 +1,147 @@
+//@version=5
+strategy("BB Breakout with RR", overlay=true, pyramiding=0, initial_capital=10000, currency=currency.USD)
+
+// Inputs
+src = input.source(close, title='Source')
+length = input.int(55, minval=1, title='SMA Length')
+mult = input.float(1.0, minval=0.236, maxval=2.0, title='Standard Deviation')
+showType = input.string('Both', options=['Longs Only', 'Shorts Only', 'Both'], title='Trade Type')
+colorBars = input.bool(true, title='Color Bars')
+riskPercent = input.float(1.0, title='Risk per trade (%)', minval=0.1, step=0.1)
+
+useRR = input.bool(true, title='Use Risk-Reward Ratio')
+rrRatio = input.float(1.5, minval=0.5, maxval=20.0, title='Risk-Reward Ratio')
+bandWidthThreshold = input.float(10.0, minval=0.01, maxval=100.0, title='Band Width Threshold (%)', step=0.01)
+useBreakeven = input.bool(true, title='Use Breakeven (Move SL to Entry at RR 1:1)')
+showStatsTable = input.bool(true, title='Show Stats Table')
+
+// Backtest Range
+fromMonth = input.int(1, title='From Month', minval=1, maxval=12)
+fromDay = input.int(1, title='From Day', minval=1, maxval=31)
+fromYear = input.int(2018, title='From Year', minval=2011)
+toMonth = input.int(1, title='To Month', minval=1, maxval=12)
+toDay = input.int(1, title='To Day', minval=1, maxval=31)
+toYear = input.int(9999, title='To Year', minval=2010)
+
+inWindow = time >= timestamp(fromYear, fromMonth, fromDay, 0, 0) and time <= timestamp(toYear, toMonth, toDay, 23, 59)
+
+// Bollinger Bands & Band Width
+basis = ta.sma(src, length)
+dev = mult * ta.stdev(src, length)
+upper = basis + dev
+lower = basis - dev
+
+bandWidthRounded = math.round(((2.0 * dev) / close) * 10000.0) / 100.0
+bandWidthOk = bandWidthRounded <= bandWidthThreshold
+
+// Alternating Breakout Signals
+longCond = src > upper and bandWidthOk
+shortCond = src < lower and bandWidthOk
+
+var int lastDir = 0
+longSignal = longCond and lastDir != 1
+shortSignal = shortCond and lastDir != -1
+if longCond
+    lastDir := 1
+else if shortCond
+    lastDir := -1
+
+// Plots & Bar Colors
+plot(upper, color=color.new(color.red, 75), title='Upper Band')
+plot(lower, color=color.new(color.green, 75), title='Lower Band')
+plot(basis, color=color.new(color.blue, 75), linewidth=2, editable=false, title='Basis')
+plot(bandWidthRounded, title='Band Width (%)', color=color.new(color.orange, 0), linewidth=1, style=plot.style_linebr, display=display.status_line + display.data_window)
+
+bcol = src > basis ? color.green : src < basis ? color.red : na
+barcolor(colorBars ? bcol : na, editable=false, title='Color Bars')
+
+// Position State (single unified slot since pyramiding=0)
+var float activeSL = na
+var float takeProfit = na
+var bool beActivated = false
+
+if strategy.position_size != 0
+    isLong = strategy.position_size > 0
+    fillPrice = strategy.position_avg_price
+    if useBreakeven and not beActivated and not na(activeSL)
+        rr1Level = 2.0 * fillPrice - activeSL
+        hitRR1 = isLong ? (fillPrice > activeSL and close >= rr1Level) : (fillPrice < activeSL and close <= rr1Level)
+        if hitRR1
+            activeSL := fillPrice
+            beActivated := true
+            strategy.exit(isLong ? 'Long TP/SL' : 'Short TP/SL', isLong ? 'Long' : 'Short', stop=activeSL, limit=takeProfit)
+    if not useRR and ((isLong and shortSignal) or (not isLong and longSignal))
+        strategy.close(isLong ? 'Long' : 'Short', comment='Opposite Signal')
+else
+    activeSL := na
+    takeProfit := na
+    beActivated := false
+
+    canLong = inWindow and (showType == 'Longs Only' or showType == 'Both') and longSignal
+    canShort = inWindow and (showType == 'Shorts Only' or showType == 'Both') and shortSignal
+
+    if canLong or canShort
+        isLong = canLong
+        sl = isLong ? lower : upper
+        risk = isLong ? (close - sl) : (sl - close)
+        if risk > syminfo.mintick
+            qty = strategy.equity * riskPercent / 100.0 / (risk * syminfo.pointvalue)
+            if qty > 0
+                activeSL := sl
+                takeProfit := useRR ? (isLong ? close + risk * rrRatio : close - risk * rrRatio) : na
+                entryId = isLong ? 'Long' : 'Short'
+                exitId = isLong ? 'Long TP/SL' : 'Short TP/SL'
+                strategy.entry(entryId, direction=isLong ? strategy.long : strategy.short, qty=qty)
+                strategy.exit(exitId, entryId, stop=activeSL, limit=takeProfit)
+
+// Plot Active SL / TP
+plot(strategy.position_size != 0 ? activeSL : na, title='Stop Loss', color=color.red, linewidth=2, style=plot.style_linebr)
+plot(strategy.position_size != 0 ? takeProfit : na, title='Take Profit', color=color.green, linewidth=2, style=plot.style_linebr)
+
+// Performance Stats
+var int currentWinStreak = 0
+var int currentLoseStreak = 0
+var int maxWinStreak = 0
+var int maxLoseStreak = 0
+var float peakEquity = na
+var float maxDrawdownPercent = 0.0
+var table statsTable = table.new(position.top_right, 2, 10, bgcolor=color.new(color.black, 5), frame_color=color.white, frame_width=1, border_color=color.gray, border_width=1)
+
+if strategy.closedtrades > strategy.closedtrades[1]
+    lastProfit = strategy.closedtrades.profit(strategy.closedtrades - 1)
+    if lastProfit > 0
+        currentWinStreak += 1
+        currentLoseStreak := 0
+        maxWinStreak := math.max(maxWinStreak, currentWinStreak)
+    else if lastProfit < 0
+        currentLoseStreak += 1
+        currentWinStreak := 0
+        maxLoseStreak := math.max(maxLoseStreak, currentLoseStreak)
+
+peakEquity := na(peakEquity) ? strategy.equity : math.max(peakEquity, strategy.equity)
+currentDrawdownPercent = peakEquity > 0 ? (peakEquity - strategy.equity) / peakEquity * 100.0 : 0.0
+maxDrawdownPercent := math.max(maxDrawdownPercent, currentDrawdownPercent)
+
+setRow(row, rowLabel, value, valueColor, bgColor) =>
+    table.cell(statsTable, 0, row, rowLabel, text_color=color.white, bgcolor=bgColor, text_size=size.small)
+    table.cell(statsTable, 1, row, value, text_color=valueColor, bgcolor=bgColor, text_size=size.small)
+
+if barstate.islast
+    if showStatsTable
+        closedTrades = strategy.wintrades + strategy.losstrades
+        winRate = closedTrades > 0 ? strategy.wintrades / closedTrades * 100.0 : 0.0
+        profitPercent = strategy.initial_capital > 0 ? strategy.netprofit / strategy.initial_capital * 100.0 : 0.0
+        headerBg = color.new(color.blue, 15)
+        rowBg = color.new(color.black, 5)
+        setRow(0, 'Stats', 'Value', color.white, headerBg)
+        setRow(1, 'Initial Capital', '$' + str.tostring(strategy.initial_capital, '#,###'), color.white, rowBg)
+        setRow(2, 'Risk / Trade', str.tostring(riskPercent, '#.##') + '%', color.white, rowBg)
+        setRow(3, 'Wins', str.tostring(strategy.wintrades), color.lime, rowBg)
+        setRow(4, 'Losses', str.tostring(strategy.losstrades), color.red, rowBg)
+        setRow(5, 'Win Rate', str.tostring(winRate, '#.##') + '%', color.white, rowBg)
+        setRow(6, 'Profit', str.tostring(profitPercent, '#.##') + '%', profitPercent >= 0 ? color.lime : color.red, rowBg)
+        setRow(7, 'Max Drawdown', str.tostring(maxDrawdownPercent, '#.##') + '%', color.orange, rowBg)
+        setRow(8, 'Max Lose Streak', str.tostring(maxLoseStreak), color.red, rowBg)
+        setRow(9, 'Max Win Streak', str.tostring(maxWinStreak), color.lime, rowBg)
+    else
+        table.clear(statsTable, 0, 0, 1, 9)
