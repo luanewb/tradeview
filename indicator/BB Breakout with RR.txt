@@ -94,9 +94,11 @@ else
                 strategy.entry(entryId, direction=isLong ? strategy.long : strategy.short, qty=qty)
                 strategy.exit(exitId, entryId, stop=activeSL, limit=takeProfit)
 
-// Plot Active SL / TP
-plot(strategy.position_size != 0 ? activeSL : na, title='Stop Loss', color=color.red, linewidth=2, style=plot.style_linebr)
-plot(strategy.position_size != 0 ? takeProfit : na, title='Take Profit', color=color.green, linewidth=2, style=plot.style_linebr)
+// Plot Active SL / TP (separate Long/Short series so back-to-back reversals break cleanly)
+plot(strategy.position_size > 0 ? activeSL : na, title='Long Stop Loss', color=color.red, linewidth=2, style=plot.style_linebr)
+plot(strategy.position_size > 0 ? takeProfit : na, title='Long Take Profit', color=color.green, linewidth=2, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? activeSL : na, title='Short Stop Loss', color=color.red, linewidth=2, style=plot.style_linebr)
+plot(strategy.position_size < 0 ? takeProfit : na, title='Short Take Profit', color=color.green, linewidth=2, style=plot.style_linebr)
 
 // Performance Stats
 var int currentWinStreak = 0
