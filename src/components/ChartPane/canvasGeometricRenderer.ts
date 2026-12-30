@@ -29,6 +29,26 @@ export interface GeometricCanvasDrawParams {
     xEnd: number,
     yLine: number
   ) => void;
+  getOnLineTextCutout?: (
+    ctx: CanvasRenderingContext2D,
+    d: DrawingObject,
+    xStart: number,
+    xEnd: number,
+    yLine: number
+  ) => { x: number; y: number; w: number; h: number } | null;
+}
+
+function clipExcludingRect(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  rect: { x: number; y: number; w: number; h: number } | null
+): void {
+  if (!rect) return;
+  ctx.beginPath();
+  ctx.rect(0, 0, width, height);
+  ctx.rect(rect.x, rect.y, rect.w, rect.h);
+  ctx.clip('evenodd');
 }
 
 function drawSmoothFreehandPath(ctx: CanvasRenderingContext2D, coords: XY[]): void {
@@ -90,6 +110,7 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
     accentColor,
     drawHandles,
     drawOnLineText,
+    getOnLineTextCutout,
   } = params;
 
   if (coords.length === 0) return;
@@ -181,7 +202,12 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
 
   if (d.tool === 'arrow') {
     const ext = extendLine(p1, p2, width, height, Boolean(d.extendLeft), Boolean(d.extendRight));
+    const cutout =
+      getOnLineTextCutout?.(ctx, d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2) ??
+      null;
     ctx.save();
+    ctx.save();
+    clipExcludingRect(ctx, width, height, cutout);
     ctx.globalAlpha = strokeOpacity;
     ctx.strokeStyle = d.color;
     ctx.lineWidth = d.lineWidth;
@@ -190,7 +216,9 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
     ctx.moveTo(ext.x1, ext.y1);
     ctx.lineTo(ext.x2, ext.y2);
     ctx.stroke();
+    ctx.restore();
 
+    ctx.globalAlpha = strokeOpacity;
     ctx.setLineDash([]);
     const headLen = Math.max(10, 7 + d.lineWidth * 2.2);
     drawArrowHead(ctx, p1, p2, headLen, Math.PI / 6.5, true, d.color);
@@ -210,8 +238,13 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
       len > headLen * 0.7
         ? { x: p2.x - Math.cos(angle) * headLen * 0.65, y: p2.y - Math.sin(angle) * headLen * 0.65 }
         : p1;
+    const cutout =
+      getOnLineTextCutout?.(ctx, d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2) ??
+      null;
 
     ctx.save();
+    ctx.save();
+    clipExcludingRect(ctx, width, height, cutout);
     ctx.globalAlpha = strokeOpacity;
     ctx.strokeStyle = d.color;
     ctx.lineWidth = lw;
@@ -221,7 +254,9 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
     ctx.moveTo(p1.x, p1.y);
     ctx.lineTo(shaftEnd.x, shaftEnd.y);
     ctx.stroke();
+    ctx.restore();
 
+    ctx.globalAlpha = strokeOpacity;
     drawArrowHead(ctx, p1, p2, headLen, Math.PI / 5.2, true, d.color);
     ctx.restore();
 
@@ -255,6 +290,9 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
       const midAlpha = Math.max(0, Math.min(1, (d.midlineOpacity ?? 100) / 100));
       if (midAlpha > 0 && midWidth > 0) {
         const midY = midWidth <= 1.5 ? Math.floor((yTop + yBottom) / 2) + 0.5 : (yTop + yBottom) / 2;
+        const cutout = getOnLineTextCutout?.(ctx, d, drawX1, drawX2, (yTop + yBottom) / 2) ?? null;
+        ctx.save();
+        clipExcludingRect(ctx, width, height, cutout);
         ctx.globalAlpha = midAlpha;
         ctx.strokeStyle = d.midlineColor ?? '#9C27B0';
         ctx.lineWidth = midWidth;
@@ -263,6 +301,7 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
         ctx.moveTo(drawX1, midY);
         ctx.lineTo(drawX2, midY);
         ctx.stroke();
+        ctx.restore();
       }
     }
 

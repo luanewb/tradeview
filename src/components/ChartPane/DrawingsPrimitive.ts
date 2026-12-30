@@ -295,6 +295,124 @@ function drawAlertBadgeTooltip(
   ctx.restore();
 }
 
+export interface OnLineTextCutout {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface OnLineTextLayout {
+  lines: string[];
+  font: string;
+  lineHeight: number;
+  x: number;
+  textAlign: CanvasTextAlign;
+  firstLineCenterY: number;
+  cutoutRect: OnLineTextCutout | null;
+}
+
+function computeOnLineTextLayout(
+  ctx: CanvasRenderingContext2D,
+  d: DrawingObject,
+  xStart: number,
+  xEnd: number,
+  yLine: number
+): OnLineTextLayout | null {
+  if (!d.text || d.showText === false) return null;
+  const hAlign = d.textHAlign ?? 'center';
+  const vAlign = d.textVAlign ?? 'top';
+  const fontSize = d.fontSize ?? 12;
+  const font = `${d.fontItalic ? 'italic ' : ''}${d.fontBold ? 700 : 500} ${fontSize}px ${CHART_FONT}`;
+  const lines = d.text.split(/\r?\n/);
+  const lineHeight = Math.round(fontSize * 1.25);
+  const totalH = lines.length * lineHeight;
+
+  ctx.save();
+  ctx.font = font;
+  let maxW = 0;
+  for (const line of lines) {
+    const w = ctx.measureText(line).width;
+    if (w > maxW) maxW = w;
+  }
+  ctx.restore();
+
+  const loX = Math.min(xStart, xEnd);
+  const hiX = Math.max(xStart, xEnd);
+  let x: number;
+  let textAlign: CanvasTextAlign;
+  let boxLeft: number;
+  if (hAlign === 'left') {
+    x = loX + 10;
+    textAlign = 'left';
+    boxLeft = x;
+  } else if (hAlign === 'right') {
+    x = hiX - 6;
+    textAlign = 'right';
+    boxLeft = x - maxW;
+  } else {
+    x = (loX + hiX) / 2;
+    textAlign = 'center';
+    boxLeft = x - maxW / 2;
+  }
+
+  let blockTop: number;
+  let cutoutRect: OnLineTextCutout | null = null;
+  if (vAlign === 'top') {
+    blockTop = yLine - 5 - totalH;
+  } else if (vAlign === 'bottom') {
+    blockTop = yLine + 5;
+  } else {
+    blockTop = yLine - totalH / 2;
+    cutoutRect = {
+      x: boxLeft - 5,
+      y: blockTop - 2,
+      w: maxW + 10,
+      h: totalH + 4,
+    };
+  }
+
+  return {
+    lines,
+    font,
+    lineHeight,
+    x,
+    textAlign,
+    firstLineCenterY: blockTop + lineHeight / 2,
+    cutoutRect,
+  };
+}
+
+function renderOnLineTextLayout(
+  ctx: CanvasRenderingContext2D,
+  d: DrawingObject,
+  layout: OnLineTextLayout
+): void {
+  ctx.save();
+  ctx.globalAlpha = (d.textOpacity ?? 100) / 100;
+  ctx.fillStyle = d.textColor ?? d.color;
+  ctx.font = layout.font;
+  ctx.textAlign = layout.textAlign;
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < layout.lines.length; i++) {
+    ctx.fillText(layout.lines[i], layout.x, layout.firstLineCenterY + i * layout.lineHeight);
+  }
+  ctx.restore();
+}
+
+function clipExcludingRect(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  rect: OnLineTextCutout | null
+): void {
+  if (!rect) return;
+  ctx.beginPath();
+  ctx.rect(0, 0, width, height);
+  ctx.rect(rect.x, rect.y, rect.w, rect.h);
+  ctx.clip('evenodd');
+}
+
 function drawOnLineText(
   ctx: CanvasRenderingContext2D,
   d: DrawingObject,
@@ -302,29 +420,8 @@ function drawOnLineText(
   xEnd: number,
   yLine: number
 ): void {
-  if (!d.text || d.showText === false) return;
-  const hAlign = d.textHAlign ?? 'center';
-  const vAlign = d.textVAlign ?? 'top';
-  const x =
-    hAlign === 'left' ? xStart + 8 : hAlign === 'right' ? xEnd - 10 : (xStart + xEnd) / 2;
-  const textAlign: CanvasTextAlign =
-    hAlign === 'left' ? 'left' : hAlign === 'right' ? 'right' : 'center';
-  const fontSize = d.fontSize ?? 12;
-  const y =
-    vAlign === 'top'
-      ? yLine - 6
-      : vAlign === 'bottom'
-      ? yLine + fontSize + 5
-      : yLine + fontSize * 0.35;
-
-  ctx.save();
-  ctx.globalAlpha = (d.textOpacity ?? 100) / 100;
-  ctx.fillStyle = d.textColor ?? d.color;
-  ctx.font = `${d.fontItalic ? 'italic ' : ''}${d.fontBold ? 700 : 500} ${fontSize}px ${CHART_FONT}`;
-  ctx.textAlign = textAlign;
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillText(d.text, x, y);
-  ctx.restore();
+  const layout = computeOnLineTextLayout(ctx, d, xStart, xEnd, yLine);
+  if (layout) renderOnLineTextLayout(ctx, d, layout);
 }
 
 class DrawingPriceAxisView implements ISeriesPrimitiveAxisView {
@@ -1063,7 +1160,9 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     if (d.tool === 'hline') {
       const p = coords[0];
       const y = d.lineWidth <= 1.5 ? snapHalf(p.y) : p.y;
+      const textLayout = computeOnLineTextLayout(ctx, d, 10, width - 10, p.y);
       ctx.save();
+      clipExcludingRect(ctx, width, height, textLayout?.cutoutRect ?? null);
       ctx.globalAlpha = strokeOpacity;
       ctx.strokeStyle = d.color;
       ctx.lineWidth = d.lineWidth;
@@ -1073,7 +1172,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.lineTo(width, y);
       ctx.stroke();
       ctx.restore();
-      drawOnLineText(ctx, d, 10, width - 12, p.y);
+      if (textLayout) renderOnLineTextLayout(ctx, d, textLayout);
       drawHandles();
       return;
     }
@@ -1081,7 +1180,11 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     if (d.tool === 'hray') {
       const p = coords[0];
       const y = d.lineWidth <= 1.5 ? snapHalf(p.y) : p.y;
+      const textStartX = Math.max(10, p.x);
+      const textEndX = Math.max(textStartX, width - 10);
+      const textLayout = computeOnLineTextLayout(ctx, d, textStartX, textEndX, p.y);
       ctx.save();
+      clipExcludingRect(ctx, width, height, textLayout?.cutoutRect ?? null);
       ctx.globalAlpha = strokeOpacity;
       ctx.strokeStyle = d.color;
       ctx.lineWidth = d.lineWidth;
@@ -1091,7 +1194,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.lineTo(width, y);
       ctx.stroke();
       ctx.restore();
-      drawOnLineText(ctx, d, p.x, width - 12, p.y);
+      if (textLayout) renderOnLineTextLayout(ctx, d, textLayout);
       drawHandles();
       return;
     }
@@ -1175,6 +1278,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
         accentColor: palette.accent,
         drawHandles,
         drawOnLineText,
+        getOnLineTextCutout: (c, drw, xs, xe, yl) =>
+          computeOnLineTextLayout(c, drw, xs, xe, yl)?.cutoutRect ?? null,
       });
       return;
     }
@@ -1214,7 +1319,16 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       const boxX = Math.max(6, Math.min(width - boxW - 6, midX + 12));
       const boxY = Math.max(6, Math.min(height - boxH - 6, midY - boxH / 2));
 
+      const textLayout = computeOnLineTextLayout(
+        ctx,
+        d,
+        Math.min(p1.x, p2.x),
+        Math.max(p1.x, p2.x),
+        midY - 12
+      );
       ctx.save();
+      ctx.save();
+      clipExcludingRect(ctx, width, height, textLayout?.cutoutRect ?? null);
       ctx.globalAlpha = strokeOpacity;
       ctx.strokeStyle = d.color;
       ctx.lineWidth = d.lineWidth;
@@ -1223,6 +1337,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.moveTo(ext.x1, ext.y1);
       ctx.lineTo(ext.x2, ext.y2);
       ctx.stroke();
+      ctx.restore();
 
       ctx.setLineDash([]);
       ctx.fillStyle = palette.bgElevated;
@@ -1248,7 +1363,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.fillText(`Angle: ${angleDeg}°`, boxX + 8, boxY + 43);
       ctx.restore();
 
-      drawOnLineText(ctx, d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), midY - 12);
+      if (textLayout) renderOnLineTextLayout(ctx, d, textLayout);
       drawHandles();
       return;
     }
@@ -1260,6 +1375,13 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       const rad = Math.atan2(-dy, dx);
       const deg = Math.round((rad * 180) / Math.PI);
       const r = 34;
+      const textLayout = computeOnLineTextLayout(
+        ctx,
+        d,
+        Math.min(p1.x, p2.x),
+        Math.max(p1.x, p2.x),
+        (p1.y + p2.y) / 2
+      );
 
       ctx.save();
       // Horizontal baseline
@@ -1281,12 +1403,15 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.stroke();
 
       // Main line
+      ctx.save();
+      clipExcludingRect(ctx, width, height, textLayout?.cutoutRect ?? null);
       ctx.lineWidth = d.lineWidth;
       ctx.setLineDash(dash);
       ctx.beginPath();
       ctx.moveTo(ext.x1, ext.y1);
       ctx.lineTo(ext.x2, ext.y2);
       ctx.stroke();
+      ctx.restore();
 
       // Degree label
       ctx.fillStyle = d.color;
@@ -1296,7 +1421,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.fillText(`${deg}°`, p1.x + r + 10, p1.y + (dy <= 0 ? -8 : 16));
       ctx.restore();
 
-      drawOnLineText(ctx, d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2);
+      if (textLayout) renderOnLineTextLayout(ctx, d, textLayout);
       drawHandles();
       return;
     }
@@ -1305,7 +1430,15 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       const extLeft = d.tool === 'extended' || Boolean(d.extendLeft);
       const extRight = d.tool === 'ray' || d.tool === 'extended' || Boolean(d.extendRight);
       const ext = extendLine(p1, p2, width, height, extLeft, extRight);
+      const textLayout = computeOnLineTextLayout(
+        ctx,
+        d,
+        Math.min(p1.x, p2.x),
+        Math.max(p1.x, p2.x),
+        (p1.y + p2.y) / 2
+      );
       ctx.save();
+      clipExcludingRect(ctx, width, height, textLayout?.cutoutRect ?? null);
       ctx.globalAlpha = strokeOpacity;
       ctx.strokeStyle = d.color;
       ctx.lineWidth = d.lineWidth;
@@ -1316,7 +1449,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.stroke();
       ctx.restore();
 
-      drawOnLineText(ctx, d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2);
+      if (textLayout) renderOnLineTextLayout(ctx, d, textLayout);
       drawHandles();
       return;
     }

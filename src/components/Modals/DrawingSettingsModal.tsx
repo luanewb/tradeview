@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, Trash2, X } from 'lucide-react';
+import { ChevronDown, Save, Trash2, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
 import {
@@ -1767,7 +1767,11 @@ export const DrawingSettingsModal: React.FC = () => {
                       setTplName('');
                     }}
                   >
-                    Save
+                    {drawingTemplates.some(
+                      (t) => t.name.trim().toLowerCase() === tplName.trim().toLowerCase()
+                    )
+                      ? 'Update'
+                      : 'Save'}
                   </button>
                 </div>
                 <button
@@ -1788,26 +1792,38 @@ export const DrawingSettingsModal: React.FC = () => {
                 {drawingTemplates.map((tpl) => (
                   <div
                     key={tpl.id}
-                    className="flex items-center justify-between rounded px-2 py-1 hover:bg-[var(--tv-bg-hover)]"
+                    className="flex items-center justify-between gap-1 rounded px-2 py-1 hover:bg-[var(--tv-bg-hover)]"
                   >
                     <button
                       type="button"
-                      className="flex flex-1 items-center gap-2 text-left"
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       onClick={() => {
                         applyDrawingTemplate(drawing.id, tpl);
                         setShowTplMenu(false);
                       }}
                     >
                       <span
-                        className="h-3 w-3 rounded-sm"
+                        className="h-3 w-3 shrink-0 rounded-sm"
                         style={{ backgroundColor: tpl.color }}
                       />
                       <span className="truncate">{tpl.name}</span>
                     </button>
                     <button
                       type="button"
+                      className="p-0.5 hover:text-[#2962FF]"
+                      onClick={() => {
+                        saveDrawingTemplate(tpl.name, drawing);
+                        setShowTplMenu(false);
+                      }}
+                      title="Update template with current drawing"
+                    >
+                      <Save size={12} />
+                    </button>
+                    <button
+                      type="button"
                       className="p-0.5 hover:text-[#F23645]"
                       onClick={() => deleteDrawingTemplate(tpl.id)}
+                      title="Delete template"
                     >
                       <Trash2 size={12} />
                     </button>

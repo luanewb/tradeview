@@ -2836,9 +2836,7 @@ export const useTradeStore = create<TradeStore>()(
       saveDrawingTemplate: (name, drawing) => {
         const clean = name.trim();
         if (!clean) return;
-        const tpl: DrawingTemplate = {
-          id: `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: clean,
+        const fields: Omit<DrawingTemplate, 'id' | 'name'> = {
           color: drawing.color,
           opacity: drawing.opacity ?? 100,
           lineWidth: drawing.lineWidth,
@@ -2846,6 +2844,13 @@ export const useTradeStore = create<TradeStore>()(
           textColor: drawing.textColor,
           textOpacity: drawing.textOpacity ?? 100,
           fontSize: drawing.fontSize ?? 12,
+          fontBold: drawing.fontBold,
+          fontItalic: drawing.fontItalic,
+          textVAlign: drawing.textVAlign,
+          textHAlign: drawing.textHAlign,
+          text: drawing.text ?? '',
+          showText: drawing.showText ?? Boolean(drawing.text),
+          visibility: drawing.visibility ? { ...drawing.visibility } : undefined,
           showPriceLabel: drawing.showPriceLabel ?? true,
           ...(drawing.showBackground !== undefined ? { showBackground: drawing.showBackground } : {}),
           ...(drawing.bgColor !== undefined ? { bgColor: drawing.bgColor } : {}),
@@ -2858,7 +2863,29 @@ export const useTradeStore = create<TradeStore>()(
           ...(drawing.extendLeft !== undefined ? { extendLeft: drawing.extendLeft } : {}),
           ...(drawing.extendRight !== undefined ? { extendRight: drawing.extendRight } : {}),
         };
-        set((s) => ({ drawingTemplates: [...s.drawingTemplates, tpl] }));
+        const targetKey = clean.toLowerCase();
+        set((s) => {
+          let replaced = false;
+          const next: DrawingTemplate[] = [];
+          for (const t of s.drawingTemplates) {
+            if (t.name.trim().toLowerCase() === targetKey) {
+              if (!replaced) {
+                next.push({ id: t.id, name: clean, ...fields });
+                replaced = true;
+              }
+              continue;
+            }
+            next.push(t);
+          }
+          if (!replaced) {
+            next.push({
+              id: `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name: clean,
+              ...fields,
+            });
+          }
+          return { drawingTemplates: next };
+        });
       },
       deleteDrawingTemplate: (id) =>
         set((s) => ({ drawingTemplates: s.drawingTemplates.filter((t) => t.id !== id) })),
@@ -2873,6 +2900,11 @@ export const useTradeStore = create<TradeStore>()(
             textColor: tpl.textColor,
             textOpacity: tpl.textOpacity,
             fontSize: tpl.fontSize,
+            fontBold: tpl.fontBold,
+            fontItalic: tpl.fontItalic,
+            textVAlign: tpl.textVAlign,
+            textHAlign: tpl.textHAlign,
+            visibility: tpl.visibility,
             showPriceLabel: tpl.showPriceLabel,
             showBackground: tpl.showBackground,
             bgColor: tpl.bgColor,
@@ -2894,6 +2926,7 @@ export const useTradeStore = create<TradeStore>()(
                 },
               }
             : s.drawingToolDefaults;
+          const hasTplText = tpl.text !== undefined && tpl.text.length > 0;
           return withLayoutSync(s, {
             drawingToolDefaults: nextDrawingToolDefaults,
             undoStack: [...s.undoStack.slice(-30), s.drawings],
@@ -2909,6 +2942,13 @@ export const useTradeStore = create<TradeStore>()(
                     textColor: tpl.textColor ?? d.textColor,
                     textOpacity: tpl.textOpacity ?? d.textOpacity,
                     fontSize: tpl.fontSize ?? d.fontSize,
+                    fontBold: tpl.fontBold ?? d.fontBold,
+                    fontItalic: tpl.fontItalic ?? d.fontItalic,
+                    textVAlign: tpl.textVAlign ?? d.textVAlign,
+                    textHAlign: tpl.textHAlign ?? d.textHAlign,
+                    text: hasTplText ? tpl.text : d.text,
+                    showText: hasTplText ? (tpl.showText ?? true) : d.showText,
+                    visibility: tpl.visibility ? { ...tpl.visibility } : d.visibility,
                     showPriceLabel: tpl.showPriceLabel ?? d.showPriceLabel,
                     showBackground: tpl.showBackground ?? d.showBackground,
                     bgColor: tpl.bgColor ?? d.bgColor,

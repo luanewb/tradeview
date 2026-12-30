@@ -302,6 +302,13 @@ export interface DrawingTemplate {
   textColor?: string;
   textOpacity?: number;
   fontSize?: number;
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  textVAlign?: 'top' | 'middle' | 'bottom';
+  textHAlign?: 'left' | 'center' | 'right';
+  text?: string;
+  showText?: boolean;
+  visibility?: DrawingVisibility;
   showPriceLabel?: boolean;
   showBackground?: boolean;
   bgColor?: string;

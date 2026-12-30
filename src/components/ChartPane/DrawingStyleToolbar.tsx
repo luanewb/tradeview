@@ -10,6 +10,7 @@ import {
   MoreHorizontal,
   PaintBucket,
   Pencil,
+  Save,
   Send,
   Settings,
   Trash2,
@@ -268,7 +269,11 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                 className="rounded px-2 text-[11px] font-medium text-white"
                 style={{ backgroundColor: 'var(--tv-accent)' }}
               >
-                Save
+                {drawingTemplates.some(
+                  (t) => t.name.trim().toLowerCase() === tplName.trim().toLowerCase()
+                )
+                  ? 'Update'
+                  : 'Save'}
               </button>
             </form>
             <button
@@ -288,21 +293,32 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                 {drawingTemplates.map((tpl) => (
                   <div
                     key={tpl.id}
-                    className="flex items-center justify-between rounded px-2 py-1 hover:bg-[var(--tv-bg-hover)]"
+                    className="flex items-center justify-between gap-1 rounded px-2 py-1 hover:bg-[var(--tv-bg-hover)]"
                   >
                     <button
                       type="button"
-                      className="flex flex-1 items-center gap-2 text-left"
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       onClick={() => {
                         applyDrawingTemplate(drawing.id, tpl);
                         setOpenPop(null);
                       }}
                     >
                       <span
-                        className="h-3 w-3 rounded-sm"
+                        className="h-3 w-3 shrink-0 rounded-sm"
                         style={{ backgroundColor: tpl.color }}
                       />
                       <span className="truncate">{tpl.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="p-0.5 hover:text-[#2962FF]"
+                      onClick={() => {
+                        saveDrawingTemplate(tpl.name, drawing);
+                        setOpenPop(null);
+                      }}
+                      title="Update template with current drawing"
+                    >
+                      <Save size={12} />
                     </button>
                     <button
                       type="button"
