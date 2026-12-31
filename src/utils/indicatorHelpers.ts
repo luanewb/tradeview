@@ -148,41 +148,45 @@ export function applyHexOpacity(color: string, opacity?: number): string {
   return color;
 }
 
+const SOURCE_SUPPORTED_TYPES = new Set<IndicatorType>([
+  'SMA',
+  'EMA',
+  'WMA',
+  'HMA',
+  'ALMA',
+  'DEMA',
+  'TEMA',
+  'VWMA',
+  'BB',
+  'KC',
+  'ENV',
+  'LINREG',
+  'RSI',
+  'MACD',
+  'ROC',
+  'MOM',
+  'TSI',
+  'BB_PCT_B',
+  'BBW',
+]);
+
+const SMOOTHING_SUPPORTED_TYPES = new Set<IndicatorType>([
+  'SMA',
+  'EMA',
+  'WMA',
+  'HMA',
+  'DEMA',
+  'TEMA',
+  'ALMA',
+  'RSI',
+]);
+
 export function supportsIndicatorSource(type: IndicatorType): boolean {
-  return new Set<IndicatorType>([
-    'SMA',
-    'EMA',
-    'WMA',
-    'HMA',
-    'ALMA',
-    'DEMA',
-    'TEMA',
-    'VWMA',
-    'BB',
-    'KC',
-    'ENV',
-    'LINREG',
-    'RSI',
-    'MACD',
-    'ROC',
-    'MOM',
-    'TSI',
-    'BB_PCT_B',
-    'BBW',
-  ]).has(type);
+  return SOURCE_SUPPORTED_TYPES.has(type);
 }
 
 export function supportsIndicatorSmoothing(type: IndicatorType): boolean {
-  return new Set<IndicatorType>([
-    'SMA',
-    'EMA',
-    'WMA',
-    'HMA',
-    'DEMA',
-    'TEMA',
-    'ALMA',
-    'RSI',
-  ]).has(type);
+  return SMOOTHING_SUPPORTED_TYPES.has(type);
 }
 
 export function calculateSmoothingOnPoints(

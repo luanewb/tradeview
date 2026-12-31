@@ -115,23 +115,138 @@ export function rmaValues(src: number[], period: number): number[] {
   return out;
 }
 
+function rollingMaxNum(src: number[], period: number, requireAllFinite = false): number[] {
+  const n = src.length;
+  const p = Math.max(1, Math.floor(period));
+  const out = new Array<number>(n).fill(NaN);
+  if (n < p) return out;
+  const dq = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  let finiteRun = 0;
+  for (let i = 0; i < n; i++) {
+    const v = src[i];
+    if (Number.isFinite(v)) {
+      finiteRun += 1;
+      while (tail > head && src[dq[tail - 1]] <= v) tail -= 1;
+      dq[tail++] = i;
+    } else {
+      finiteRun = 0;
+    }
+    const minIdx = i - p + 1;
+    while (tail > head && dq[head] < minIdx) head += 1;
+    if (i >= p - 1 && tail > head && (!requireAllFinite || finiteRun >= p)) {
+      out[i] = src[dq[head]];
+    }
+  }
+  return out;
+}
+
+function rollingMinNum(src: number[], period: number, requireAllFinite = false): number[] {
+  const n = src.length;
+  const p = Math.max(1, Math.floor(period));
+  const out = new Array<number>(n).fill(NaN);
+  if (n < p) return out;
+  const dq = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  let finiteRun = 0;
+  for (let i = 0; i < n; i++) {
+    const v = src[i];
+    if (Number.isFinite(v)) {
+      finiteRun += 1;
+      while (tail > head && src[dq[tail - 1]] >= v) tail -= 1;
+      dq[tail++] = i;
+    } else {
+      finiteRun = 0;
+    }
+    const minIdx = i - p + 1;
+    while (tail > head && dq[head] < minIdx) head += 1;
+    if (i >= p - 1 && tail > head && (!requireAllFinite || finiteRun >= p)) {
+      out[i] = src[dq[head]];
+    }
+  }
+  return out;
+}
+
+function rollingHighLowCandles(
+  candles: Candle[],
+  period: number
+): { highs: number[]; lows: number[] } {
+  const n = candles.length;
+  const p = Math.max(1, Math.floor(period));
+  const highs = new Array<number>(n).fill(NaN);
+  const lows = new Array<number>(n).fill(NaN);
+  if (n < p) return { highs, lows };
+  const maxDq = new Int32Array(n);
+  const minDq = new Int32Array(n);
+  let maxHead = 0;
+  let maxTail = 0;
+  let minHead = 0;
+  let minTail = 0;
+  for (let i = 0; i < n; i++) {
+    const h = candles[i].high;
+    const l = candles[i].low;
+    while (maxTail > maxHead && candles[maxDq[maxTail - 1]].high <= h) maxTail -= 1;
+    maxDq[maxTail++] = i;
+    while (minTail > minHead && candles[minDq[minTail - 1]].low >= l) minTail -= 1;
+    minDq[minTail++] = i;
+    const minIdx = i - p + 1;
+    while (maxTail > maxHead && maxDq[maxHead] < minIdx) maxHead += 1;
+    while (minTail > minHead && minDq[minHead] < minIdx) minHead += 1;
+    if (i >= p - 1) {
+      highs[i] = candles[maxDq[maxHead]].high;
+      lows[i] = candles[minDq[minHead]].low;
+    }
+  }
+  return { highs, lows };
+}
+
 export function wmaValues(src: number[], period: number): number[] {
   const n = src.length;
   const p = Math.max(1, Math.floor(period));
   const out = new Array<number>(n).fill(NaN);
+  if (n < p) return out;
   const denom = (p * (p + 1)) / 2;
-  for (let i = p - 1; i < n; i++) {
-    let weighted = 0;
-    let ok = true;
-    for (let j = 0; j < p; j++) {
-      const v = src[i - p + 1 + j];
-      if (!Number.isFinite(v)) {
-        ok = false;
-        break;
-      }
-      weighted += v * (j + 1);
+  let windowSum = 0;
+  let weightedSum = 0;
+  let finiteRun = 0;
+  let sinceReset = 0;
+  for (let i = 0; i < n; i++) {
+    const v = src[i];
+    if (!Number.isFinite(v)) {
+      finiteRun = 0;
+      windowSum = 0;
+      weightedSum = 0;
+      sinceReset = 0;
+      continue;
     }
-    if (ok) out[i] = weighted / denom;
+    if (finiteRun < p) {
+      finiteRun += 1;
+      windowSum += v;
+      weightedSum += finiteRun * v;
+      if (finiteRun === p) {
+        out[i] = weightedSum / denom;
+        sinceReset = 0;
+      }
+    } else {
+      sinceReset += 1;
+      if (sinceReset >= 512) {
+        windowSum = 0;
+        weightedSum = 0;
+        for (let j = 0; j < p; j++) {
+          const val = src[i - p + 1 + j];
+          windowSum += val;
+          weightedSum += val * (j + 1);
+        }
+        sinceReset = 0;
+      } else {
+        const old = src[i - p];
+        weightedSum = weightedSum - windowSum + p * v;
+        windowSum = windowSum - old + v;
+      }
+      out[i] = weightedSum / denom;
+    }
   }
   return out;
 }
@@ -162,17 +277,44 @@ export function atrValues(candles: Candle[], period: number): number[] {
 export function stdevValues(src: number[], period: number): number[] {
   const n = src.length;
   const p = Math.max(1, Math.floor(period));
-  const mean = smaValues(src, p);
   const out = new Array<number>(n).fill(NaN);
-  for (let i = p - 1; i < n; i++) {
-    const m = mean[i];
-    if (!Number.isFinite(m)) continue;
-    let sq = 0;
-    for (let j = i - p + 1; j <= i; j++) {
-      const d = src[j] - m;
-      sq += d * d;
+  if (n < p) return out;
+  let finiteRun = 0;
+  let base = 0;
+  let sum = 0;
+  let sumSq = 0;
+  let sinceReset = 0;
+  for (let i = 0; i < n; i++) {
+    const v = src[i];
+    if (!Number.isFinite(v)) {
+      finiteRun = 0;
+      sum = 0;
+      sumSq = 0;
+      sinceReset = 0;
+      continue;
     }
-    out[i] = Math.sqrt(sq / p);
+    finiteRun += 1;
+    if (finiteRun < p) continue;
+    if (finiteRun === p || sinceReset >= 256) {
+      base = src[i - p + 1];
+      sum = 0;
+      sumSq = 0;
+      for (let j = i - p + 1; j <= i; j++) {
+        const d = src[j] - base;
+        sum += d;
+        sumSq += d * d;
+      }
+      sinceReset = 0;
+    } else {
+      const dOut = src[i - p] - base;
+      const dIn = v - base;
+      sum += dIn - dOut;
+      sumSq += dIn * dIn - dOut * dOut;
+      sinceReset += 1;
+    }
+    const meanShift = sum / p;
+    const variance = Math.max(0, sumSq / p - meanShift * meanShift);
+    out[i] = Math.sqrt(variance);
   }
   return out;
 }
@@ -340,17 +482,35 @@ export function calculateBollingerBands(
   const upper: LinePoint[] = [];
   const middle: LinePoint[] = [];
   const lower: LinePoint[] = [];
+  const n = candles.length;
   const p = Math.max(1, Math.floor(period));
-  for (let i = p - 1; i < candles.length; i++) {
-    let sum = 0;
-    for (let j = i - p + 1; j <= i; j++) sum += candles[j].close;
-    const mean = sum / p;
-    let sqSum = 0;
-    for (let j = i - p + 1; j <= i; j++) {
-      const d = candles[j].close - mean;
-      sqSum += d * d;
+  if (n < p) return { upper, middle, lower };
+
+  let base = 0;
+  let sum = 0;
+  let sumSq = 0;
+  let sinceReset = 0;
+  for (let i = p - 1; i < n; i++) {
+    if (i === p - 1 || sinceReset >= 256) {
+      base = candles[i - p + 1].close;
+      sum = 0;
+      sumSq = 0;
+      for (let j = i - p + 1; j <= i; j++) {
+        const d = candles[j].close - base;
+        sum += d;
+        sumSq += d * d;
+      }
+      sinceReset = 0;
+    } else {
+      const dOut = candles[i - p].close - base;
+      const dIn = candles[i].close - base;
+      sum += dIn - dOut;
+      sumSq += dIn * dIn - dOut * dOut;
+      sinceReset += 1;
     }
-    const sd = Math.sqrt(sqSum / p);
+    const meanShift = sum / p;
+    const mean = base + meanShift;
+    const sd = Math.sqrt(Math.max(0, sumSq / p - meanShift * meanShift));
     const t = candles[i].time;
     middle.push({ time: t, value: mean });
     upper.push({ time: t, value: mean + stdDevMultiplier * sd });
@@ -389,16 +549,14 @@ export function calculateDonchianChannels(
   period = 20
 ): { upper: LinePoint[]; middle: LinePoint[]; lower: LinePoint[] } {
   const p = Math.max(1, Math.floor(period));
+  const { highs, lows } = rollingHighLowCandles(candles, p);
   const upper: LinePoint[] = [];
   const middle: LinePoint[] = [];
   const lower: LinePoint[] = [];
   for (let i = p - 1; i < candles.length; i++) {
-    let hi = -Infinity;
-    let lo = Infinity;
-    for (let j = i - p + 1; j <= i; j++) {
-      if (candles[j].high > hi) hi = candles[j].high;
-      if (candles[j].low < lo) lo = candles[j].low;
-    }
+    const hi = highs[i];
+    const lo = lows[i];
+    if (!Number.isFinite(hi) || !Number.isFinite(lo)) continue;
     const t = candles[i].time;
     upper.push({ time: t, value: hi });
     lower.push({ time: t, value: lo });
@@ -447,17 +605,9 @@ export function calculateIchimoku(
 } {
   const n = candles.length;
   const step = estimateBarStep(candles);
-  const midRange = (idx: number, len: number): number => {
-    const p = Math.max(1, Math.floor(len));
-    if (idx < p - 1) return NaN;
-    let hi = -Infinity;
-    let lo = Infinity;
-    for (let j = idx - p + 1; j <= idx; j++) {
-      if (candles[j].high > hi) hi = candles[j].high;
-      if (candles[j].low < lo) lo = candles[j].low;
-    }
-    return (hi + lo) / 2;
-  };
+  const convHL = rollingHighLowCandles(candles, convPeriod);
+  const baseHL = rollingHighLowCandles(candles, basePeriod);
+  const spanBHL = rollingHighLowCandles(candles, spanBPeriod);
 
   const disp = Math.max(0, Math.floor(displacement));
   const timeAtShift = (idx: number, shift: number): number => {
@@ -474,9 +624,18 @@ export function calculateIchimoku(
   const chikou: LinePoint[] = [];
 
   for (let i = 0; i < n; i++) {
-    const tk = midRange(i, convPeriod);
-    const kj = midRange(i, basePeriod);
-    const sb = midRange(i, spanBPeriod);
+    const tk =
+      Number.isFinite(convHL.highs[i]) && Number.isFinite(convHL.lows[i])
+        ? (convHL.highs[i] + convHL.lows[i]) / 2
+        : NaN;
+    const kj =
+      Number.isFinite(baseHL.highs[i]) && Number.isFinite(baseHL.lows[i])
+        ? (baseHL.highs[i] + baseHL.lows[i]) / 2
+        : NaN;
+    const sb =
+      Number.isFinite(spanBHL.highs[i]) && Number.isFinite(spanBHL.lows[i])
+        ? (spanBHL.highs[i] + spanBHL.lows[i]) / 2
+        : NaN;
     const t = candles[i].time;
     if (Number.isFinite(tk)) tenkan.push({ time: t, value: tk });
     if (Number.isFinite(kj)) kijun.push({ time: t, value: kj });
@@ -713,36 +872,49 @@ export function calculateLinearRegression(
   period = 50,
   mult = 2
 ): { middle: LinePoint[]; upper: LinePoint[]; lower: LinePoint[] } {
+  const n = candles.length;
   const p = Math.max(2, Math.floor(period));
   const middle: LinePoint[] = [];
   const upper: LinePoint[] = [];
   const lower: LinePoint[] = [];
+  if (n < p) return { middle, upper, lower };
 
-  for (let i = p - 1; i < candles.length; i++) {
-    let sumX = 0;
-    let sumY = 0;
-    let sumXY = 0;
-    let sumX2 = 0;
-    for (let j = 0; j < p; j++) {
-      const y = candles[i - p + 1 + j].close;
-      sumX += j;
-      sumY += y;
-      sumXY += j * y;
-      sumX2 += j * j;
+  const sumX = (p * (p - 1)) / 2;
+  const sumX2 = ((p - 1) * p * (2 * p - 1)) / 6;
+  const denom = p * sumX2 - sumX * sumX;
+  if (denom === 0) return { middle, upper, lower };
+
+  let base = 0;
+  let sumY = 0;
+  let sumXY = 0;
+  let sumY2 = 0;
+  let sinceReset = 0;
+
+  for (let i = p - 1; i < n; i++) {
+    if (i === p - 1 || sinceReset >= 256) {
+      base = candles[i - p + 1].close;
+      sumY = 0;
+      sumXY = 0;
+      sumY2 = 0;
+      for (let j = 0; j < p; j++) {
+        const y = candles[i - p + 1 + j].close - base;
+        sumY += y;
+        sumXY += j * y;
+        sumY2 += y * y;
+      }
+      sinceReset = 0;
+    } else {
+      const yOut = candles[i - p].close - base;
+      const yIn = candles[i].close - base;
+      sumXY = sumXY - (sumY - yOut) + (p - 1) * yIn;
+      sumY = sumY - yOut + yIn;
+      sumY2 = sumY2 - yOut * yOut + yIn * yIn;
+      sinceReset += 1;
     }
-    const denom = p * sumX2 - sumX * sumX;
-    if (denom === 0) continue;
     const slope = (p * sumXY - sumX * sumY) / denom;
-    const intercept = (sumY - slope * sumX) / p;
-    const regVal = intercept + slope * (p - 1);
-
-    let sqErr = 0;
-    for (let j = 0; j < p; j++) {
-      const y = candles[i - p + 1 + j].close;
-      const pred = intercept + slope * j;
-      const e = y - pred;
-      sqErr += e * e;
-    }
+    const interceptShift = (sumY - slope * sumX) / p;
+    const regVal = base + interceptShift + slope * (p - 1);
+    const sqErr = Math.max(0, sumY2 - interceptShift * sumY - slope * sumXY);
     const stdErr = Math.sqrt(sqErr / p);
     const t = candles[i].time;
     middle.push({ time: t, value: regVal });
@@ -814,15 +986,15 @@ export function calculateMACD(
   slowPeriod: number,
   signalPeriod: number
 ): { macd: LinePoint[]; signal: LinePoint[]; histogram: HistogramPoint[] } {
-  const fastEma = calculateEMA(candles, fastPeriod);
-  const slowEma = calculateEMA(candles, slowPeriod);
-  const fastMap = new Map(fastEma.map((p) => [p.time, p.value]));
-
+  const closes = candles.map((c) => c.close);
+  const fastArr = emaValues(closes, fastPeriod);
+  const slowArr = emaValues(closes, slowPeriod);
   const macdLine: LinePoint[] = [];
-  for (const s of slowEma) {
-    const f = fastMap.get(s.time);
-    if (f !== undefined) {
-      macdLine.push({ time: s.time, value: f - s.value });
+  for (let i = 0; i < candles.length; i++) {
+    const f = fastArr[i];
+    const s = slowArr[i];
+    if (Number.isFinite(f) && Number.isFinite(s)) {
+      macdLine.push({ time: candles[i].time, value: f - s });
     }
   }
 
@@ -869,14 +1041,12 @@ export function calculateStochastic(
 ): { k: LinePoint[]; d: LinePoint[] } {
   const n = candles.length;
   const kp = Math.max(1, Math.floor(kPeriod));
+  const { highs, lows } = rollingHighLowCandles(candles, kp);
   const rawK = new Array<number>(n).fill(NaN);
   for (let i = kp - 1; i < n; i++) {
-    let hi = -Infinity;
-    let lo = Infinity;
-    for (let j = i - kp + 1; j <= i; j++) {
-      if (candles[j].high > hi) hi = candles[j].high;
-      if (candles[j].low < lo) lo = candles[j].low;
-    }
+    const hi = highs[i];
+    const lo = lows[i];
+    if (!Number.isFinite(hi) || !Number.isFinite(lo)) continue;
     const range = hi - lo;
     rawK[i] = range > 0 ? ((candles[i].close - lo) / range) * 100 : 50;
   }
@@ -898,20 +1068,13 @@ export function calculateStochRSI(
     rsiPeriod
   );
   const sp = Math.max(1, Math.floor(stochPeriod));
+  const rHi = rollingMaxNum(r, sp, true);
+  const rLo = rollingMinNum(r, sp, true);
   const raw = new Array<number>(n).fill(NaN);
   for (let i = sp - 1; i < n; i++) {
-    let hi = -Infinity;
-    let lo = Infinity;
-    let ok = true;
-    for (let j = i - sp + 1; j <= i; j++) {
-      if (!Number.isFinite(r[j])) {
-        ok = false;
-        break;
-      }
-      if (r[j] > hi) hi = r[j];
-      if (r[j] < lo) lo = r[j];
-    }
-    if (ok) {
+    const hi = rHi[i];
+    const lo = rLo[i];
+    if (Number.isFinite(hi) && Number.isFinite(lo)) {
       raw[i] = hi - lo > 0 ? ((r[i] - lo) / (hi - lo)) * 100 : 50;
     }
   }
@@ -988,22 +1151,36 @@ export function calculateMFI(candles: Candle[], period = 14): LinePoint[] {
   if (n <= p) return out;
   const pos = new Array<number>(n).fill(0);
   const neg = new Array<number>(n).fill(0);
+  let sp = 0;
+  let sn = 0;
+  let sinceReset = 0;
+  let prevTp = (candles[0].high + candles[0].low + candles[0].close) / 3;
   for (let i = 1; i < n; i++) {
     const tp = (candles[i].high + candles[i].low + candles[i].close) / 3;
-    const prevTp = (candles[i - 1].high + candles[i - 1].low + candles[i - 1].close) / 3;
     const mf = tp * candles[i].volume;
     if (tp > prevTp) pos[i] = mf;
     else if (tp < prevTp) neg[i] = mf;
-  }
-  for (let i = p; i < n; i++) {
-    let sp = 0;
-    let sn = 0;
-    for (let j = i - p + 1; j <= i; j++) {
-      sp += pos[j];
-      sn += neg[j];
+    prevTp = tp;
+    sp += pos[i];
+    sn += neg[i];
+    if (i > p) {
+      sp -= pos[i - p];
+      sn -= neg[i - p];
+      sinceReset += 1;
+      if (sinceReset >= 512) {
+        sp = 0;
+        sn = 0;
+        for (let j = i - p + 1; j <= i; j++) {
+          sp += pos[j];
+          sn += neg[j];
+        }
+        sinceReset = 0;
+      }
     }
-    const val = sn === 0 ? 100 : 100 - 100 / (1 + sp / sn);
-    out.push({ time: candles[i].time, value: val });
+    if (i >= p) {
+      const val = sn <= 0 ? 100 : 100 - 100 / (1 + sp / sn);
+      out.push({ time: candles[i].time, value: val });
+    }
   }
   return out;
 }
@@ -1035,39 +1212,55 @@ export function calculateADL(candles: Candle[]): LinePoint[] {
 
 export function calculateCMF(candles: Candle[], period = 20): HistogramPoint[] {
   const p = Math.max(1, Math.floor(period));
+  const n = candles.length;
   const out: HistogramPoint[] = [];
-  const mfv = candles.map((c) => {
+  if (n < p) return out;
+  const mfv = new Array<number>(n);
+  let sMFV = 0;
+  let sVol = 0;
+  let sinceReset = 0;
+  for (let i = 0; i < n; i++) {
+    const c = candles[i];
     const hl = c.high - c.low;
     const mfm = hl > 0 ? (c.close - c.low - (c.high - c.close)) / hl : 0;
-    return mfm * c.volume;
-  });
-  for (let i = p - 1; i < candles.length; i++) {
-    let sMFV = 0;
-    let sVol = 0;
-    for (let j = i - p + 1; j <= i; j++) {
-      sMFV += mfv[j];
-      sVol += candles[j].volume;
+    const v = mfm * c.volume;
+    mfv[i] = v;
+    sMFV += v;
+    sVol += c.volume;
+    if (i >= p) {
+      sMFV -= mfv[i - p];
+      sVol -= candles[i - p].volume;
+      sinceReset += 1;
+      if (sinceReset >= 512) {
+        sMFV = 0;
+        sVol = 0;
+        for (let j = i - p + 1; j <= i; j++) {
+          sMFV += mfv[j];
+          sVol += candles[j].volume;
+        }
+        sinceReset = 0;
+      }
     }
-    const val = sVol > 0 ? sMFV / sVol : 0;
-    out.push({
-      time: candles[i].time,
-      value: val,
-      color: val >= 0 ? 'rgba(8, 153, 129, 0.78)' : 'rgba(242, 54, 69, 0.78)',
-    });
+    if (i >= p - 1) {
+      const val = sVol > 0 ? sMFV / sVol : 0;
+      out.push({
+        time: c.time,
+        value: val,
+        color: val >= 0 ? 'rgba(8, 153, 129, 0.78)' : 'rgba(242, 54, 69, 0.78)',
+      });
+    }
   }
   return out;
 }
 
 export function calculateWilliamsR(candles: Candle[], period = 14): LinePoint[] {
   const p = Math.max(1, Math.floor(period));
+  const { highs, lows } = rollingHighLowCandles(candles, p);
   const out: LinePoint[] = [];
   for (let i = p - 1; i < candles.length; i++) {
-    let hi = -Infinity;
-    let lo = Infinity;
-    for (let j = i - p + 1; j <= i; j++) {
-      if (candles[j].high > hi) hi = candles[j].high;
-      if (candles[j].low < lo) lo = candles[j].low;
-    }
+    const hi = highs[i];
+    const lo = lows[i];
+    if (!Number.isFinite(hi) || !Number.isFinite(lo)) continue;
     const val = hi - lo > 0 ? ((hi - candles[i].close) / (hi - lo)) * -100 : -50;
     out.push({ time: candles[i].time, value: val });
   }
@@ -1144,13 +1337,13 @@ export function calculateBollingerPctB(
   period = 20,
   stdDev = 2
 ): LinePoint[] {
-  const bb = calculateBollingerBands(candles, period, stdDev);
-  const closeMap = new Map(candles.map((c) => [c.time, c.close]));
+  const p = Math.max(1, Math.floor(period));
+  const bb = calculateBollingerBands(candles, p, stdDev);
   const out: LinePoint[] = [];
   for (let i = 0; i < bb.upper.length; i++) {
     const u = bb.upper[i].value;
     const l = bb.lower[i].value;
-    const c = closeMap.get(bb.upper[i].time);
+    const c = candles[p - 1 + i]?.close;
     if (c !== undefined && u !== l) {
       out.push({ time: bb.upper[i].time, value: (c - l) / (u - l) });
     }
@@ -1416,41 +1609,41 @@ export function calculateStrategyBB(
   period = 20,
   stdDev = 2
 ): StrategyOutput {
-  const bb = calculateBollingerBands(candles, period, stdDev);
-  const upperMap = new Map(bb.upper.map((p) => [p.time, p.value]));
-  const lowerMap = new Map(bb.lower.map((p) => [p.time, p.value]));
+  const p = Math.max(1, Math.floor(period));
+  const bb = calculateBollingerBands(candles, p, stdDev);
   const markers: ChartMarkerPoint[] = [];
   const trades: { entry: number; exit: number; dir: 1 | -1 }[] = [];
   let pos: { dir: 1 | -1; entry: number } | null = null;
 
-  for (let i = 1; i < candles.length; i++) {
-    const prevU = upperMap.get(candles[i - 1].time);
-    const curU = upperMap.get(candles[i].time);
-    const prevL = lowerMap.get(candles[i - 1].time);
-    const curL = lowerMap.get(candles[i].time);
-    if (prevU === undefined || curU === undefined || prevL === undefined || curL === undefined) {
-      continue;
-    }
-    if (candles[i - 1].close <= prevU && candles[i].close > curU && (!pos || pos.dir === -1)) {
+  for (let i = 1; i < bb.upper.length; i++) {
+    const cIdx = p - 1 + i;
+    const prevU = bb.upper[i - 1].value;
+    const curU = bb.upper[i].value;
+    const prevL = bb.lower[i - 1].value;
+    const curL = bb.lower[i].value;
+    const prevClose = candles[cIdx - 1].close;
+    const curClose = candles[cIdx].close;
+    const curTime = candles[cIdx].time;
+    if (prevClose <= prevU && curClose > curU && (!pos || pos.dir === -1)) {
       markers.push({
-        time: candles[i].time,
+        time: curTime,
         position: 'belowBar',
         shape: 'arrowUp',
         color: '#089981',
         text: 'Long',
       });
-      if (pos && pos.dir === -1) trades.push({ entry: pos.entry, exit: candles[i].close, dir: -1 });
-      pos = { dir: 1, entry: candles[i].close };
-    } else if (candles[i - 1].close >= prevL && candles[i].close < curL && (!pos || pos.dir === 1)) {
+      if (pos && pos.dir === -1) trades.push({ entry: pos.entry, exit: curClose, dir: -1 });
+      pos = { dir: 1, entry: curClose };
+    } else if (prevClose >= prevL && curClose < curL && (!pos || pos.dir === 1)) {
       markers.push({
-        time: candles[i].time,
+        time: curTime,
         position: 'aboveBar',
         shape: 'arrowDown',
         color: '#F23645',
         text: 'Short',
       });
-      if (pos && pos.dir === 1) trades.push({ entry: pos.entry, exit: candles[i].close, dir: 1 });
-      pos = { dir: -1, entry: candles[i].close };
+      if (pos && pos.dir === 1) trades.push({ entry: pos.entry, exit: curClose, dir: 1 });
+      pos = { dir: -1, entry: curClose };
     }
   }
 

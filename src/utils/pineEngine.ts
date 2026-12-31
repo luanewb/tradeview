@@ -1955,9 +1955,14 @@ interface ParsedSessionSegment {
   days: Set<number>; // Pine convention: 1=Sun, 2=Mon, ..., 7=Sat
 }
 
+const MAX_SESSION_SPEC_CACHE = 128;
+const sessionSpecCache = new Map<string, ParsedSessionSegment[]>();
+
 function parsePineSessionSpec(sessionStr: string): ParsedSessionSegment[] {
   const raw = sessionStr.trim();
   if (!raw) return [];
+  const cached = sessionSpecCache.get(raw);
+  if (cached) return cached;
   const parts = raw.split(',').map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) return [];
 
@@ -1999,6 +2004,11 @@ function parsePineSessionSpec(sessionStr: string): ParsedSessionSegment[] {
       days: parseDaysSet(daysPart),
     });
   }
+  if (sessionSpecCache.size >= MAX_SESSION_SPEC_CACHE) {
+    const oldest = sessionSpecCache.keys().next().value;
+    if (oldest !== undefined) sessionSpecCache.delete(oldest);
+  }
+  sessionSpecCache.set(raw, segments);
   return segments;
 }
 
@@ -2118,28 +2128,43 @@ function makePineDatePartsExtractor(tzRaw: string): (ms: number) => PineDatePart
   };
 }
 
+const MAX_TZ_EXTRACTOR_CACHE = 64;
+const tzExtractorCache = new Map<string, (ms: number) => { pineDay: number; curMin: number }>();
+
 function makePineTimezoneExtractor(tzRaw: string): (ms: number) => { pineDay: number; curMin: number } {
   const tz = tzRaw.trim();
-  if (!tz || tz.toUpperCase() === 'UTC' || tz.toUpperCase() === 'GMT' || tz.toUpperCase() === 'Z') {
-    return (ms: number) => {
+  const key = tz.toUpperCase() || 'UTC';
+  const cached = tzExtractorCache.get(key);
+  if (cached) return cached;
+  let fn: (ms: number) => { pineDay: number; curMin: number };
+  if (!tz || key === 'UTC' || key === 'GMT' || key === 'Z') {
+    fn = (ms: number) => {
       const d = new Date(ms);
       return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
     };
+  } else {
+    const fixedMatch = key.match(/^(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$/);
+    if (fixedMatch) {
+      const sign = fixedMatch[1] === '-' ? -1 : 1;
+      const offsetMs = sign * ((parseInt(fixedMatch[2], 10) || 0) * 60 + (parseInt(fixedMatch[3] ?? '0', 10) || 0)) * 60 * 1000;
+      fn = (ms: number) => {
+        const d = new Date(ms + offsetMs);
+        return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
+      };
+    } else {
+      fn = (ms: number) => {
+        const offsetMs = getIanaOffsetMs(tz, ms);
+        const d = new Date(ms + offsetMs);
+        return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
+      };
+    }
   }
-  const fixedMatch = tz.toUpperCase().match(/^(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$/);
-  if (fixedMatch) {
-    const sign = fixedMatch[1] === '-' ? -1 : 1;
-    const offsetMs = sign * ((parseInt(fixedMatch[2], 10) || 0) * 60 + (parseInt(fixedMatch[3] ?? '0', 10) || 0)) * 60 * 1000;
-    return (ms: number) => {
-      const d = new Date(ms + offsetMs);
-      return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
-    };
+  if (tzExtractorCache.size >= MAX_TZ_EXTRACTOR_CACHE) {
+    const oldest = tzExtractorCache.keys().next().value;
+    if (oldest !== undefined) tzExtractorCache.delete(oldest);
   }
-  return (ms: number) => {
-    const offsetMs = getIanaOffsetMs(tz, ms);
-    const d = new Date(ms + offsetMs);
-    return { pineDay: d.getUTCDay() + 1, curMin: d.getUTCHours() * 60 + d.getUTCMinutes() };
-  };
+  tzExtractorCache.set(key, fn);
+  return fn;
 }
 
 function isTimestampInPineSession(
@@ -2740,16 +2765,19 @@ function highestValues(src: number[], len: number): number[] {
   const n = src.length;
   const p = Math.max(1, Math.floor(len));
   const out = new Array<number>(n).fill(NaN);
-  for (let i = p - 1; i < n; i++) {
-    let hi = -Infinity;
-    let found = false;
-    for (let j = i - p + 1; j <= i; j++) {
-      if (Number.isFinite(src[j])) {
-        if (src[j] > hi) hi = src[j];
-        found = true;
-      }
+  if (n < p) return out;
+  const dq = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  for (let i = 0; i < n; i++) {
+    const v = src[i];
+    if (Number.isFinite(v)) {
+      while (tail > head && src[dq[tail - 1]] <= v) tail -= 1;
+      dq[tail++] = i;
     }
-    if (found) out[i] = hi;
+    const minIdx = i - p + 1;
+    while (tail > head && dq[head] < minIdx) head += 1;
+    if (i >= p - 1 && tail > head) out[i] = src[dq[head]];
   }
   return out;
 }
@@ -2758,16 +2786,19 @@ function lowestValues(src: number[], len: number): number[] {
   const n = src.length;
   const p = Math.max(1, Math.floor(len));
   const out = new Array<number>(n).fill(NaN);
-  for (let i = p - 1; i < n; i++) {
-    let lo = Infinity;
-    let found = false;
-    for (let j = i - p + 1; j <= i; j++) {
-      if (Number.isFinite(src[j])) {
-        if (src[j] < lo) lo = src[j];
-        found = true;
-      }
+  if (n < p) return out;
+  const dq = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+  for (let i = 0; i < n; i++) {
+    const v = src[i];
+    if (Number.isFinite(v)) {
+      while (tail > head && src[dq[tail - 1]] >= v) tail -= 1;
+      dq[tail++] = i;
     }
-    if (found) out[i] = lo;
+    const minIdx = i - p + 1;
+    while (tail > head && dq[head] < minIdx) head += 1;
+    if (i >= p - 1 && tail > head) out[i] = src[dq[head]];
   }
   return out;
 }
@@ -2776,20 +2807,48 @@ function linregValues(src: number[], len: number, offset = 0): number[] {
   const n = src.length;
   const p = Math.max(2, Math.floor(len));
   const out = new Array<number>(n).fill(NaN);
-  for (let i = p - 1; i < n; i++) {
-    let sx = 0, sy = 0, sxy = 0, sx2 = 0;
-    let ok = true;
-    for (let j = 0; j < p; j++) {
-      const y = src[i - p + 1 + j];
-      if (!Number.isFinite(y)) { ok = false; break; }
-      sx += j; sy += y; sxy += j * y; sx2 += j * j;
+  if (n < p) return out;
+  const sx = (p * (p - 1)) / 2;
+  const sx2 = ((p - 1) * p * (2 * p - 1)) / 6;
+  const denom = p * sx2 - sx * sx;
+  if (denom === 0) return out;
+
+  let finiteRun = 0;
+  let base = 0;
+  let sy = 0;
+  let sxy = 0;
+  let sinceReset = 0;
+  for (let i = 0; i < n; i++) {
+    const v = src[i];
+    if (!Number.isFinite(v)) {
+      finiteRun = 0;
+      sy = 0;
+      sxy = 0;
+      sinceReset = 0;
+      continue;
     }
-    if (!ok) continue;
-    const denom = p * sx2 - sx * sx;
-    if (denom === 0) continue;
+    finiteRun += 1;
+    if (finiteRun < p) continue;
+    if (finiteRun === p || sinceReset >= 256) {
+      base = src[i - p + 1];
+      sy = 0;
+      sxy = 0;
+      for (let j = 0; j < p; j++) {
+        const y = src[i - p + 1 + j] - base;
+        sy += y;
+        sxy += j * y;
+      }
+      sinceReset = 0;
+    } else {
+      const yOut = src[i - p] - base;
+      const yIn = v - base;
+      sxy = sxy - (sy - yOut) + (p - 1) * yIn;
+      sy = sy - yOut + yIn;
+      sinceReset += 1;
+    }
     const slope = (p * sxy - sx * sy) / denom;
-    const intercept = (sy - slope * sx) / p;
-    out[i] = intercept + slope * (p - 1 - offset);
+    const interceptShift = (sy - slope * sx) / p;
+    out[i] = base + interceptShift + slope * (p - 1 - offset);
   }
   return out;
 }
@@ -2825,16 +2884,35 @@ function vwmaValues(src: number[], vol: number[], len: number): number[] {
   const n = src.length;
   const p = Math.max(1, Math.floor(len));
   const out = new Array<number>(n).fill(NaN);
-  for (let i = p - 1; i < n; i++) {
-    let pv = 0;
-    let vv = 0;
-    for (let j = i - p + 1; j <= i; j++) {
-      if (Number.isFinite(src[j]) && Number.isFinite(vol[j])) {
-        pv += src[j] * vol[j];
-        vv += vol[j];
+  if (n < p) return out;
+  let pv = 0;
+  let vv = 0;
+  let sinceReset = 0;
+  for (let i = 0; i < n; i++) {
+    if (Number.isFinite(src[i]) && Number.isFinite(vol[i])) {
+      pv += src[i] * vol[i];
+      vv += vol[i];
+    }
+    if (i >= p) {
+      const oi = i - p;
+      if (Number.isFinite(src[oi]) && Number.isFinite(vol[oi])) {
+        pv -= src[oi] * vol[oi];
+        vv -= vol[oi];
+      }
+      sinceReset += 1;
+      if (sinceReset >= 512) {
+        pv = 0;
+        vv = 0;
+        for (let j = i - p + 1; j <= i; j++) {
+          if (Number.isFinite(src[j]) && Number.isFinite(vol[j])) {
+            pv += src[j] * vol[j];
+            vv += vol[j];
+          }
+        }
+        sinceReset = 0;
       }
     }
-    if (vv > 0) out[i] = pv / vv;
+    if (i >= p - 1 && vv > 0) out[i] = pv / vv;
   }
   return out;
 }
@@ -2917,6 +2995,17 @@ interface PineMtfSnapshotItem {
   lastLow: number;
   lastClose: number;
   lastVolume: number;
+}
+
+let nextExprId = 1;
+const exprIdMap = new WeakMap<Expr, number>();
+function getExprId(e: Expr): number {
+  let id = exprIdMap.get(e);
+  if (id === undefined) {
+    id = nextExprId++;
+    exprIdMap.set(e, id);
+  }
+  return id;
 }
 
 const MAX_PINE_EXEC_CACHE = 16;
@@ -3011,8 +3100,184 @@ interface PineLoopCheckpoint {
   bgColorBars: Map<string, { time: number; color: string }[]>;
 }
 
-const MAX_PINE_LOOP_CHECKPOINTS = 12;
+interface DerivedCandleArrays {
+  opens: number[];
+  highs: number[];
+  lows: number[];
+  closes: number[];
+  volumes: number[];
+  times: number[];
+  timesMs: number[];
+  barIndices: number[];
+  hl2: number[];
+  hlc3: number[];
+  ohlc4: number[];
+  hlcc4: number[];
+}
+
+interface CachedOhlcvEntry extends DerivedCandleArrays {
+  len: number;
+  firstTime: number;
+  prevTime: number;
+  prevClose: number;
+  lastTime: number;
+}
+
+const ohlcvCache = new WeakMap<Candle[], CachedOhlcvEntry>();
+
+function fillDerivedAt(d: DerivedCandleArrays, idx: number, c: Candle): void {
+  d.opens[idx] = c.open;
+  d.highs[idx] = c.high;
+  d.lows[idx] = c.low;
+  d.closes[idx] = c.close;
+  d.volumes[idx] = c.volume;
+  d.times[idx] = c.time;
+  d.timesMs[idx] = c.time < 1e12 ? c.time * 1000 : c.time;
+  d.barIndices[idx] = idx;
+  d.hl2[idx] = (c.high + c.low) / 2;
+  d.hlc3[idx] = (c.high + c.low + c.close) / 3;
+  d.ohlc4[idx] = (c.open + c.high + c.low + c.close) / 4;
+  d.hlcc4[idx] = (c.high + c.low + 2 * c.close) / 4;
+}
+
+function getOrBuildOhlcv(candles: Candle[]): DerivedCandleArrays {
+  const n = candles.length;
+  if (n === 0) {
+    return {
+      opens: [],
+      highs: [],
+      lows: [],
+      closes: [],
+      volumes: [],
+      times: [],
+      timesMs: [],
+      barIndices: [],
+      hl2: [],
+      hlc3: [],
+      ohlc4: [],
+      hlcc4: [],
+    };
+  }
+  const fTime = candles[0].time;
+  const pTime = n >= 2 ? candles[n - 2].time : 0;
+  const pClose = n >= 2 ? candles[n - 2].close : 0;
+  const lTime = candles[n - 1].time;
+  const cached = ohlcvCache.get(candles);
+  if (cached && cached.firstTime === fTime) {
+    if (cached.len === n && (n < 2 || cached.prevTime === pTime)) {
+      if (n >= 2 && cached.prevClose !== pClose) {
+        fillDerivedAt(cached, n - 2, candles[n - 2]);
+        cached.prevClose = pClose;
+      }
+      fillDerivedAt(cached, n - 1, candles[n - 1]);
+      cached.lastTime = lTime;
+      return cached;
+    }
+    if (cached.len === n - 1 && n >= 2 && cached.lastTime === pTime) {
+      fillDerivedAt(cached, n - 2, candles[n - 2]);
+      cached.opens.push(0);
+      cached.highs.push(0);
+      cached.lows.push(0);
+      cached.closes.push(0);
+      cached.volumes.push(0);
+      cached.times.push(0);
+      cached.timesMs.push(0);
+      cached.barIndices.push(0);
+      cached.hl2.push(0);
+      cached.hlc3.push(0);
+      cached.ohlc4.push(0);
+      cached.hlcc4.push(0);
+      fillDerivedAt(cached, n - 1, candles[n - 1]);
+      cached.len = n;
+      cached.prevTime = pTime;
+      cached.prevClose = pClose;
+      cached.lastTime = lTime;
+      return cached;
+    }
+  }
+  const d: CachedOhlcvEntry = {
+    opens: new Array<number>(n),
+    highs: new Array<number>(n),
+    lows: new Array<number>(n),
+    closes: new Array<number>(n),
+    volumes: new Array<number>(n),
+    times: new Array<number>(n),
+    timesMs: new Array<number>(n),
+    barIndices: new Array<number>(n),
+    hl2: new Array<number>(n),
+    hlc3: new Array<number>(n),
+    ohlc4: new Array<number>(n),
+    hlcc4: new Array<number>(n),
+    len: n,
+    firstTime: fTime,
+    prevTime: pTime,
+    prevClose: pClose,
+    lastTime: lTime,
+  };
+  for (let i = 0; i < n; i++) {
+    fillDerivedAt(d, i, candles[i]);
+  }
+  ohlcvCache.set(candles, d);
+  return d;
+}
+
+function cloneValGraph(val: Val, seen: Map<object, object>): Val {
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  const existing = seen.get(val);
+  if (existing !== undefined) return existing as Val;
+  if (Array.isArray(val)) {
+    const out = new Array<Val>(val.length);
+    seen.set(val, out);
+    for (let i = 0; i < val.length; i++) {
+      out[i] = cloneValGraph(val[i], seen);
+    }
+    return out;
+  }
+  if (isPineObj(val) && val.__pineType === 'array') {
+    const copy: PineArrayObj = { __pineType: 'array', items: new Array<Val>(val.items.length) };
+    seen.set(val, copy);
+    for (let i = 0; i < val.items.length; i++) {
+      copy.items[i] = cloneValGraph(val.items[i], seen);
+    }
+    return copy;
+  }
+  return val;
+}
+
+interface PineUnifiedCheckpoint {
+  cpBar: number;
+  firstTime: number;
+  prevBarTime: number;
+  cpBarCandle: { time: number; open: number; high: number; low: number; close: number; volume: number };
+  mtfSnapshot: PineMtfSnapshotItem[];
+  inputSamples: { name: string; vals: Val[] }[];
+  inputSampleIndices: number[];
+  writtenEnv: Record<string, Val[]>;
+  lineStore: Map<string, PineLineOutput>;
+  labelStore: Map<string, PineLabelOutput>;
+  boxStore: Map<string, PineBoxOutput>;
+  linefillStore: Map<string, PineLineFillOutput>;
+  nextLineSeq: number;
+  nextLabelSeq: number;
+  nextBoxSeq: number;
+  nextLinefillSeq: number;
+  callSiteStates: Map<string, { locals: Record<string, Val[]>; lastBar: number }>;
+  rootVarInitDone: Set<Stmt>;
+  varInitDone: Set<string>;
+  varTopLevelNames: Set<string>;
+  barssinceState: Map<string, number>;
+  cumState: Map<string, { sum: number; lastBar: number }>;
+  valuewhenState: Map<string, number[]>;
+  tableStore: Map<string, PineTableEntrySnapshot> | null;
+  alertCalls: PineAlertCallOutput[];
+  alertConditionTriggered: Map<string, number[]>;
+  bgColorBars: Map<string, { time: number; color: string }[]>;
+}
+
+const MAX_PINE_LOOP_CHECKPOINTS = 64;
 const pineLoopCheckpoints = new Map<string, PineLoopCheckpoint>();
+const MAX_UNIFIED_CHECKPOINTS = 32;
+const pineUnifiedCheckpoints = new Map<string, PineUnifiedCheckpoint>();
 
 function cloneTableStoreMap(
   src: Map<string, PineTableEntrySnapshot>
@@ -3314,24 +3579,42 @@ export function executePineScript(
     let curN = curCandles.length;
     const N = curN;
 
-    let opens = curCandles.map((c) => c.open);
-    let highs = curCandles.map((c) => c.high);
-    let lows = curCandles.map((c) => c.low);
-    let closes = curCandles.map((c) => c.close);
-    let volumes = curCandles.map((c) => c.volume);
-    let times = curCandles.map((c) => c.time);
-    let timesMs = curCandles.map((c) => (c.time < 1e12 ? c.time * 1000 : c.time));
-    let barIndices = curCandles.map((_, i) => i);
-    let hl2 = curCandles.map((c) => (c.high + c.low) / 2);
-    let hlc3 = curCandles.map((c) => (c.high + c.low + c.close) / 3);
-    let ohlc4 = curCandles.map((c) => (c.open + c.high + c.low + c.close) / 4);
-    let hlcc4 = curCandles.map((c) => (c.high + c.low + 2 * c.close) / 4);
+    const baseOhlcv = getOrBuildOhlcv(curCandles);
+    let opens = baseOhlcv.opens;
+    let highs = baseOhlcv.highs;
+    let lows = baseOhlcv.lows;
+    let closes = baseOhlcv.closes;
+    let volumes = baseOhlcv.volumes;
+    let times = baseOhlcv.times;
+    let timesMs = baseOhlcv.timesMs;
+    let barIndices = baseOhlcv.barIndices;
+    let hl2 = baseOhlcv.hl2;
+    let hlc3 = baseOhlcv.hlc3;
+    let ohlc4 = baseOhlcv.ohlc4;
+    let hlcc4 = baseOhlcv.hlcc4;
     const sourceInputVars = new Map<string, string>();
 
     const tfInfo = parseIntervalInfo(context?.interval, candles);
     const symInfo = parseSyminfo(context?.symbol, candles);
 
-    const env: Record<string, Val> = {
+    const bsIsFirst = new Array<boolean>(N);
+    const bsIsLast = new Array<boolean>(N);
+    const bsIsHistory = new Array<boolean>(N);
+    const bsIsRealtime = new Array<boolean>(N);
+    const bsIsConfirmed = new Array<boolean>(N);
+    const bsIsNew = new Array<boolean>(N);
+    for (let i = 0; i < N; i++) {
+      const isLastBar = i === N - 1;
+      bsIsFirst[i] = i === 0;
+      bsIsLast[i] = isLastBar;
+      bsIsHistory[i] = !isLastBar;
+      bsIsRealtime[i] = isLastBar;
+      bsIsConfirmed[i] = !isLastBar || lastBarConfirmed;
+      bsIsNew[i] = true;
+    }
+
+    const env: Record<string, Val> = Object.create(null);
+    Object.assign(env, {
       open: opens,
       high: highs,
       low: lows,
@@ -3343,13 +3626,13 @@ export function executePineScript(
       hlc3,
       ohlc4,
       hlcc4,
-      'barstate.isfirst': candles.map((_, i) => i === 0),
-      'barstate.islast': candles.map((_, i) => i === N - 1),
-      'barstate.ishistory': candles.map((_, i) => i < N - 1),
-      'barstate.isrealtime': candles.map((_, i) => i === N - 1),
-      'barstate.isconfirmed': candles.map((_, i) => i < N - 1 || lastBarConfirmed),
-      'barstate.isnew': candles.map(() => true),
-      'barstate.islastconfirmedhistory': candles.map((_, i) => i === N - 1),
+      'barstate.isfirst': bsIsFirst,
+      'barstate.islast': bsIsLast,
+      'barstate.ishistory': bsIsHistory,
+      'barstate.isrealtime': bsIsRealtime,
+      'barstate.isconfirmed': bsIsConfirmed,
+      'barstate.isnew': bsIsNew,
+      'barstate.islastconfirmedhistory': bsIsLast,
       'timeframe.period': tfInfo.period,
       'timeframe.multiplier': tfInfo.multiplier,
       'timeframe.isseconds': tfInfo.isseconds,
@@ -3369,7 +3652,7 @@ export function executePineScript(
       'syminfo.basecurrency': symInfo.basecurrency,
       'syminfo.mintick': symInfo.mintick,
       'syminfo.pointvalue': symInfo.pointvalue,
-    };
+    });
 
     const importedLibs: Record<string, string> = {};
     interface RegisteredUserFunc {
@@ -3453,6 +3736,25 @@ export function executePineScript(
     const varTopLevelNames = new Set<string>();
     const callSiteStates = new Map<string, { locals: Record<string, Val[]>; lastBar: number }>();
     const taMemo = new Map<string, Val>();
+    const securityMemo = new Map<string, Val>();
+    const resampledHtfCache = new Map<number, Candle[]>();
+    const htfDerivedCache = new Map<
+      Candle[],
+      {
+        opens: number[];
+        highs: number[];
+        lows: number[];
+        closes: number[];
+        volumes: number[];
+        times: number[];
+        timesMs: number[];
+        barIndices: number[];
+        hl2: number[];
+        hlc3: number[];
+        ohlc4: number[];
+        hlcc4: number[];
+      }
+    >();
     const valuewhenState = new Map<string, number[]>();
     const cumState = new Map<string, { sum: number; lastBar: number }>();
     let inFuncCallDepth = 0;
@@ -3484,19 +3786,20 @@ export function executePineScript(
     let stratGrossProfit = 0;
     let stratGrossLoss = 0;
     let currentStratBarIdx = -1;
-    const barEquityArr = new Array<number>(N).fill(stratInitialCapital);
+    const mayUseStrategy = code.includes('strategy');
+    const barEquityArr = mayUseStrategy ? new Array<number>(N).fill(stratInitialCapital) : [];
     let stratPos: (RawOpenPosition & { id: string }) | null = null;
-    const stratPosSizeArr = new Array<number>(N).fill(0);
-    const stratPosAvgPriceArr = new Array<number>(N).fill(NaN);
-    const stratClosedTradesArr = new Array<number>(N).fill(0);
-    const stratWinTradesArr = new Array<number>(N).fill(0);
-    const stratLossTradesArr = new Array<number>(N).fill(0);
-    const stratEvenTradesArr = new Array<number>(N).fill(0);
-    const stratNetProfitArr = new Array<number>(N).fill(0);
-    const stratGrossProfitArr = new Array<number>(N).fill(0);
-    const stratGrossLossArr = new Array<number>(N).fill(0);
-    const stratOpenProfitArr = new Array<number>(N).fill(0);
-    const stratOpenTradesArr = new Array<number>(N).fill(0);
+    const stratPosSizeArr = mayUseStrategy ? new Array<number>(N).fill(0) : [];
+    const stratPosAvgPriceArr = mayUseStrategy ? new Array<number>(N).fill(NaN) : [];
+    const stratClosedTradesArr = mayUseStrategy ? new Array<number>(N).fill(0) : [];
+    const stratWinTradesArr = mayUseStrategy ? new Array<number>(N).fill(0) : [];
+    const stratLossTradesArr = mayUseStrategy ? new Array<number>(N).fill(0) : [];
+    const stratEvenTradesArr = mayUseStrategy ? new Array<number>(N).fill(0) : [];
+    const stratNetProfitArr = mayUseStrategy ? new Array<number>(N).fill(0) : [];
+    const stratGrossProfitArr = mayUseStrategy ? new Array<number>(N).fill(0) : [];
+    const stratGrossLossArr = mayUseStrategy ? new Array<number>(N).fill(0) : [];
+    const stratOpenProfitArr = mayUseStrategy ? new Array<number>(N).fill(0) : [];
+    const stratOpenTradesArr = mayUseStrategy ? new Array<number>(N).fill(0) : [];
     let inStrategyBarLoop = false;
     let stratCalcOnEveryTick = false;
     let stratPendingExit: {
@@ -3638,7 +3941,7 @@ export function executePineScript(
     // Resolve constant identifiers (color.*, plot.style_*, strategy.*, etc.)
     const resolveIdent = (name: string, barIdx: number | null): Val => {
       const envVal = env[name];
-      if (envVal !== undefined && Object.prototype.hasOwnProperty.call(env, name)) {
+      if (envVal !== undefined) {
         if (barIdx !== null && isArraySeries(envVal)) return envVal[barIdx] ?? null;
         return envVal;
       }
@@ -3699,11 +4002,6 @@ export function executePineScript(
           return Number.isFinite(ms) ? ext(ms)[name] : NaN;
         }
         return timesMs.map((ms) => (Number.isFinite(ms) ? ext(ms)[name] : NaN));
-      }
-      if (name in env) {
-        const v = env[name];
-        if (barIdx !== null && isArraySeries(v)) return v[barIdx] ?? null;
-        return v;
       }
       if (name.startsWith('color.')) {
         return NAMED_COLORS[name.slice(6)] ?? '#2962FF';
@@ -3954,7 +4252,7 @@ export function executePineScript(
             return typeof x === 'number' ? -x : null;
           }
           if (e.kind === 'ident') {
-            if (e.name in env && typeof env[e.name] === 'string') return env[e.name];
+            if (env[e.name] !== undefined && typeof env[e.name] === 'string') return env[e.name];
             if (e.name.startsWith('color.')) return NAMED_COLORS[e.name.slice(6)] ?? '#2962FF';
             return e.name;
           }
@@ -4345,13 +4643,34 @@ export function executePineScript(
       const fn = name.startsWith('ta.') ? name.slice(3) : TA_ALIASES.has(name) ? name : null;
 
       if (fn) {
-        const taCacheKey = `${activeScopePrefix}:${call.line}:${fn}`;
+        const taCacheKey = `${activeScopePrefix}:${getExprId(call)}`;
         const memoSeries = (compute: () => number[]): Val => {
           if (barIdx === null) return compute();
           let cached = taMemo.get(taCacheKey);
           if (!cached) {
             cached = compute();
             taMemo.set(taCacheKey, cached);
+          }
+          return isArraySeries(cached) ? (cached[barIdx] ?? NaN) : cached;
+        };
+        const memoBoolSeries = (compute: () => boolean[]): Val => {
+          if (barIdx === null) return compute();
+          let cached = taMemo.get(taCacheKey);
+          if (!cached) {
+            cached = compute();
+            taMemo.set(taCacheKey, cached);
+          }
+          return isArraySeries(cached) ? Boolean(cached[barIdx]) : cached;
+        };
+        const memoVal = (compute: () => Val): Val => {
+          if (barIdx === null) return compute();
+          let cached = taMemo.get(taCacheKey);
+          if (!cached) {
+            cached = compute();
+            taMemo.set(taCacheKey, cached);
+          }
+          if (Array.isArray(cached) && cached.length > 0 && Array.isArray(cached[0])) {
+            return cached.map((el) => (isArraySeries(el) ? (el[barIdx] ?? NaN) : el));
           }
           return isArraySeries(cached) ? (cached[barIdx] ?? NaN) : cached;
         };
@@ -4365,7 +4684,7 @@ export function executePineScript(
         const getNumAt = (e: Expr | undefined, idx: number, fallbackArr?: number[]): number => {
           if (!e) return fallbackArr ? (fallbackArr[idx] ?? NaN) : (closes[idx] ?? NaN);
           if (idx < 0 || idx >= curN) return NaN;
-          if (e.kind === 'ident' && e.name in env) {
+          if (e.kind === 'ident' && env[e.name] !== undefined) {
             const s = env[e.name];
             return isArraySeries(s) ? toNum(s[idx]) : toNum(s);
           }
@@ -4493,19 +4812,39 @@ export function executePineScript(
         if (fn === 'atr') return memoSeries(() => atrValues(curCandles, intArg(0, 'length', 14)));
         if (fn === 'cci') return memoSeries(() => cciValues(numArrArg(0, 'source', hlc3), intArg(1, 'length', 20)));
         if (fn === 'roc') {
+          if (barIdx !== null) {
+            const len = getScalarLen(1, 'length', 9);
+            if (barIdx < len) return NaN;
+            const srcE = call.namedArgs.source ?? call.posArgs[0];
+            const cur = getNumAt(srcE, barIdx);
+            const prev = getNumAt(srcE, barIdx - len);
+            return Number.isFinite(prev) && prev !== 0 ? ((cur - prev) / prev) * 100 : NaN;
+          }
           const s = numArrArg(0, 'source');
           const len = intArg(1, 'length', 9);
-          return wrapSeries(s.map((v, i) => (i >= len && Number.isFinite(s[i - len]) && s[i - len] !== 0 ? ((v - s[i - len]) / s[i - len]) * 100 : NaN)));
+          return s.map((v, i) => (i >= len && Number.isFinite(s[i - len]) && s[i - len] !== 0 ? ((v - s[i - len]) / s[i - len]) * 100 : NaN));
         }
         if (fn === 'mom') {
+          if (barIdx !== null) {
+            const len = getScalarLen(1, 'length', 10);
+            if (barIdx < len) return NaN;
+            const srcE = call.namedArgs.source ?? call.posArgs[0];
+            return getNumAt(srcE, barIdx) - getNumAt(srcE, barIdx - len);
+          }
           const s = numArrArg(0, 'source');
           const len = intArg(1, 'length', 10);
-          return wrapSeries(s.map((v, i) => (i >= len ? v - s[i - len] : NaN)));
+          return s.map((v, i) => (i >= len ? v - s[i - len] : NaN));
         }
         if (fn === 'change') {
+          if (barIdx !== null) {
+            const len = getScalarLen(1, 'length', 1);
+            if (barIdx < len) return NaN;
+            const srcE = call.namedArgs.source ?? call.posArgs[0];
+            return getNumAt(srcE, barIdx) - getNumAt(srcE, barIdx - len);
+          }
           const s = numArrArg(0, 'source');
           const len = intArg(1, 'length', 1);
-          return wrapSeries(s.map((v, i) => (i >= len ? v - s[i - len] : NaN)));
+          return s.map((v, i) => (i >= len ? v - s[i - len] : NaN));
         }
         if (fn === 'cum') {
           const s = numArrArg(0, 'source');
@@ -4513,60 +4852,83 @@ export function executePineScript(
           return wrapSeries(s.map((v) => { if (Number.isFinite(v)) sum += v; return sum; }));
         }
         if (fn === 'obv') {
-          let obv = 0;
-          const out = closes.map((c, i) => {
-            if (i > 0) {
-              if (c > closes[i - 1]) obv += volumes[i];
-              else if (c < closes[i - 1]) obv -= volumes[i];
+          return memoSeries(() => {
+            let obv = 0;
+            const out = new Array<number>(curN);
+            for (let i = 0; i < curN; i++) {
+              if (i > 0) {
+                if (closes[i] > closes[i - 1]) obv += volumes[i];
+                else if (closes[i] < closes[i - 1]) obv -= volumes[i];
+              }
+              out[i] = obv;
             }
-            return obv;
+            return out;
           });
-          return wrapSeries(out);
         }
         if (fn === 'vwap') {
-          let curDay = -1, tpv = 0, cv = 0;
-          const out = curCandles.map((c) => {
-            const d = Math.floor(c.time / 86400);
-            if (d !== curDay) { curDay = d; tpv = 0; cv = 0; }
-            tpv += ((c.high + c.low + c.close) / 3) * c.volume;
-            cv += c.volume;
-            return cv > 0 ? tpv / cv : NaN;
+          return memoSeries(() => {
+            let curDay = -1, tpv = 0, cv = 0;
+            const out = new Array<number>(curN);
+            for (let i = 0; i < curN; i++) {
+              const c = curCandles[i];
+              const d = Math.floor(c.time / 86400);
+              if (d !== curDay) { curDay = d; tpv = 0; cv = 0; }
+              tpv += ((c.high + c.low + c.close) / 3) * c.volume;
+              cv += c.volume;
+              out[i] = cv > 0 ? tpv / cv : NaN;
+            }
+            return out;
           });
-          return wrapSeries(out);
         }
         if (fn === 'mfi') {
-          const s = numArrArg(0, 'series', hlc3);
-          const len = intArg(1, 'length', 14);
-          const pos = new Array<number>(curN).fill(0);
-          const neg = new Array<number>(curN).fill(0);
-          for (let i = 1; i < curN; i++) {
-            const mf = s[i] * volumes[i];
-            if (s[i] > s[i - 1]) pos[i] = mf;
-            else if (s[i] < s[i - 1]) neg[i] = mf;
-          }
-          const out = new Array<number>(curN).fill(NaN);
-          for (let i = len; i < curN; i++) {
-            let sp = 0, sn = 0;
-            for (let j = i - len + 1; j <= i; j++) { sp += pos[j]; sn += neg[j]; }
-            out[i] = sn === 0 ? 100 : 100 - 100 / (1 + sp / sn);
-          }
-          return wrapSeries(out);
+          return memoSeries(() => {
+            const s = numArrArg(0, 'series', hlc3);
+            const len = intArg(1, 'length', 14);
+            const pos = new Array<number>(curN).fill(0);
+            const neg = new Array<number>(curN).fill(0);
+            const out = new Array<number>(curN).fill(NaN);
+            let sp = 0, sn = 0, sinceReset = 0;
+            for (let i = 1; i < curN; i++) {
+              const mf = s[i] * volumes[i];
+              if (s[i] > s[i - 1]) pos[i] = mf;
+              else if (s[i] < s[i - 1]) neg[i] = mf;
+              sp += pos[i];
+              sn += neg[i];
+              if (i > len) {
+                sp -= pos[i - len];
+                sn -= neg[i - len];
+                sinceReset += 1;
+                if (sinceReset >= 512) {
+                  sp = 0; sn = 0;
+                  for (let j = i - len + 1; j <= i; j++) { sp += pos[j]; sn += neg[j]; }
+                  sinceReset = 0;
+                }
+              }
+              if (i >= len) {
+                out[i] = sn <= 0 ? 100 : 100 - 100 / (1 + sp / sn);
+              }
+            }
+            return out;
+          });
         }
         if (fn === 'stoch') {
-          const s = numArrArg(0, 'source', closes);
-          const h = numArrArg(1, 'high', highs);
-          const l = numArrArg(2, 'low', lows);
-          const len = intArg(3, 'length', 14);
-          const out = new Array<number>(curN).fill(NaN);
-          for (let i = len - 1; i < curN; i++) {
-            let hi = -Infinity, lo = Infinity;
-            for (let j = i - len + 1; j <= i; j++) {
-              if (h[j] > hi) hi = h[j];
-              if (l[j] < lo) lo = l[j];
+          return memoSeries(() => {
+            const s = numArrArg(0, 'source', closes);
+            const h = numArrArg(1, 'high', highs);
+            const l = numArrArg(2, 'low', lows);
+            const len = intArg(3, 'length', 14);
+            const hiArr = highestValues(h, len);
+            const loArr = lowestValues(l, len);
+            const out = new Array<number>(curN).fill(NaN);
+            for (let i = len - 1; i < curN; i++) {
+              const hi = hiArr[i];
+              const lo = loArr[i];
+              if (Number.isFinite(hi) && Number.isFinite(lo)) {
+                out[i] = hi > lo ? ((s[i] - lo) / (hi - lo)) * 100 : 50;
+              }
             }
-            out[i] = hi > lo ? ((s[i] - lo) / (hi - lo)) * 100 : 50;
-          }
-          return wrapSeries(out);
+            return out;
+          });
         }
         if (fn === 'crossover') {
           const a = numArrArg(0);
@@ -4592,22 +4954,48 @@ export function executePineScript(
           );
         }
         if (fn === 'rising') {
-          const s = numArrArg(0);
-          const len = intArg(1, 'length', 1);
-          return wrapBoolSeries(s.map((_, i) => {
-            if (i < len) return false;
-            for (let j = i - len + 1; j <= i; j++) if (!(s[j] > s[j - 1])) return false;
+          if (barIdx !== null) {
+            const len = getScalarLen(1, 'length', 1);
+            if (barIdx < len) return false;
+            const srcE = call.posArgs[0];
+            for (let j = barIdx - len + 1; j <= barIdx; j++) {
+              if (!(getNumAt(srcE, j) > getNumAt(srcE, j - 1))) return false;
+            }
             return true;
-          }));
+          }
+          return memoBoolSeries(() => {
+            const s = numArrArg(0);
+            const len = intArg(1, 'length', 1);
+            const out = new Array<boolean>(curN).fill(false);
+            let run = 0;
+            for (let i = 1; i < curN; i++) {
+              run = s[i] > s[i - 1] ? run + 1 : 0;
+              if (run >= len) out[i] = true;
+            }
+            return out;
+          });
         }
         if (fn === 'falling') {
-          const s = numArrArg(0);
-          const len = intArg(1, 'length', 1);
-          return wrapBoolSeries(s.map((_, i) => {
-            if (i < len) return false;
-            for (let j = i - len + 1; j <= i; j++) if (!(s[j] < s[j - 1])) return false;
+          if (barIdx !== null) {
+            const len = getScalarLen(1, 'length', 1);
+            if (barIdx < len) return false;
+            const srcE = call.posArgs[0];
+            for (let j = barIdx - len + 1; j <= barIdx; j++) {
+              if (!(getNumAt(srcE, j) < getNumAt(srcE, j - 1))) return false;
+            }
             return true;
-          }));
+          }
+          return memoBoolSeries(() => {
+            const s = numArrArg(0);
+            const len = intArg(1, 'length', 1);
+            const out = new Array<boolean>(curN).fill(false);
+            let run = 0;
+            for (let i = 1; i < curN; i++) {
+              run = s[i] < s[i - 1] ? run + 1 : 0;
+              if (run >= len) out[i] = true;
+            }
+            return out;
+          });
         }
         if (fn === 'barssince') {
           const cond = asBoolArray(evalExpr(call.posArgs[0], null), curN);
@@ -4651,63 +5039,73 @@ export function executePineScript(
           }
           return wrapSeries(out);
         }
-        // Tuple-returning ta.* functions
+        // Tuple-returning ta.* functions (memoized in bar loops)
         if (fn === 'macd') {
-          const s = numArrArg(0, 'source');
-          const fast = intArg(1, 'fastlen', 12);
-          const slow = intArg(2, 'slowlen', 26);
-          const sigLen = intArg(3, 'siglen', 9);
-          const fe = emaValues(s, fast);
-          const se = emaValues(s, slow);
-          const m = fe.map((v, i) => (Number.isFinite(v) && Number.isFinite(se[i]) ? v - se[i] : NaN));
-          const sig = emaValues(m, sigLen);
-          const hist = m.map((v, i) => (Number.isFinite(v) && Number.isFinite(sig[i]) ? v - sig[i] : NaN));
-          return [m, sig, hist];
+          return memoVal(() => {
+            const s = numArrArg(0, 'source');
+            const fast = intArg(1, 'fastlen', 12);
+            const slow = intArg(2, 'slowlen', 26);
+            const sigLen = intArg(3, 'siglen', 9);
+            const fe = emaValues(s, fast);
+            const se = emaValues(s, slow);
+            const m = fe.map((v, i) => (Number.isFinite(v) && Number.isFinite(se[i]) ? v - se[i] : NaN));
+            const sig = emaValues(m, sigLen);
+            const hist = m.map((v, i) => (Number.isFinite(v) && Number.isFinite(sig[i]) ? v - sig[i] : NaN));
+            return [m, sig, hist];
+          });
         }
         if (fn === 'bb') {
-          const s = numArrArg(0, 'series');
-          const len = intArg(1, 'length', 20);
-          const mult = floatArg(2, 'mult', 2);
-          const basis = smaValues(s, len);
-          const dev = stdevValues(s, len);
-          const upper = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(dev[i]) ? m + mult * dev[i] : NaN));
-          const lower = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(dev[i]) ? m - mult * dev[i] : NaN));
-          return [basis, upper, lower];
+          return memoVal(() => {
+            const s = numArrArg(0, 'series');
+            const len = intArg(1, 'length', 20);
+            const mult = floatArg(2, 'mult', 2);
+            const basis = smaValues(s, len);
+            const dev = stdevValues(s, len);
+            const upper = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(dev[i]) ? m + mult * dev[i] : NaN));
+            const lower = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(dev[i]) ? m - mult * dev[i] : NaN));
+            return [basis, upper, lower];
+          });
         }
         if (fn === 'kc') {
-          const s = numArrArg(0, 'series');
-          const len = intArg(1, 'length', 20);
-          const mult = floatArg(2, 'mult', 1.5);
-          const basis = emaValues(s, len);
-          const r = atrValues(curCandles, len);
-          const upper = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(r[i]) ? m + mult * r[i] : NaN));
-          const lower = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(r[i]) ? m - mult * r[i] : NaN));
-          return [basis, upper, lower];
+          return memoVal(() => {
+            const s = numArrArg(0, 'series');
+            const len = intArg(1, 'length', 20);
+            const mult = floatArg(2, 'mult', 1.5);
+            const basis = emaValues(s, len);
+            const r = atrValues(curCandles, len);
+            const upper = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(r[i]) ? m + mult * r[i] : NaN));
+            const lower = basis.map((m, i) => (Number.isFinite(m) && Number.isFinite(r[i]) ? m - mult * r[i] : NaN));
+            return [basis, upper, lower];
+          });
         }
         if (fn === 'supertrend') {
-          const factor = floatArg(0, 'factor', 3);
-          const atrPeriod = intArg(1, 'atrPeriod', 10);
-          return supertrendArrays(curCandles, factor, atrPeriod);
+          return memoVal(() => {
+            const factor = floatArg(0, 'factor', 3);
+            const atrPeriod = intArg(1, 'atrPeriod', 10);
+            return supertrendArrays(curCandles, factor, atrPeriod);
+          });
         }
         if (fn === 'dmi') {
-          const len = intArg(0, 'diLength', 14);
-          const adxSmooth = intArg(1, 'adxSmoothing', 14);
-          const plusDM = new Array<number>(curN).fill(NaN);
-          const minusDM = new Array<number>(curN).fill(NaN);
-          for (let i = 1; i < curN; i++) {
-            const up = highs[i] - highs[i - 1];
-            const dn = lows[i - 1] - lows[i];
-            plusDM[i] = up > dn && up > 0 ? up : 0;
-            minusDM[i] = dn > up && dn > 0 ? dn : 0;
-          }
-          const sTR = rmaValues(trValues(curCandles), len);
-          const sp = rmaValues(plusDM, len);
-          const sm = rmaValues(minusDM, len);
-          const pDI = sTR.map((v, i) => (v > 0 ? (100 * sp[i]) / v : NaN));
-          const mDI = sTR.map((v, i) => (v > 0 ? (100 * sm[i]) / v : NaN));
-          const dx = pDI.map((p, i) => (p + mDI[i] > 0 ? (100 * Math.abs(p - mDI[i])) / (p + mDI[i]) : NaN));
-          const adx = rmaValues(dx, adxSmooth);
-          return [pDI, mDI, adx];
+          return memoVal(() => {
+            const len = intArg(0, 'diLength', 14);
+            const adxSmooth = intArg(1, 'adxSmoothing', 14);
+            const plusDM = new Array<number>(curN).fill(NaN);
+            const minusDM = new Array<number>(curN).fill(NaN);
+            for (let i = 1; i < curN; i++) {
+              const up = highs[i] - highs[i - 1];
+              const dn = lows[i - 1] - lows[i];
+              plusDM[i] = up > dn && up > 0 ? up : 0;
+              minusDM[i] = dn > up && dn > 0 ? dn : 0;
+            }
+            const sTR = rmaValues(trValues(curCandles), len);
+            const sp = rmaValues(plusDM, len);
+            const sm = rmaValues(minusDM, len);
+            const pDI = sTR.map((v, i) => (v > 0 ? (100 * sp[i]) / v : NaN));
+            const mDI = sTR.map((v, i) => (v > 0 ? (100 * sm[i]) / v : NaN));
+            const dx = pDI.map((p, i) => (p + mDI[i] > 0 ? (100 * Math.abs(p - mDI[i])) / (p + mDI[i]) : NaN));
+            const adx = rmaValues(dx, adxSmooth);
+            return [pDI, mDI, adx];
+          });
         }
       }
 
@@ -4715,15 +5113,50 @@ export function executePineScript(
       const mfn = name.startsWith('math.') ? name.slice(5) : MATH_ALIASES.has(name) ? name : null;
       if (mfn) {
         if (mfn === 'sum') {
+          const sumKey = `${activeScopePrefix}:${getExprId(call)}`;
+          if (barIdx !== null) {
+            let cached = taMemo.get(sumKey);
+            if (!cached) {
+              const s = numArrArg(0);
+              const len = intArg(1, undefined, 10);
+              const out = new Array<number>(curN).fill(NaN);
+              let acc = 0, sinceReset = 0;
+              for (let i = 0; i < curN; i++) {
+                acc += Number.isFinite(s[i]) ? s[i] : 0;
+                if (i >= len) {
+                  acc -= Number.isFinite(s[i - len]) ? s[i - len] : 0;
+                  sinceReset += 1;
+                  if (sinceReset >= 512) {
+                    acc = 0;
+                    for (let j = i - len + 1; j <= i; j++) acc += Number.isFinite(s[j]) ? s[j] : 0;
+                    sinceReset = 0;
+                  }
+                }
+                if (i >= len - 1) out[i] = acc;
+              }
+              cached = out;
+              taMemo.set(sumKey, cached);
+            }
+            return isArraySeries(cached) ? (cached[barIdx] ?? NaN) : cached;
+          }
           const s = numArrArg(0);
           const len = intArg(1, undefined, 10);
           const out = new Array<number>(curN).fill(NaN);
-          for (let i = len - 1; i < curN; i++) {
-            let acc = 0;
-            for (let j = i - len + 1; j <= i; j++) acc += Number.isFinite(s[j]) ? s[j] : 0;
-            out[i] = acc;
+          let acc = 0, sinceReset = 0;
+          for (let i = 0; i < curN; i++) {
+            acc += Number.isFinite(s[i]) ? s[i] : 0;
+            if (i >= len) {
+              acc -= Number.isFinite(s[i - len]) ? s[i - len] : 0;
+              sinceReset += 1;
+              if (sinceReset >= 512) {
+                acc = 0;
+                for (let j = i - len + 1; j <= i; j++) acc += Number.isFinite(s[j]) ? s[j] : 0;
+                sinceReset = 0;
+              }
+            }
+            if (i >= len - 1) out[i] = acc;
           }
-          return wrapSeries(out);
+          return out;
         }
         const evalVals = call.posArgs.map((e) => evalExpr(e, barIdx));
         const anySeries = barIdx === null && evalVals.some(isArraySeries);
@@ -4796,7 +5229,7 @@ export function executePineScript(
           const savedVal = new Array<Val>(paramCount);
           for (let k = 0; k < paramCount; k++) {
             const pn = uf.params[k];
-            savedHad[k] = pn in env;
+            savedHad[k] = env[pn] !== undefined;
             savedVal[k] = env[pn];
             env[pn] = argVals[k];
           }
@@ -4806,7 +5239,7 @@ export function executePineScript(
             for (let k = 0; k < paramCount; k++) {
               const pn = uf.params[k];
               if (savedHad[k]) env[pn] = savedVal[k];
-              else delete env[pn];
+              else env[pn] = undefined as unknown as Val;
             }
           }
         }
@@ -4844,7 +5277,7 @@ export function executePineScript(
 
           const saved: Record<string, { had: boolean; val: Val }> = {};
           localNames.forEach((ln) => {
-            saved[ln] = { had: ln in env, val: env[ln] };
+            saved[ln] = { had: env[ln] !== undefined, val: env[ln] };
             env[ln] = state!.locals[ln];
           });
           for (let k = 0; k < uf.params.length; k++) {
@@ -4866,7 +5299,7 @@ export function executePineScript(
             activeScopePrefix = prevScope;
             localNames.forEach((ln) => {
               if (saved[ln].had) env[ln] = saved[ln].val;
-              else delete env[ln];
+              else env[ln] = undefined as unknown as Val;
             });
           }
         };
@@ -4915,7 +5348,7 @@ export function executePineScript(
         });
         const saved: Record<string, { had: boolean; val: Val }> = {};
         localNames.forEach((ln) => {
-          saved[ln] = { had: ln in env, val: env[ln] };
+          saved[ln] = { had: env[ln] !== undefined, val: env[ln] };
         });
         for (let k = 0; k < uf.params.length; k++) {
           env[uf.params[k]] = argVals[k];
@@ -4925,7 +5358,7 @@ export function executePineScript(
         } finally {
           localNames.forEach((ln) => {
             if (saved[ln].had) env[ln] = saved[ln].val;
-            else delete env[ln];
+            else env[ln] = undefined as unknown as Val;
           });
         }
       }
@@ -5710,9 +6143,21 @@ export function executePineScript(
             Boolean(reqInterval && context?.interval && reqInterval !== context.interval));
 
         if (isDifferentTf && curCandles.length > 0) {
+          const secKey = `${activeScopePrefix}:${getExprId(call)}:${reqInterval ?? ''}:${reqSec}:${tfStr}`;
+          const cachedSec = barIdx !== null ? securityMemo.get(secKey) : undefined;
+          if (barIdx !== null && cachedSec !== undefined) {
+            if (Array.isArray(cachedSec) && cachedSec.length > 0 && Array.isArray(cachedSec[0])) {
+              return cachedSec.map((el) => (isArraySeries(el) ? (el[barIdx] ?? null) : el));
+            }
+            return isArraySeries(cachedSec) ? (cachedSec[barIdx] ?? null) : cachedSec;
+          }
           let htfCandles = reqInterval ? context?.mtfCandles?.[reqInterval] : undefined;
           if ((!htfCandles || htfCandles.length === 0) && reqSec > tfInfo.seconds) {
-            htfCandles = resampleCandlesToTimeframe(curCandles, reqSec);
+            htfCandles = resampledHtfCache.get(reqSec);
+            if (!htfCandles) {
+              htfCandles = resampleCandlesToTimeframe(curCandles, reqSec);
+              resampledHtfCache.set(reqSec, htfCandles);
+            }
           }
           if (htfCandles && htfCandles.length > 0) {
             const evalExprOnCandles = (ex: Expr, target: Candle[]): Val => {
@@ -5736,22 +6181,57 @@ export function executePineScript(
                 'hl2', 'hlc3', 'ohlc4', 'hlcc4',
                 ...Array.from(sourceInputVars.keys()),
               ];
-              for (const k of envKeys) savedEnv[k] = { had: k in env, val: env[k] };
+              for (const k of envKeys) savedEnv[k] = { had: env[k] !== undefined, val: env[k] };
+
+              let derived = htfDerivedCache.get(target);
+              if (!derived) {
+                const tLen = target.length;
+                derived = {
+                  opens: new Array<number>(tLen),
+                  highs: new Array<number>(tLen),
+                  lows: new Array<number>(tLen),
+                  closes: new Array<number>(tLen),
+                  volumes: new Array<number>(tLen),
+                  times: new Array<number>(tLen),
+                  timesMs: new Array<number>(tLen),
+                  barIndices: new Array<number>(tLen),
+                  hl2: new Array<number>(tLen),
+                  hlc3: new Array<number>(tLen),
+                  ohlc4: new Array<number>(tLen),
+                  hlcc4: new Array<number>(tLen),
+                };
+                for (let ti = 0; ti < tLen; ti++) {
+                  const c = target[ti];
+                  derived.opens[ti] = c.open;
+                  derived.highs[ti] = c.high;
+                  derived.lows[ti] = c.low;
+                  derived.closes[ti] = c.close;
+                  derived.volumes[ti] = c.volume;
+                  derived.times[ti] = c.time;
+                  derived.timesMs[ti] = c.time < 1e12 ? c.time * 1000 : c.time;
+                  derived.barIndices[ti] = ti;
+                  derived.hl2[ti] = (c.high + c.low) / 2;
+                  derived.hlc3[ti] = (c.high + c.low + c.close) / 3;
+                  derived.ohlc4[ti] = (c.open + c.high + c.low + c.close) / 4;
+                  derived.hlcc4[ti] = (c.high + c.low + 2 * c.close) / 4;
+                }
+                htfDerivedCache.set(target, derived);
+              }
 
               curCandles = target;
               curN = target.length;
-              opens = target.map((c) => c.open);
-              highs = target.map((c) => c.high);
-              lows = target.map((c) => c.low);
-              closes = target.map((c) => c.close);
-              volumes = target.map((c) => c.volume);
-              times = target.map((c) => c.time);
-              timesMs = target.map((c) => (c.time < 1e12 ? c.time * 1000 : c.time));
-              barIndices = target.map((_, i) => i);
-              hl2 = target.map((c) => (c.high + c.low) / 2);
-              hlc3 = target.map((c) => (c.high + c.low + c.close) / 3);
-              ohlc4 = target.map((c) => (c.open + c.high + c.low + c.close) / 4);
-              hlcc4 = target.map((c) => (c.high + c.low + 2 * c.close) / 4);
+              opens = derived.opens;
+              highs = derived.highs;
+              lows = derived.lows;
+              closes = derived.closes;
+              volumes = derived.volumes;
+              times = derived.times;
+              timesMs = derived.timesMs;
+              barIndices = derived.barIndices;
+              hl2 = derived.hl2;
+              hlc3 = derived.hlc3;
+              ohlc4 = derived.ohlc4;
+              hlcc4 = derived.hlcc4;
 
               env.open = opens;
               env.high = highs;
@@ -5787,7 +6267,7 @@ export function executePineScript(
                 hlcc4 = prevHlcc4;
                 for (const k of envKeys) {
                   if (savedEnv[k].had) env[k] = savedEnv[k].val;
-                  else delete env[k];
+                  else env[k] = undefined as unknown as Val;
                 }
               }
             };
@@ -5819,12 +6299,14 @@ export function executePineScript(
             if (isTuple && Array.isArray(rawRes)) {
               const alignedTuple = rawRes.map((el) => alignSeries(el));
               if (barIdx !== null) {
+                securityMemo.set(secKey, alignedTuple);
                 return alignedTuple.map((el) => (isArraySeries(el) ? (el[barIdx] ?? null) : el));
               }
               return alignedTuple;
             }
             const aligned = alignSeries(rawRes);
             if (barIdx !== null) {
+              securityMemo.set(secKey, aligned);
               return isArraySeries(aligned) ? (aligned[barIdx] ?? null) : aligned;
             }
             return aligned;
@@ -6120,6 +6602,7 @@ export function executePineScript(
             line2: l2,
             color: typeof colorRaw === 'string' && colorRaw ? colorRaw : 'rgba(41, 98, 255, 0.15)',
           });
+          pruneOldest(linefillStore, maxLinesCount);
           return id;
         }
         const lfid = pickScalarVal(arg(0, 'id'));
@@ -6167,7 +6650,7 @@ export function executePineScript(
             }
           }
         }
-        if (prefix in env) {
+        if (env[prefix] !== undefined) {
           const rawTarget = env[prefix];
           const targetObj = barIdx !== null && isArraySeries(rawTarget) ? (rawTarget[barIdx] ?? null) : rawTarget;
           if (targetObj === null || targetObj === undefined) return null;
@@ -6249,10 +6732,45 @@ export function executePineScript(
           }
           const l = evalExpr(e.left, null, assignTarget);
           const r = evalExpr(e.right, null, assignTarget);
-          if (isArraySeries(l) || isArraySeries(r)) {
+          const lArr = isArraySeries(l);
+          const rArr = isArraySeries(r);
+          if (lArr || rArr) {
             const out = new Array<Val>(curN);
+            const op = e.op;
+            if (op === '-' || op === '*' || op === '/' || op === '<' || op === '<=' || op === '>' || op === '>=') {
+              const rConst = rArr ? 0 : toNum(r);
+              const lConst = lArr ? 0 : toNum(l);
+              for (let i = 0; i < curN; i++) {
+                const lv = lArr ? toNum(l[i]) : lConst;
+                const rv = rArr ? toNum(r[i]) : rConst;
+                switch (op) {
+                  case '-': out[i] = lv - rv; break;
+                  case '*': out[i] = lv * rv; break;
+                  case '/': out[i] = rv === 0 ? NaN : lv / rv; break;
+                  case '<': out[i] = lv < rv; break;
+                  case '<=': out[i] = lv <= rv; break;
+                  case '>': out[i] = lv > rv; break;
+                  case '>=': out[i] = lv >= rv; break;
+                }
+              }
+              return out;
+            }
+            if (op === '+') {
+              const lSample = lArr ? l[curN - 1] ?? l[0] : l;
+              const rSample = rArr ? r[curN - 1] ?? r[0] : r;
+              if (typeof lSample !== 'string' && typeof rSample !== 'string') {
+                const rConst = rArr ? 0 : toNum(r);
+                const lConst = lArr ? 0 : toNum(l);
+                for (let i = 0; i < curN; i++) {
+                  const lv = lArr ? toNum(l[i]) : lConst;
+                  const rv = rArr ? toNum(r[i]) : rConst;
+                  out[i] = lv + rv;
+                }
+                return out;
+              }
+            }
             for (let i = 0; i < curN; i++) {
-              out[i] = evalBinaryScalar(e.op, getAt(l, i), getAt(r, i));
+              out[i] = evalBinaryScalar(op, lArr ? l[i] : l, rArr ? r[i] : r);
             }
             return out;
           }
@@ -6282,7 +6800,7 @@ export function executePineScript(
           if (barIdx !== null) {
             const targetIdx = barIdx - off;
             if (targetIdx < 0) return null;
-            if (e.target.kind === 'ident' && e.target.name in env) {
+            if (e.target.kind === 'ident' && env[e.target.name] !== undefined) {
               const s = env[e.target.name];
               return isArraySeries(s) ? (s[targetIdx] ?? null) : s;
             }
@@ -6741,7 +7259,7 @@ export function executePineScript(
         if (!Number.isFinite(fromVal) || !Number.isFinite(toVal) || !Number.isFinite(stepVal) || stepVal === 0) {
           return null;
         }
-        const had = s.varName in env;
+        const had = env[s.varName] !== undefined;
         const prev = env[s.varName];
         let last: Val = null;
         let iters = 0;
@@ -6753,7 +7271,7 @@ export function executePineScript(
           }
         } finally {
           if (had) env[s.varName] = prev;
-          else delete env[s.varName];
+          else env[s.varName] = undefined as unknown as Val;
         }
         return last;
       }
@@ -6762,9 +7280,9 @@ export function executePineScript(
         const scalarIter = isArraySeries(iterVal) ? iterVal[i] : iterVal;
         if (!isPineObj(scalarIter) || scalarIter.__pineType !== 'array') return null;
         const snapshot = [...scalarIter.items];
-        const hadVar = s.varName in env;
+        const hadVar = env[s.varName] !== undefined;
         const prevVar = env[s.varName];
-        const hadIdx = s.indexVar ? s.indexVar in env : false;
+        const hadIdx = s.indexVar ? env[s.indexVar] !== undefined : false;
         const prevIdx = s.indexVar ? env[s.indexVar] : null;
         let last: Val = null;
         try {
@@ -6776,10 +7294,10 @@ export function executePineScript(
           }
         } finally {
           if (hadVar) env[s.varName] = prevVar;
-          else delete env[s.varName];
+          else env[s.varName] = undefined as unknown as Val;
           if (s.indexVar) {
             if (hadIdx) env[s.indexVar] = prevIdx;
-            else delete env[s.indexVar];
+            else env[s.indexVar] = undefined as unknown as Val;
           }
         }
         return last;
@@ -7631,17 +8149,137 @@ export function executePineScript(
       // Initialize arrays for all variables assigned in barStmts (preserving pre-pass values)
       const names = new Set<string>();
       collectAssignedNames(barStmts, names);
+      const prePassInputNames: string[] = [];
       names.forEach((nm) => {
         if (!isArraySeries(env[nm])) {
-          const initVal = nm in env ? env[nm] : null;
+          const initVal = env[nm] !== undefined ? env[nm] : null;
           env[nm] = new Array<Val>(N).fill(initVal);
         }
       });
+      const prePassKeys = Object.keys(env);
+      for (let pi = 0; pi < prePassKeys.length; pi++) {
+        const pk = prePassKeys[pi];
+        if (!names.has(pk) && isArraySeries(env[pk])) {
+          prePassInputNames.push(pk);
+        }
+      }
 
       const hasStrat = stmtHasStrategyOps(barStmts);
+      const canUnifiedCheckpoint = !hasStrat && N >= 16;
+      const uCpKey = `${checkpointBaseKey}\0unified`;
+      const valEqU = (a: Val, b: Val): boolean =>
+        a === b || (typeof a === 'number' && typeof b === 'number' && Number.isNaN(a) && Number.isNaN(b));
+
+      let startBar = 0;
+      if (canUnifiedCheckpoint) {
+        const cp = pineUnifiedCheckpoints.get(uCpKey);
+        if (
+          cp &&
+          cp.firstTime === times[0] &&
+          cp.cpBar >= 1 &&
+          cp.cpBar < N &&
+          N - cp.cpBar <= 3 &&
+          candles[cp.cpBar - 1].time === cp.prevBarTime &&
+          candles[cp.cpBar].time === cp.cpBarCandle.time &&
+          candles[cp.cpBar].open === cp.cpBarCandle.open &&
+          candles[cp.cpBar].high === cp.cpBarCandle.high &&
+          candles[cp.cpBar].low === cp.cpBarCandle.low &&
+          candles[cp.cpBar].close === cp.cpBarCandle.close &&
+          candles[cp.cpBar].volume === cp.cpBarCandle.volume &&
+          mtfSnapshotsMatch(cp.mtfSnapshot, mtfSnapshot) &&
+          cp.inputSamples.length === prePassInputNames.length
+        ) {
+          let inputsMatch = true;
+          for (let si = 0; si < cp.inputSamples.length; si++) {
+            const sample = cp.inputSamples[si];
+            const arr = env[sample.name];
+            if (!isArraySeries(arr)) {
+              inputsMatch = false;
+              break;
+            }
+            for (let vi = 0; vi < cp.inputSampleIndices.length; vi++) {
+              if (!valEqU(arr[cp.inputSampleIndices[vi]], sample.vals[vi])) {
+                inputsMatch = false;
+                break;
+              }
+            }
+            if (!inputsMatch) break;
+          }
+          if (inputsMatch) {
+            pineUnifiedCheckpoints.delete(uCpKey);
+            pineUnifiedCheckpoints.set(uCpKey, cp);
+            const seen = new Map<object, object>();
+            const copyLen = cp.cpBar + 1;
+            names.forEach((nm) => {
+              const savedArr = cp.writtenEnv[nm];
+              if (savedArr) {
+                const dst = env[nm] as Val[];
+                for (let k = 0; k < copyLen; k++) {
+                  dst[k] = cloneValGraph(savedArr[k], seen);
+                }
+              }
+            });
+            callSiteStates.clear();
+            cp.callSiteStates.forEach((st, key) => {
+              const localsCopy: Record<string, Val[]> = {};
+              for (const ln of Object.keys(st.locals)) {
+                const srcArr = st.locals[ln];
+                const dstArr = new Array<Val>(N).fill(null);
+                const lim = Math.min(srcArr.length, copyLen);
+                for (let k = 0; k < lim; k++) dstArr[k] = cloneValGraph(srcArr[k], seen);
+                localsCopy[ln] = dstArr;
+              }
+              callSiteStates.set(key, { locals: localsCopy, lastBar: st.lastBar });
+            });
+            lineStore.clear();
+            cp.lineStore.forEach((v, k) => lineStore.set(k, { ...v }));
+            labelStore.clear();
+            cp.labelStore.forEach((v, k) => labelStore.set(k, { ...v }));
+            boxStore.clear();
+            cp.boxStore.forEach((v, k) => boxStore.set(k, { ...v }));
+            linefillStore.clear();
+            cp.linefillStore.forEach((v, k) => linefillStore.set(k, { ...v }));
+            nextLineSeq = cp.nextLineSeq;
+            nextLabelSeq = cp.nextLabelSeq;
+            nextBoxSeq = cp.nextBoxSeq;
+            nextLinefillSeq = cp.nextLinefillSeq;
+
+            rootVarInitDone.clear();
+            cp.rootVarInitDone.forEach((v) => rootVarInitDone.add(v));
+            varInitDone.clear();
+            cp.varInitDone.forEach((v) => varInitDone.add(v));
+            varTopLevelNames.clear();
+            cp.varTopLevelNames.forEach((v) => varTopLevelNames.add(v));
+
+            barssinceState.clear();
+            cp.barssinceState.forEach((v, k) => barssinceState.set(k, v));
+            cumState.clear();
+            cp.cumState.forEach((v, k) => cumState.set(k, { sum: v.sum, lastBar: v.lastBar }));
+            valuewhenState.clear();
+            cp.valuewhenState.forEach((v, k) => valuewhenState.set(k, v.slice()));
+
+            if (cp.tableStore) {
+              tableStore.clear();
+              cloneTableStoreMap(cp.tableStore).forEach((v, k) => tableStore.set(k, v));
+            }
+            alertCalls.length = 0;
+            for (let k = 0; k < cp.alertCalls.length; k++) alertCalls.push(cp.alertCalls[k]);
+            alertConditionMap.forEach((ac, k) => {
+              const savedTimes = cp.alertConditionTriggered.get(k);
+              ac.triggeredTimes = savedTimes ? savedTimes.slice() : [];
+            });
+            bgColorMap.forEach((bg, k) => {
+              const savedBars = cp.bgColorBars.get(k);
+              bg.bars = savedBars ? savedBars.slice() : [];
+            });
+            startBar = cp.cpBar + 1;
+          }
+        }
+      }
+
       if (hasStrat) inStrategyBarLoop = true;
       try {
-        for (let i = 0; i < N; i++) {
+        for (let i = startBar; i < N; i++) {
           // Carry forward top-level var variables before running bar statements
           if (i > 0) {
             varTopLevelNames.forEach((nm) => {
@@ -7651,6 +8289,103 @@ export function executePineScript(
           }
           for (const bs of barStmts) {
             execStmtBar(bs, i);
+          }
+          if (canUnifiedCheckpoint && i === N - 2) {
+            const cpBar = i;
+            const cpCandle = candles[cpBar];
+            const inputSampleIndices = [
+              0,
+              cpBar >> 2,
+              cpBar >> 1,
+              (cpBar * 3) >> 2,
+              Math.max(0, cpBar - 1),
+              cpBar,
+            ];
+            const inputSamples = prePassInputNames.map((nm) => {
+              const arr = env[nm] as Val[];
+              return { name: nm, vals: inputSampleIndices.map((si) => arr[si]) };
+            });
+            const seen = new Map<object, object>();
+            const copyLen = cpBar + 1;
+            const writtenEnv: Record<string, Val[]> = {};
+            names.forEach((nm) => {
+              const arr = env[nm];
+              if (isArraySeries(arr)) {
+                const copy = new Array<Val>(copyLen);
+                for (let k = 0; k < copyLen; k++) copy[k] = cloneValGraph(arr[k], seen);
+                writtenEnv[nm] = copy;
+              }
+            });
+            const csCopy = new Map<string, { locals: Record<string, Val[]>; lastBar: number }>();
+            callSiteStates.forEach((st, key) => {
+              const localsCopy: Record<string, Val[]> = {};
+              for (const ln of Object.keys(st.locals)) {
+                const srcArr = st.locals[ln];
+                const lim = Math.min(srcArr.length, copyLen);
+                const copy = new Array<Val>(lim);
+                for (let k = 0; k < lim; k++) copy[k] = cloneValGraph(srcArr[k], seen);
+                localsCopy[ln] = copy;
+              }
+              csCopy.set(key, { locals: localsCopy, lastBar: st.lastBar });
+            });
+            const lineCopy = new Map<string, PineLineOutput>();
+            lineStore.forEach((v, k) => lineCopy.set(k, { ...v }));
+            const labelCopy = new Map<string, PineLabelOutput>();
+            labelStore.forEach((v, k) => labelCopy.set(k, { ...v }));
+            const boxCopy = new Map<string, PineBoxOutput>();
+            boxStore.forEach((v, k) => boxCopy.set(k, { ...v }));
+            const lfCopy = new Map<string, PineLineFillOutput>();
+            linefillStore.forEach((v, k) => lfCopy.set(k, { ...v }));
+            const cumCopy = new Map<string, { sum: number; lastBar: number }>();
+            cumState.forEach((v, k) => cumCopy.set(k, { sum: v.sum, lastBar: v.lastBar }));
+            const vwCopy = new Map<string, number[]>();
+            valuewhenState.forEach((v, k) => vwCopy.set(k, v.slice()));
+            const acCopy = new Map<string, number[]>();
+            alertConditionMap.forEach((ac, k) => acCopy.set(k, ac.triggeredTimes.slice()));
+            const bgCopy = new Map<string, { time: number; color: string }[]>();
+            bgColorMap.forEach((bg, k) => bgCopy.set(k, bg.bars.slice()));
+
+            pineUnifiedCheckpoints.delete(uCpKey);
+            pineUnifiedCheckpoints.set(uCpKey, {
+              cpBar,
+              firstTime: times[0],
+              prevBarTime: candles[cpBar - 1].time,
+              cpBarCandle: {
+                time: cpCandle.time,
+                open: cpCandle.open,
+                high: cpCandle.high,
+                low: cpCandle.low,
+                close: cpCandle.close,
+                volume: cpCandle.volume,
+              },
+              mtfSnapshot,
+              inputSamples,
+              inputSampleIndices,
+              writtenEnv,
+              lineStore: lineCopy,
+              labelStore: labelCopy,
+              boxStore: boxCopy,
+              linefillStore: lfCopy,
+              nextLineSeq,
+              nextLabelSeq,
+              nextBoxSeq,
+              nextLinefillSeq,
+              callSiteStates: csCopy,
+              rootVarInitDone: new Set(rootVarInitDone),
+              varInitDone: new Set(varInitDone),
+              varTopLevelNames: new Set(varTopLevelNames),
+              barssinceState: new Map(barssinceState),
+              cumState: cumCopy,
+              valuewhenState: vwCopy,
+              tableStore: tableStore.size > 0 ? cloneTableStoreMap(tableStore) : null,
+              alertCalls: alertCalls.slice(),
+              alertConditionTriggered: acCopy,
+              bgColorBars: bgCopy,
+            });
+            if (pineUnifiedCheckpoints.size > MAX_UNIFIED_CHECKPOINTS) {
+              const oldest = pineUnifiedCheckpoints.keys().next().value;
+              if (oldest !== undefined) pineUnifiedCheckpoints.delete(oldest);
+            }
           }
         }
       } finally {
