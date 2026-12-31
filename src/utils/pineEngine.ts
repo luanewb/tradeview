@@ -1790,10 +1790,20 @@ function parsePineProgramCached(code: string): Stmt[] {
   return stmts;
 }
 
+const MAX_REQ_TF_CACHE = 128;
+const requestedTfsCache = new Map<string, string[]>();
+
 export function extractRequestedTimeframes(
   code: string,
   inputOverrides?: Record<string, string | number | boolean>
 ): string[] {
+  const cacheKey = `${code}\0${stableSerialize(inputOverrides)}`;
+  const cached = requestedTfsCache.get(cacheKey);
+  if (cached) {
+    requestedTfsCache.delete(cacheKey);
+    requestedTfsCache.set(cacheKey, cached);
+    return cached.slice();
+  }
   const result = new Set<string>();
   try {
     const stmts = parsePineProgramCached(code);
@@ -1900,7 +1910,13 @@ export function extractRequestedTimeframes(
   } catch {
     return [];
   }
-  return Array.from(result);
+  const out = Array.from(result);
+  requestedTfsCache.set(cacheKey, out);
+  if (requestedTfsCache.size > MAX_REQ_TF_CACHE) {
+    const oldest = requestedTfsCache.keys().next().value;
+    if (oldest !== undefined) requestedTfsCache.delete(oldest);
+  }
+  return out.slice();
 }
 
 function resampleCandlesToTimeframe(candles: Candle[], targetSec: number): Candle[] {
@@ -2891,11 +2907,9 @@ function supertrendArrays(candles: Candle[], factor: number, atrPeriod: number):
 // Execution Engine (with LRU cache for identical runs)
 // ============================================================
 
-const MAX_PINE_EXEC_CACHE = 16;
-interface PineExecCacheEntry {
-  key: string;
-  candlesRef: Candle[];
-  candlesLen: number;
+interface PineMtfSnapshotItem {
+  tf: string;
+  len: number;
   firstTime: number;
   lastTime: number;
   lastOpen: number;
@@ -2903,7 +2917,21 @@ interface PineExecCacheEntry {
   lastLow: number;
   lastClose: number;
   lastVolume: number;
-  mtfSnapshot: { tf: string; ref: Candle[]; len: number; lastTime: number; lastClose: number }[];
+}
+
+const MAX_PINE_EXEC_CACHE = 16;
+interface PineExecCacheEntry {
+  key: string;
+  candlesLen: number;
+  firstTime: number;
+  prevClose: number;
+  lastTime: number;
+  lastOpen: number;
+  lastHigh: number;
+  lastLow: number;
+  lastClose: number;
+  lastVolume: number;
+  mtfSnapshot: PineMtfSnapshotItem[];
   hasStrategyReport: boolean;
   result: PineExecutionResult;
 }
@@ -2930,7 +2958,7 @@ interface PineLoopCheckpoint {
   firstTime: number;
   prevBarTime: number;
   cpBarCandle: { time: number; open: number; high: number; low: number; close: number; volume: number };
-  mtfSnapshot: { tf: string; ref: Candle[]; len: number; lastTime: number; lastClose: number }[];
+  mtfSnapshot: PineMtfSnapshotItem[];
   inputSampleIndices: number[];
   inputSamples: { name: string; vals: Val[] }[];
   stratSampleVals: number[];
@@ -3012,32 +3040,47 @@ function buildPineCheckpointBaseKey(
 }
 
 function mtfSnapshotsMatch(
-  a: { tf: string; ref: Candle[]; len: number; lastTime: number; lastClose: number }[],
-  b: { tf: string; ref: Candle[]; len: number; lastTime: number; lastClose: number }[]
+  a: PineMtfSnapshotItem[],
+  b: PineMtfSnapshotItem[]
 ): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
     const x = a[i];
     const y = b[i];
-    if (x.tf !== y.tf || x.ref !== y.ref || x.len !== y.len || x.lastTime !== y.lastTime || x.lastClose !== y.lastClose) {
+    if (
+      x.tf !== y.tf ||
+      x.len !== y.len ||
+      x.firstTime !== y.firstTime ||
+      x.lastTime !== y.lastTime ||
+      x.lastOpen !== y.lastOpen ||
+      x.lastHigh !== y.lastHigh ||
+      x.lastLow !== y.lastLow ||
+      x.lastClose !== y.lastClose ||
+      x.lastVolume !== y.lastVolume
+    ) {
       return false;
     }
   }
   return true;
 }
 
-function buildMtfSnapshot(mtfCandles?: Record<string, Candle[]>) {
+function buildMtfSnapshot(mtfCandles?: Record<string, Candle[]>): PineMtfSnapshotItem[] {
   if (!mtfCandles) return [];
   const keys = Object.keys(mtfCandles).sort();
   return keys.map((tf) => {
     const arr = mtfCandles[tf] ?? [];
+    const first = arr.length > 0 ? arr[0] : undefined;
     const last = arr.length > 0 ? arr[arr.length - 1] : undefined;
     return {
       tf,
-      ref: arr,
       len: arr.length,
+      firstTime: first ? first.time : 0,
       lastTime: last ? last.time : 0,
+      lastOpen: last ? last.open : 0,
+      lastHigh: last ? last.high : 0,
+      lastLow: last ? last.low : 0,
       lastClose: last ? last.close : 0,
+      lastVolume: last ? last.volume : 0,
     };
   });
 }
@@ -3091,9 +3134,9 @@ export function primePineExecCache(
 
   pineExecCache.push({
     key,
-    candlesRef: candles,
     candlesLen: cLen,
     firstTime: firstC ? firstC.time : 0,
+    prevClose: cLen >= 2 ? candles[cLen - 2].close : 0,
     lastTime: lastC ? lastC.time : 0,
     lastOpen: lastC ? lastC.open : 0,
     lastHigh: lastC ? lastC.high : 0,
@@ -3119,6 +3162,7 @@ export function executePineScript(
   const cLen = candles.length;
   const firstC = cLen > 0 ? candles[0] : undefined;
   const lastC = cLen > 0 ? candles[cLen - 1] : undefined;
+  const prevClose = cLen >= 2 ? candles[cLen - 2].close : 0;
   const fTime = firstC ? firstC.time : 0;
   const lTime = lastC ? lastC.time : 0;
   const lOpen = lastC ? lastC.open : 0;
@@ -3137,9 +3181,9 @@ export function executePineScript(
     if (
       entry.key === cacheKey &&
       (!wantReport || entry.hasStrategyReport) &&
-      entry.candlesRef === candles &&
       entry.candlesLen === cLen &&
       entry.firstTime === fTime &&
+      entry.prevClose === prevClose &&
       entry.lastTime === lTime &&
       entry.lastOpen === lOpen &&
       entry.lastHigh === lHigh &&
@@ -7727,9 +7771,9 @@ export function executePineScript(
 
     pineExecCache.push({
       key: cacheKey,
-      candlesRef: candles,
       candlesLen: cLen,
       firstTime: fTime,
+      prevClose,
       lastTime: lTime,
       lastOpen: lOpen,
       lastHigh: lHigh,

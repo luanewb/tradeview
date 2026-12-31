@@ -3,13 +3,21 @@ import { executePineScript, type PineExecutionResult } from './pineEngine';
 import type {
   PineDeltaResult,
   PineEvalResult,
+  PineMtfDeltaItem,
+  PineReportResult,
   PineWorkerRequest,
   PineWorkerResponse,
   PineWorkerResponseMode,
   PineWorkerScriptTask,
 } from './pineWorker';
 
-export type { PineDeltaResult, PineEvalResult, PineWorkerResponseMode, PineWorkerScriptTask };
+export type {
+  PineDeltaResult,
+  PineEvalResult,
+  PineReportResult,
+  PineWorkerResponseMode,
+  PineWorkerScriptTask,
+};
 
 export interface RunPineWorkerParams {
   paneId: string;
@@ -27,6 +35,7 @@ export interface RunPineWorkerOutput {
   results: Map<string, PineExecutionResult>;
   deltas: Map<string, PineDeltaResult>;
   evals: Map<string, PineEvalResult>;
+  reports: Map<string, PineReportResult>;
   durationMs: number;
 }
 
@@ -35,7 +44,13 @@ interface PaneSentMeta {
   interval: string;
   len: number;
   firstTime: number;
+  secondTime: number;
   lastTime: number;
+  lastOpen: number;
+  lastHigh: number;
+  lastLow: number;
+  lastClose: number;
+  lastVolume: number;
 }
 
 interface PendingJob {
@@ -45,33 +60,83 @@ interface PendingJob {
   resentFull?: boolean;
 }
 
-let workerInstance: Worker | null = null;
-let workerDisabled = false;
+type WorkerSlotKey = 'chart' | 'bg';
+
+interface WorkerSlotState {
+  key: WorkerSlotKey;
+  worker: Worker | null;
+  disabled: boolean;
+  restarts: number;
+  lastSentMetaByPane: Map<string, PaneSentMeta>;
+  lastSentMtfMetaByPane: Map<string, Map<string, PaneSentMeta>>;
+  snapDirtyByPane: Set<string>;
+  inFlightByPane: Map<string, PendingJob>;
+  queuedByPane: Map<string, PendingJob>;
+  latestJobIdByPane: Map<string, number>;
+}
+
+const MAX_WORKER_RESTARTS = 3;
 let nextJobId = 1;
 
-const lastSentMetaByPane = new Map<string, PaneSentMeta>();
-const lastSentMtfSigByPane = new Map<string, string>();
-const snapDirtyByPane = new Set<string>();
-const inFlightByPane = new Map<string, PendingJob>();
-const queuedByPane = new Map<string, PendingJob>();
-const latestJobIdByPane = new Map<string, number>();
+function createSlotState(key: WorkerSlotKey): WorkerSlotState {
+  return {
+    key,
+    worker: null,
+    disabled: false,
+    restarts: 0,
+    lastSentMetaByPane: new Map(),
+    lastSentMtfMetaByPane: new Map(),
+    snapDirtyByPane: new Set(),
+    inFlightByPane: new Map(),
+    queuedByPane: new Map(),
+    latestJobIdByPane: new Map(),
+  };
+}
 
-const isFullMode = (m?: PineWorkerResponseMode): boolean => (m ?? 'full') === 'full';
+const workerSlots: Record<WorkerSlotKey, WorkerSlotState> = {
+  chart: createSlotState('chart'),
+  bg: createSlotState('bg'),
+};
 
-function buildMtfSig(mtfCandles?: Record<string, Candle[]>): string {
-  if (!mtfCandles) return '';
-  const keys = Object.keys(mtfCandles).sort();
-  if (keys.length === 0) return '';
-  let sig = '';
-  for (let i = 0; i < keys.length; i += 1) {
-    const tf = keys[i];
-    const arr = mtfCandles[tf];
-    const len = arr?.length ?? 0;
-    const first = len > 0 ? arr[0] : undefined;
-    const last = len > 0 ? arr[len - 1] : undefined;
-    sig += `${tf}:${len}:${first?.time ?? 0}:${last?.time ?? 0}:${last?.close ?? 0}:${last?.volume ?? 0};`;
+function selectWorkerSlot(paneId: string): WorkerSlotState {
+  if (paneId === '__strategy_tester__' || paneId.startsWith('eval:')) {
+    return workerSlots.bg;
   }
-  return sig;
+  return workerSlots.chart;
+}
+
+const isFullMode = (m?: PineWorkerResponseMode): boolean =>
+  (m ?? 'full') === 'full' || m === 'report';
+
+function buildArrayMeta(symbol: string, interval: string, c: Candle[]): PaneSentMeta {
+  const len = c.length;
+  const last = len > 0 ? c[len - 1] : undefined;
+  return {
+    symbol,
+    interval,
+    len,
+    firstTime: len > 0 ? c[0].time : 0,
+    secondTime: len >= 2 ? c[1].time : 0,
+    lastTime: last ? last.time : 0,
+    lastOpen: last ? last.open : 0,
+    lastHigh: last ? last.high : 0,
+    lastLow: last ? last.low : 0,
+    lastClose: last ? last.close : 0,
+    lastVolume: last ? last.volume : 0,
+  };
+}
+
+function isArrayMetaUnchanged(prev: PaneSentMeta, cur: PaneSentMeta): boolean {
+  return (
+    prev.len === cur.len &&
+    prev.firstTime === cur.firstTime &&
+    prev.lastTime === cur.lastTime &&
+    prev.lastOpen === cur.lastOpen &&
+    prev.lastHigh === cur.lastHigh &&
+    prev.lastLow === cur.lastLow &&
+    prev.lastClose === cur.lastClose &&
+    prev.lastVolume === cur.lastVolume
+  );
 }
 
 function buildEvalFallback(res: PineExecutionResult, candles: Candle[]): PineEvalResult {
@@ -110,6 +175,7 @@ function runSyncFallback(params: RunPineWorkerParams): RunPineWorkerOutput {
   const results = new Map<string, PineExecutionResult>();
   const deltas = new Map<string, PineDeltaResult>();
   const evals = new Map<string, PineEvalResult>();
+  const reports = new Map<string, PineReportResult>();
   for (let i = 0; i < params.scripts.length; i += 1) {
     const task = params.scripts[i];
     const result = executePineScript(
@@ -128,62 +194,179 @@ function runSyncFallback(params: RunPineWorkerParams): RunPineWorkerOutput {
     );
     if (params.responseMode === 'eval') {
       evals.set(task.indicatorId, buildEvalFallback(result, params.candles));
+    } else if (params.responseMode === 'report') {
+      reports.set(task.indicatorId, {
+        ok: result.ok,
+        error: result.ok ? undefined : result.error,
+        errorLine: result.ok ? undefined : result.errorLine,
+        strategySummary: result.ok ? result.strategySummary : undefined,
+        strategyReport: result.ok ? result.strategyReport : undefined,
+      });
     } else {
       results.set(task.indicatorId, result);
     }
   }
-  return { results, deltas, evals, durationMs: performance.now() - t0 };
+  return { results, deltas, evals, reports, durationMs: performance.now() - t0 };
 }
 
-function buildMeta(params: RunPineWorkerParams): PaneSentMeta {
-  const c = params.candles;
+function computeMtfPayload(
+  slot: WorkerSlotState,
+  paneId: string,
+  symbol: string,
+  mtfCandles: Record<string, Candle[]> | undefined,
+  forceFull: boolean
+): {
+  mtfMode: 'full' | 'delta' | 'cached' | 'none';
+  sendMtfCandles?: Record<string, Candle[]>;
+  mtfDeltas?: PineMtfDeltaItem[];
+  mtfRemovedTfs?: string[];
+} {
+  const keys = mtfCandles ? Object.keys(mtfCandles).sort() : [];
+  if (keys.length === 0 || !mtfCandles) {
+    slot.lastSentMtfMetaByPane.delete(paneId);
+    return { mtfMode: 'none' };
+  }
+
+  const nextMetaMap = new Map<string, PaneSentMeta>();
+  for (let i = 0; i < keys.length; i += 1) {
+    const tf = keys[i];
+    nextMetaMap.set(tf, buildArrayMeta(symbol, tf, mtfCandles[tf] ?? []));
+  }
+
+  const prevMetaMap = slot.lastSentMtfMetaByPane.get(paneId);
+  if (forceFull || !prevMetaMap || prevMetaMap.size === 0) {
+    slot.lastSentMtfMetaByPane.set(paneId, nextMetaMap);
+    return { mtfMode: 'full', sendMtfCandles: mtfCandles };
+  }
+
+  const removedTfs: string[] = [];
+  prevMetaMap.forEach((_m, tf) => {
+    if (!nextMetaMap.has(tf)) removedTfs.push(tf);
+  });
+
+  const deltas: PineMtfDeltaItem[] = [];
+  let canDeltaAll = true;
+  for (let i = 0; i < keys.length; i += 1) {
+    const tf = keys[i];
+    const arr = mtfCandles[tf] ?? [];
+    const curMeta = nextMetaMap.get(tf)!;
+    const prevMeta = prevMetaMap.get(tf);
+    if (!prevMeta || arr.length === 0 || prevMeta.symbol !== symbol) {
+      canDeltaAll = false;
+      break;
+    }
+    if (isArrayMetaUnchanged(prevMeta, curMeta)) {
+      continue;
+    }
+    const sameFirst = prevMeta.firstTime === curMeta.firstTime;
+    const isSameLen = sameFirst && curMeta.len === prevMeta.len && curMeta.lastTime === prevMeta.lastTime;
+    const isAppend =
+      sameFirst &&
+      curMeta.len === prevMeta.len + 1 &&
+      arr.length >= 2 &&
+      arr[arr.length - 2].time === prevMeta.lastTime;
+    const isShifted =
+      !sameFirst &&
+      prevMeta.len >= 2 &&
+      curMeta.len === prevMeta.len &&
+      curMeta.firstTime === prevMeta.secondTime &&
+      arr.length >= 2 &&
+      arr[arr.length - 2].time === prevMeta.lastTime;
+
+    if (isSameLen) {
+      deltas.push({
+        tf,
+        expectedLen: curMeta.len,
+        firstTime: curMeta.firstTime,
+        lastCandle: arr[arr.length - 1],
+        append: false,
+      });
+    } else if (isAppend) {
+      deltas.push({
+        tf,
+        expectedLen: curMeta.len,
+        firstTime: curMeta.firstTime,
+        lastCandle: arr[arr.length - 1],
+        prevLastCandle: arr[arr.length - 2],
+        append: true,
+      });
+    } else if (isShifted) {
+      deltas.push({
+        tf,
+        expectedLen: curMeta.len,
+        firstTime: curMeta.firstTime,
+        lastCandle: arr[arr.length - 1],
+        prevLastCandle: arr[arr.length - 2],
+        append: true,
+        shiftedFirst: true,
+      });
+    } else {
+      canDeltaAll = false;
+      break;
+    }
+  }
+
+  slot.lastSentMtfMetaByPane.set(paneId, nextMetaMap);
+  if (!canDeltaAll) {
+    return { mtfMode: 'full', sendMtfCandles: mtfCandles };
+  }
+  if (deltas.length === 0 && removedTfs.length === 0) {
+    return { mtfMode: 'cached' };
+  }
   return {
-    symbol: params.symbol,
-    interval: params.interval,
-    len: c.length,
-    firstTime: c.length > 0 ? c[0].time : 0,
-    lastTime: c.length > 0 ? c[c.length - 1].time : 0,
+    mtfMode: 'delta',
+    mtfDeltas: deltas.length > 0 ? deltas : undefined,
+    mtfRemovedTfs: removedTfs.length > 0 ? removedTfs : undefined,
   };
 }
 
-function dispatchJob(worker: Worker, job: PendingJob, forceFull = false): void {
+function dispatchJob(
+  slot: WorkerSlotState,
+  worker: Worker,
+  job: PendingJob,
+  forceFull = false
+): void {
   const { params, jobId } = job;
   const c = params.candles;
-  const prev = lastSentMetaByPane.get(params.paneId);
-  const canDelta =
+  const prev = slot.lastSentMetaByPane.get(params.paneId);
+  const sameCtx =
     !forceFull &&
     prev !== undefined &&
     prev.symbol === params.symbol &&
     prev.interval === params.interval &&
-    c.length > 0 &&
+    c.length > 0;
+  const canSameLen =
+    sameCtx &&
     prev.firstTime === c[0].time &&
-    (c.length === prev.len || c.length === prev.len + 1) &&
-    (c.length === prev.len
-      ? c[c.length - 1].time === prev.lastTime
-      : c[c.length - 2].time === prev.lastTime);
+    c.length === prev.len &&
+    c[c.length - 1].time === prev.lastTime;
+  const canAppend =
+    sameCtx &&
+    prev.firstTime === c[0].time &&
+    c.length === prev.len + 1 &&
+    c.length >= 2 &&
+    c[c.length - 2].time === prev.lastTime;
+  const canShifted =
+    sameCtx &&
+    prev.firstTime !== c[0].time &&
+    prev.len >= 2 &&
+    c.length === prev.len &&
+    c[0].time === prev.secondTime &&
+    c.length >= 2 &&
+    c[c.length - 2].time === prev.lastTime;
+  const canDelta = canSameLen || canAppend || canShifted;
 
-  const hasMtf = params.mtfCandles && Object.keys(params.mtfCandles).length > 0;
-  let mtfMode: 'full' | 'cached' | 'none';
-  let sendMtfCandles: Record<string, Candle[]> | undefined;
-  if (!hasMtf) {
-    mtfMode = 'none';
-    sendMtfCandles = undefined;
-    lastSentMtfSigByPane.delete(params.paneId);
-  } else {
-    const curMtfSig = buildMtfSig(params.mtfCandles);
-    if (!forceFull && lastSentMtfSigByPane.get(params.paneId) === curMtfSig) {
-      mtfMode = 'cached';
-      sendMtfCandles = undefined;
-    } else {
-      mtfMode = 'full';
-      sendMtfCandles = params.mtfCandles;
-      lastSentMtfSigByPane.set(params.paneId, curMtfSig);
-    }
-  }
-  const invalidateSnap = snapDirtyByPane.delete(params.paneId);
+  const mtfPayload = computeMtfPayload(
+    slot,
+    params.paneId,
+    params.symbol,
+    params.mtfCandles,
+    forceFull
+  );
+  const invalidateSnap = slot.snapDirtyByPane.delete(params.paneId);
   let req: PineWorkerRequest;
   if (canDelta) {
-    const append = c.length === prev.len + 1;
+    const append = canAppend || canShifted;
     req = {
       type: 'run',
       jobId,
@@ -194,8 +377,10 @@ function dispatchJob(worker: Worker, job: PendingJob, forceFull = false): void {
       lastBarConfirmed: params.lastBarConfirmed,
       responseMode: params.responseMode ?? 'full',
       invalidateSnap: invalidateSnap || undefined,
-      mtfMode,
-      mtfCandles: sendMtfCandles,
+      mtfMode: mtfPayload.mtfMode,
+      mtfCandles: mtfPayload.sendMtfCandles,
+      mtfDeltas: mtfPayload.mtfDeltas,
+      mtfRemovedTfs: mtfPayload.mtfRemovedTfs,
       scripts: params.scripts,
       candlesMode: 'delta',
       expectedLen: c.length,
@@ -203,6 +388,7 @@ function dispatchJob(worker: Worker, job: PendingJob, forceFull = false): void {
       lastCandle: c[c.length - 1],
       prevLastCandle: append ? c[c.length - 2] : undefined,
       append,
+      shiftedFirst: canShifted || undefined,
     };
   } else {
     req = {
@@ -215,53 +401,58 @@ function dispatchJob(worker: Worker, job: PendingJob, forceFull = false): void {
       lastBarConfirmed: params.lastBarConfirmed,
       responseMode: params.responseMode ?? 'full',
       invalidateSnap: invalidateSnap || undefined,
-      mtfMode,
-      mtfCandles: sendMtfCandles,
+      mtfMode: mtfPayload.mtfMode,
+      mtfCandles: mtfPayload.sendMtfCandles,
+      mtfDeltas: mtfPayload.mtfDeltas,
+      mtfRemovedTfs: mtfPayload.mtfRemovedTfs,
       scripts: params.scripts,
       candlesMode: 'full',
       candles: c,
     };
   }
 
-  lastSentMetaByPane.set(params.paneId, buildMeta(params));
-  inFlightByPane.set(params.paneId, job);
+  slot.lastSentMetaByPane.set(params.paneId, buildArrayMeta(params.symbol, params.interval, c));
+  slot.inFlightByPane.set(params.paneId, job);
   worker.postMessage(req);
 }
 
-function flushQueue(paneId: string): void {
-  if (!workerInstance || inFlightByPane.has(paneId)) return;
-  const queued = queuedByPane.get(paneId);
+function flushQueue(slot: WorkerSlotState, paneId: string): void {
+  if (!slot.worker || slot.inFlightByPane.has(paneId)) return;
+  const queued = slot.queuedByPane.get(paneId);
   if (!queued) return;
-  queuedByPane.delete(paneId);
-  latestJobIdByPane.set(paneId, queued.jobId);
+  slot.queuedByPane.delete(paneId);
+  slot.latestJobIdByPane.set(paneId, queued.jobId);
   try {
-    dispatchJob(workerInstance, queued);
+    dispatchJob(slot, slot.worker, queued);
   } catch {
-    disableWorkerAndFallback();
+    handleWorkerError(slot);
     queued.resolve(runSyncFallback(queued.params));
   }
 }
 
-function disableWorkerAndFallback(): void {
-  workerDisabled = true;
-  if (workerInstance) {
+function handleWorkerError(slot: WorkerSlotState): void {
+  slot.restarts += 1;
+  if (slot.restarts >= MAX_WORKER_RESTARTS) {
+    slot.disabled = true;
+  }
+  if (slot.worker) {
     try {
-      workerInstance.terminate();
+      slot.worker.terminate();
     } catch {
       // ignore
     }
-    workerInstance = null;
+    slot.worker = null;
   }
   const pending: PendingJob[] = [];
-  inFlightByPane.forEach((j) => pending.push(j));
-  inFlightByPane.clear();
-  queuedByPane.forEach((j) => pending.push(j));
-  queuedByPane.clear();
-  lastSentMetaByPane.clear();
-  lastSentMtfSigByPane.clear();
-  snapDirtyByPane.clear();
+  slot.inFlightByPane.forEach((j) => pending.push(j));
+  slot.inFlightByPane.clear();
+  slot.queuedByPane.forEach((j) => pending.push(j));
+  slot.queuedByPane.clear();
+  slot.lastSentMetaByPane.clear();
+  slot.lastSentMtfMetaByPane.clear();
+  slot.snapDirtyByPane.clear();
   for (const j of pending) {
-    if (latestJobIdByPane.get(j.params.paneId) === j.jobId) {
+    if (slot.latestJobIdByPane.get(j.params.paneId) === j.jobId) {
       j.resolve(runSyncFallback(j.params));
     } else {
       j.resolve(null);
@@ -269,11 +460,11 @@ function disableWorkerAndFallback(): void {
   }
 }
 
-function ensureWorker(): Worker | null {
-  if (workerDisabled) return null;
-  if (workerInstance) return workerInstance;
+function ensureWorker(slot: WorkerSlotState): Worker | null {
+  if (slot.disabled) return null;
+  if (slot.worker) return slot.worker;
   if (typeof Worker === 'undefined') {
-    workerDisabled = true;
+    slot.disabled = true;
     return null;
   }
   try {
@@ -283,7 +474,7 @@ function ensureWorker(): Worker | null {
     worker.onmessage = (ev: MessageEvent<PineWorkerResponse>) => {
       const msg = ev.data;
       if (!msg) return;
-      const inFlight = inFlightByPane.get(msg.paneId);
+      const inFlight = slot.inFlightByPane.get(msg.paneId);
       if (!inFlight || inFlight.jobId !== msg.jobId) {
         return;
       }
@@ -292,51 +483,57 @@ function ensureWorker(): Worker | null {
         if (!inFlight.resentFull) {
           inFlight.resentFull = true;
           try {
-            dispatchJob(worker, inFlight, true);
+            dispatchJob(slot, worker, inFlight, true);
             return;
           } catch {
-            disableWorkerAndFallback();
+            handleWorkerError(slot);
             return;
           }
         }
-        inFlightByPane.delete(msg.paneId);
+        slot.inFlightByPane.delete(msg.paneId);
         inFlight.resolve(runSyncFallback(inFlight.params));
-        flushQueue(msg.paneId);
+        flushQueue(slot, msg.paneId);
         return;
       }
 
-      inFlightByPane.delete(msg.paneId);
-      const isLatest = latestJobIdByPane.get(msg.paneId) === msg.jobId;
+      slot.inFlightByPane.delete(msg.paneId);
+      const isLatest = slot.latestJobIdByPane.get(msg.paneId) === msg.jobId;
       if (isLatest) {
         const results = new Map<string, PineExecutionResult>();
         const deltas = new Map<string, PineDeltaResult>();
         const evals = new Map<string, PineEvalResult>();
+        const reports = new Map<string, PineReportResult>();
         for (let i = 0; i < msg.results.length; i += 1) {
           const item = msg.results[i];
           if (item.mode === 'delta') {
             deltas.set(item.indicatorId, item.delta);
           } else if (item.mode === 'eval') {
             evals.set(item.indicatorId, item.evalResult);
+          } else if (item.mode === 'report') {
+            reports.set(item.indicatorId, item.reportResult);
           } else {
             results.set(item.indicatorId, item.result);
           }
         }
-        inFlight.resolve({ results, deltas, evals, durationMs: msg.durationMs });
+        inFlight.resolve({ results, deltas, evals, reports, durationMs: msg.durationMs });
       } else {
-        if (inFlight.params.responseMode !== 'eval') {
-          snapDirtyByPane.add(msg.paneId);
+        if (
+          inFlight.params.responseMode !== 'eval' &&
+          inFlight.params.responseMode !== 'report'
+        ) {
+          slot.snapDirtyByPane.add(msg.paneId);
         }
         inFlight.resolve(null);
       }
-      flushQueue(msg.paneId);
+      flushQueue(slot, msg.paneId);
     };
     worker.onerror = () => {
-      disableWorkerAndFallback();
+      handleWorkerError(slot);
     };
-    workerInstance = worker;
+    slot.worker = worker;
     return worker;
   } catch {
-    workerDisabled = true;
+    slot.disabled = true;
     return null;
   }
 }
@@ -349,10 +546,12 @@ export function runPineScriptsInWorker(
       results: new Map(),
       deltas: new Map(),
       evals: new Map(),
+      reports: new Map(),
       durationMs: 0,
     });
   }
-  const worker = ensureWorker();
+  const slot = selectWorkerSlot(params.paneId);
+  const worker = ensureWorker(slot);
   if (!worker) {
     return Promise.resolve(runSyncFallback(params));
   }
@@ -360,11 +559,11 @@ export function runPineScriptsInWorker(
   return new Promise<RunPineWorkerOutput | null>((resolve) => {
     const jobId = nextJobId++;
     const job: PendingJob = { jobId, params, resolve };
-    const inFlight = inFlightByPane.get(params.paneId);
+    const inFlight = slot.inFlightByPane.get(params.paneId);
 
     if (inFlight) {
-      const prevQueued = queuedByPane.get(params.paneId);
-      // Never let a delta (live tick) evict a queued full sync
+      const prevQueued = slot.queuedByPane.get(params.paneId);
+      // Never let a delta (live tick) evict a queued full/report sync
       if (prevQueued && isFullMode(prevQueued.params.responseMode) && params.responseMode === 'delta') {
         resolve(null);
         return;
@@ -372,20 +571,18 @@ export function runPineScriptsInWorker(
       if (prevQueued) {
         prevQueued.resolve(null);
       }
-      queuedByPane.set(params.paneId, job);
-      // If a full sync is currently in-flight and a delta arrives, keep latestJobId on the full sync
-      // so it delivers its full result before flushQueue promotes & dispatches the queued delta.
+      slot.queuedByPane.set(params.paneId, job);
       if (!isFullMode(inFlight.params.responseMode) || isFullMode(params.responseMode)) {
-        latestJobIdByPane.set(params.paneId, jobId);
+        slot.latestJobIdByPane.set(params.paneId, jobId);
       }
       return;
     }
 
-    latestJobIdByPane.set(params.paneId, jobId);
+    slot.latestJobIdByPane.set(params.paneId, jobId);
     try {
-      dispatchJob(worker, job);
+      dispatchJob(slot, worker, job);
     } catch {
-      disableWorkerAndFallback();
+      handleWorkerError(slot);
       resolve(runSyncFallback(params));
     }
   });
@@ -415,24 +612,25 @@ export function runPineEvalInWorker(params: {
 }
 
 export function clearPineWorkerPane(paneId: string): void {
-  lastSentMetaByPane.delete(paneId);
-  lastSentMtfSigByPane.delete(paneId);
-  snapDirtyByPane.delete(paneId);
-  const latest = latestJobIdByPane.get(paneId) ?? 0;
-  latestJobIdByPane.set(paneId, latest + 1);
-  const queued = queuedByPane.get(paneId);
+  const slot = selectWorkerSlot(paneId);
+  slot.lastSentMetaByPane.delete(paneId);
+  slot.lastSentMtfMetaByPane.delete(paneId);
+  slot.snapDirtyByPane.delete(paneId);
+  const latest = slot.latestJobIdByPane.get(paneId) ?? 0;
+  slot.latestJobIdByPane.set(paneId, latest + 1);
+  const queued = slot.queuedByPane.get(paneId);
   if (queued) {
-    queuedByPane.delete(paneId);
+    slot.queuedByPane.delete(paneId);
     queued.resolve(null);
   }
-  const inFlight = inFlightByPane.get(paneId);
+  const inFlight = slot.inFlightByPane.get(paneId);
   if (inFlight) {
-    inFlightByPane.delete(paneId);
+    slot.inFlightByPane.delete(paneId);
     inFlight.resolve(null);
   }
-  if (workerInstance) {
+  if (slot.worker) {
     try {
-      workerInstance.postMessage({ type: 'clear', paneId } satisfies PineWorkerRequest);
+      slot.worker.postMessage({ type: 'clear', paneId } satisfies PineWorkerRequest);
     } catch {
       // ignore
     }

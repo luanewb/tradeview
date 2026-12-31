@@ -26,7 +26,25 @@ export interface PineWorkerScriptTask {
   skipStrategyReport?: boolean;
 }
 
-export type PineWorkerResponseMode = 'full' | 'delta' | 'eval';
+export type PineWorkerResponseMode = 'full' | 'delta' | 'eval' | 'report';
+
+export interface PineReportResult {
+  ok: boolean;
+  error?: string;
+  errorLine?: number;
+  strategySummary?: PineExecutionResult['strategySummary'];
+  strategyReport?: PineExecutionResult['strategyReport'];
+}
+
+export interface PineMtfDeltaItem {
+  tf: string;
+  expectedLen: number;
+  firstTime: number;
+  lastCandle: Candle;
+  prevLastCandle?: Candle;
+  append: boolean;
+  shiftedFirst?: boolean;
+}
 
 export type PinePlotDelta =
   | { unchanged: true }
@@ -76,7 +94,8 @@ export interface PineEvalResult {
 export type PineWorkerResultItem =
   | { indicatorId: string; mode: 'full'; result: PineExecutionResult }
   | { indicatorId: string; mode: 'delta'; delta: PineDeltaResult }
-  | { indicatorId: string; mode: 'eval'; evalResult: PineEvalResult };
+  | { indicatorId: string; mode: 'eval'; evalResult: PineEvalResult }
+  | { indicatorId: string; mode: 'report'; reportResult: PineReportResult };
 
 export type PineWorkerRunRequest = {
   type: 'run';
@@ -88,8 +107,10 @@ export type PineWorkerRunRequest = {
   lastBarConfirmed: boolean;
   responseMode?: PineWorkerResponseMode;
   invalidateSnap?: boolean;
-  mtfMode?: 'full' | 'cached' | 'none';
+  mtfMode?: 'full' | 'delta' | 'cached' | 'none';
   mtfCandles?: Record<string, Candle[]>;
+  mtfDeltas?: PineMtfDeltaItem[];
+  mtfRemovedTfs?: string[];
   scripts: PineWorkerScriptTask[];
 } & (
   | {
@@ -103,6 +124,7 @@ export type PineWorkerRunRequest = {
       lastCandle: Candle;
       prevLastCandle?: Candle;
       append: boolean;
+      shiftedFirst?: boolean;
     }
 );
 
@@ -355,7 +377,7 @@ function buildDeltaResult(
   prev: CachedSentSnap,
   res: PineExecutionResult,
   taskSig: string
-): PineDeltaResult | null {
+): { delta: PineDeltaResult; nextSnap: CachedSentSnap } | null {
   if (!res.ok) return null;
   if (prev.taskSig !== taskSig) return null;
   if (prev.overlay !== res.overlay) return null;
@@ -429,6 +451,7 @@ function buildDeltaResult(
         color: pl.color,
       });
     } else if (
+      pm.lineBreak &&
       newLen === pm.len - 1 &&
       pm.len >= 2 &&
       newLast &&
@@ -480,7 +503,7 @@ function buildDeltaResult(
   if (nextSnap.boxesSig !== prev.boxesSig) delta.boxes = res.boxes;
   if (nextSnap.linefillsSig !== prev.linefillsSig) delta.linefills = res.linefills;
 
-  return delta;
+  return { delta, nextSnap };
 }
 
 function buildEvalResult(res: PineExecutionResult, candles: Candle[]): PineEvalResult {
@@ -545,6 +568,84 @@ workerScope.onmessage = (ev: MessageEvent<PineWorkerRequest>) => {
       return;
     }
     effectiveMtfCandles = cachedMtf;
+  } else if (msg.mtfMode === 'delta') {
+    const cachedMtf = paneMtfCandlesCache.get(msg.paneId);
+    if (!cachedMtf) {
+      workerScope.postMessage({
+        type: 'need_full',
+        jobId: msg.jobId,
+        paneId: msg.paneId,
+      });
+      return;
+    }
+    if (msg.mtfRemovedTfs) {
+      for (let i = 0; i < msg.mtfRemovedTfs.length; i += 1) {
+        delete cachedMtf[msg.mtfRemovedTfs[i]];
+      }
+    }
+    if (msg.mtfDeltas) {
+      for (let i = 0; i < msg.mtfDeltas.length; i += 1) {
+        const d = msg.mtfDeltas[i];
+        const arr = cachedMtf[d.tf];
+        if (!arr || arr.length === 0) {
+          workerScope.postMessage({
+            type: 'need_full',
+            jobId: msg.jobId,
+            paneId: msg.paneId,
+          });
+          return;
+        }
+        if (d.shiftedFirst) {
+          if (arr.length < 2 || arr[1].time !== d.firstTime || arr.length !== d.expectedLen) {
+            workerScope.postMessage({
+              type: 'need_full',
+              jobId: msg.jobId,
+              paneId: msg.paneId,
+            });
+            return;
+          }
+          arr.shift();
+          if (d.prevLastCandle) {
+            arr[arr.length - 1] = d.prevLastCandle;
+          }
+          arr.push(d.lastCandle);
+        } else {
+          if (arr[0].time !== d.firstTime) {
+            workerScope.postMessage({
+              type: 'need_full',
+              jobId: msg.jobId,
+              paneId: msg.paneId,
+            });
+            return;
+          }
+          if (d.append) {
+            if (arr.length !== d.expectedLen - 1) {
+              workerScope.postMessage({
+                type: 'need_full',
+                jobId: msg.jobId,
+                paneId: msg.paneId,
+              });
+              return;
+            }
+            if (d.prevLastCandle) {
+              arr[arr.length - 1] = d.prevLastCandle;
+            }
+            arr.push(d.lastCandle);
+          } else {
+            if (arr.length !== d.expectedLen) {
+              workerScope.postMessage({
+                type: 'need_full',
+                jobId: msg.jobId,
+                paneId: msg.paneId,
+              });
+              return;
+            }
+            arr[arr.length - 1] = d.lastCandle;
+          }
+        }
+      }
+    }
+    effectiveMtfCandles = cachedMtf;
   } else {
     if (msg.mtfCandles && Object.keys(msg.mtfCandles).length > 0) {
       paneMtfCandlesCache.set(msg.paneId, msg.mtfCandles);
@@ -574,7 +675,7 @@ workerScope.onmessage = (ev: MessageEvent<PineWorkerRequest>) => {
       entry.symbol !== msg.symbol ||
       entry.interval !== msg.interval ||
       entry.candles.length === 0 ||
-      entry.candles[0].time !== msg.firstTime
+      (!msg.shiftedFirst && entry.candles[0].time !== msg.firstTime)
     ) {
       workerScope.postMessage({
         type: 'need_full',
@@ -583,7 +684,25 @@ workerScope.onmessage = (ev: MessageEvent<PineWorkerRequest>) => {
       });
       return;
     }
-    if (msg.append) {
+    if (msg.shiftedFirst) {
+      if (
+        entry.candles.length < 2 ||
+        entry.candles[1].time !== msg.firstTime ||
+        entry.candles.length !== msg.expectedLen
+      ) {
+        workerScope.postMessage({
+          type: 'need_full',
+          jobId: msg.jobId,
+          paneId: msg.paneId,
+        });
+        return;
+      }
+      entry.candles.shift();
+      if (msg.prevLastCandle) {
+        entry.candles[entry.candles.length - 1] = msg.prevLastCandle;
+      }
+      entry.candles.push(msg.lastCandle);
+    } else if (msg.append) {
       if (entry.candles.length !== msg.expectedLen - 1) {
         workerScope.postMessage({
           type: 'need_full',
@@ -614,7 +733,7 @@ workerScope.onmessage = (ev: MessageEvent<PineWorkerRequest>) => {
   const t0 = performance.now();
   const hasMtf = effectiveMtfCandles && Object.keys(effectiveMtfCandles).length > 0;
   let snapMap = lastSentChartSnapByPane.get(msg.paneId);
-  if (!snapMap && responseMode !== 'eval') {
+  if (!snapMap && responseMode !== 'eval' && responseMode !== 'report') {
     snapMap = new Map<string, CachedSentSnap>();
     lastSentChartSnapByPane.set(msg.paneId, snapMap);
   }
@@ -622,7 +741,8 @@ workerScope.onmessage = (ev: MessageEvent<PineWorkerRequest>) => {
   const results: PineWorkerResultItem[] = [];
   for (let i = 0; i < msg.scripts.length; i += 1) {
     const task = msg.scripts[i];
-    const taskSig = responseMode !== 'eval' ? buildTaskSig(task, msg.theme) : '';
+    const taskSig =
+      responseMode !== 'eval' && responseMode !== 'report' ? buildTaskSig(task, msg.theme) : '';
     const result = executePineScript(
       task.code,
       candles,
@@ -647,13 +767,28 @@ workerScope.onmessage = (ev: MessageEvent<PineWorkerRequest>) => {
       continue;
     }
 
+    if (responseMode === 'report') {
+      results.push({
+        indicatorId: task.indicatorId,
+        mode: 'report',
+        reportResult: {
+          ok: result.ok,
+          error: result.ok ? undefined : result.error,
+          errorLine: result.ok ? undefined : result.errorLine,
+          strategySummary: result.ok ? result.strategySummary : undefined,
+          strategyReport: result.ok ? result.strategyReport : undefined,
+        },
+      });
+      continue;
+    }
+
     if (responseMode === 'delta' && msg.candlesMode === 'delta' && snapMap) {
       const prevSnap = snapMap.get(task.indicatorId);
       if (prevSnap && result.ok) {
-        const delta = buildDeltaResult(prevSnap, result, taskSig);
-        if (delta) {
-          snapMap.set(task.indicatorId, buildSentSnap(result, taskSig));
-          results.push({ indicatorId: task.indicatorId, mode: 'delta', delta });
+        const deltaOut = buildDeltaResult(prevSnap, result, taskSig);
+        if (deltaOut) {
+          snapMap.set(task.indicatorId, deltaOut.nextSnap);
+          results.push({ indicatorId: task.indicatorId, mode: 'delta', delta: deltaOut.delta });
           continue;
         }
       }

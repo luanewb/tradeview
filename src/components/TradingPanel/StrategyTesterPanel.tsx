@@ -599,7 +599,7 @@ export const StrategyTesterPanel: React.FC = () => {
       interval: activePane.interval,
       theme: isDark ? 'dark' : 'light',
       lastBarConfirmed: candleEntry?.lastBarConfirmed ?? false,
-      responseMode: 'full',
+      responseMode: 'report',
       candles,
       mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
       scripts: [
@@ -613,14 +613,14 @@ export const StrategyTesterPanel: React.FC = () => {
       ],
     }).then((out) => {
       if (cancelled || !out || jobSeq !== testerJobSeqRef.current) return;
-      const res = out.results.get(activePineId);
-      if (!res) return;
-      if (!res.ok) {
-        setPineBacktestState({ key: activePineKey, report: null, error: res.error });
+      const rep = out.reports.get(activePineId);
+      if (!rep) return;
+      if (!rep.ok) {
+        setPineBacktestState({ key: activePineKey, report: null, error: rep.error });
       } else {
         setPineBacktestState({
           key: activePineKey,
-          report: res.strategyReport ?? null,
+          report: rep.strategyReport ?? null,
         });
       }
     });
@@ -1316,6 +1316,16 @@ export const StrategyTesterPanel: React.FC = () => {
     });
     return list;
   }, [report, sortField, sortDir]);
+
+  const [visibleTradeLimit, setVisibleTradeLimit] = useState(100);
+  useEffect(() => {
+    setVisibleTradeLimit(100);
+  }, [activePineKey, selectedStrat?.ind.id, sortField, sortDir, sideFilter]);
+
+  const visibleTrades = useMemo(
+    () => sortedTrades.slice(0, visibleTradeLimit),
+    [sortedTrades, visibleTradeLimit]
+  );
 
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
@@ -3122,7 +3132,10 @@ export const StrategyTesterPanel: React.FC = () => {
 
                 {tradeAnalysisTab === 'distribution' && renderDistributionChart()}
 
-                {tradeAnalysisTab === 'streaks' && streaks && (
+                {tradeAnalysisTab === 'streaks' && streaks && (() => {
+                  const maxWinCount = Math.max(1, ...streaks.winStreaks.map((x) => x.count));
+                  const maxLossCount = Math.max(1, ...streaks.lossStreaks.map((x) => x.count));
+                  return (
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-[12px] tabular-nums">
                     <div>
                       <div className="mb-2 flex items-center justify-between font-semibold">
@@ -3135,18 +3148,15 @@ export const StrategyTesterPanel: React.FC = () => {
                         <div style={{ color: 'var(--tv-text-muted)' }}>No winning streaks.</div>
                       ) : (
                         <div className="flex flex-col gap-1.5">
-                          {streaks.winStreaks.map((s) => {
-                            const maxC = Math.max(1, ...streaks.winStreaks.map((x) => x.count));
-                            return (
-                              <div key={s.length} className="grid grid-cols-[60px_1fr_40px] items-center gap-2">
-                                <span>{s.length}x win</span>
-                                <div className="h-[10px] overflow-hidden rounded-full" style={{ backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)' }}>
-                                  <div className="h-full rounded-full bg-[#089981]" style={{ width: `${(s.count / maxC) * 100}%` }} />
-                                </div>
-                                <span className="text-right">{s.count}</span>
+                          {streaks.winStreaks.map((s) => (
+                            <div key={s.length} className="grid grid-cols-[60px_1fr_40px] items-center gap-2">
+                              <span>{s.length}x win</span>
+                              <div className="h-[10px] overflow-hidden rounded-full" style={{ backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)' }}>
+                                <div className="h-full rounded-full bg-[#089981]" style={{ width: `${(s.count / maxWinCount) * 100}%` }} />
                               </div>
-                            );
-                          })}
+                              <span className="text-right">{s.count}</span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -3161,23 +3171,21 @@ export const StrategyTesterPanel: React.FC = () => {
                         <div style={{ color: 'var(--tv-text-muted)' }}>No losing streaks.</div>
                       ) : (
                         <div className="flex flex-col gap-1.5">
-                          {streaks.lossStreaks.map((s) => {
-                            const maxC = Math.max(1, ...streaks.lossStreaks.map((x) => x.count));
-                            return (
-                              <div key={s.length} className="grid grid-cols-[60px_1fr_40px] items-center gap-2">
-                                <span>{s.length}x loss</span>
-                                <div className="h-[10px] overflow-hidden rounded-full" style={{ backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)' }}>
-                                  <div className="h-full rounded-full bg-[#F23645]" style={{ width: `${(s.count / maxC) * 100}%` }} />
-                                </div>
-                                <span className="text-right">{s.count}</span>
+                          {streaks.lossStreaks.map((s) => (
+                            <div key={s.length} className="grid grid-cols-[60px_1fr_40px] items-center gap-2">
+                              <span>{s.length}x loss</span>
+                              <div className="h-[10px] overflow-hidden rounded-full" style={{ backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)' }}>
+                                <div className="h-full rounded-full bg-[#F23645]" style={{ width: `${(s.count / maxLossCount) * 100}%` }} />
                               </div>
-                            );
-                          })}
+                              <span className="text-right">{s.count}</span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {tradeAnalysisTab === 'time' && timePatterns && (
                   <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 text-[11.5px] tabular-nums">
@@ -3309,7 +3317,7 @@ export const StrategyTesterPanel: React.FC = () => {
                   </td>
                 </tr>
               ) : (
-                sortedTrades.map((tr) => {
+                visibleTrades.map((tr) => {
                   const isExpanded = expandedTrades.has(tr.tradeNumber);
                   const isLong = tr.dir === 1;
                   const sameYear =
@@ -3475,6 +3483,35 @@ export const StrategyTesterPanel: React.FC = () => {
                     </React.Fragment>
                   );
                 })
+              )}
+              {sortedTrades.length > visibleTrades.length && (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="px-3 py-2.5 text-center text-[12px]"
+                    style={{ color: 'var(--tv-text-secondary)', borderTop: '1px solid var(--tv-border)' }}
+                  >
+                    <span className="mr-3">
+                      Showing {visibleTrades.length} of {sortedTrades.length} trades
+                    </span>
+                    <button
+                      type="button"
+                      className="mr-2 rounded px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--tv-bg-hover)]"
+                      style={{ border: '1px solid var(--tv-border-strong)', color: 'var(--tv-text-bright)' }}
+                      onClick={() => setVisibleTradeLimit((n) => n + 100)}
+                    >
+                      Load 100 more
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded px-2.5 py-1 text-[11px] font-medium hover:bg-[var(--tv-bg-hover)]"
+                      style={{ border: '1px solid var(--tv-border-strong)', color: 'var(--tv-text-secondary)' }}
+                      onClick={() => setVisibleTradeLimit(sortedTrades.length)}
+                    >
+                      Show all ({sortedTrades.length})
+                    </button>
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>

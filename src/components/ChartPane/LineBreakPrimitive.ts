@@ -66,6 +66,20 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
     this.requestUpdate?.();
   }
 
+  updateStyle(color: string, lineWidth: number, lineStyle: 'solid' | 'dashed' | 'dotted'): void {
+    if (
+      this.defaultColor === color &&
+      this.lineWidth === lineWidth &&
+      this.lineStyle === lineStyle
+    ) {
+      return;
+    }
+    this.defaultColor = color;
+    this.lineWidth = lineWidth;
+    this.lineStyle = lineStyle;
+    this.requestUpdate?.();
+  }
+
   patchTail(
     tail: LineBreakPoint[],
     candleIndexByTime: Map<number, number>,

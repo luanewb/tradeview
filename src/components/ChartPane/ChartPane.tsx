@@ -281,6 +281,9 @@ interface LiveSeriesSlot {
   hasValueAtLastBar: boolean;
   lvv: boolean;
   color: string;
+  baseColor?: string;
+  baseWidth?: 1 | 2 | 3 | 4;
+  baseStyle?: 'solid' | 'dashed' | 'dotted';
   prec: number;
   isVolumeFormat?: boolean;
 }
@@ -291,6 +294,84 @@ interface LiveIndicatorEntry {
   fillPrimitive: IndicatorFillsPrimitive | null;
   hlinesCount: number;
   paneIndex: number;
+  vrvpLines?: { poc: IPriceLine; vah: IPriceLine; val: IPriceLine };
+  subFirstSeries?: ISeriesApi<SeriesType>;
+}
+
+const EMPTY_PINE_MAP = new Map<string, PineExecutionResult>();
+
+function buildCandlesSig(candles: Candle[]): string {
+  const len = candles.length;
+  if (len === 0) return '0';
+  const f = candles[0];
+  const l = candles[len - 1];
+  const p = len >= 2 ? candles[len - 2].close : 0;
+  return `${len}:${f.time}:${p}:${l.time}:${l.open}:${l.high}:${l.low}:${l.close}:${l.volume}`;
+}
+
+function buildMtfCandlesSig(mtfCandles: Record<string, Candle[]>): string {
+  const keys = Object.keys(mtfCandles).sort();
+  if (keys.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < keys.length; i += 1) {
+    const tf = keys[i];
+    const arr = mtfCandles[tf] ?? [];
+    const len = arr.length;
+    const f = len > 0 ? arr[0].time : 0;
+    const l = len > 0 ? arr[len - 1] : undefined;
+    out += `${tf}:${len}:${f}:${l?.time ?? 0}:${l?.high ?? 0}:${l?.low ?? 0}:${l?.close ?? 0};`;
+  }
+  return out;
+}
+
+function buildPineTaskCacheSig(task: PineWorkerScriptTask, theme: 'dark' | 'light'): string {
+  const inputs = task.inputOverrides
+    ? Object.keys(task.inputOverrides)
+        .sort()
+        .map((k) => `${k}=${String(task.inputOverrides![k])}`)
+        .join(';')
+    : '';
+  const strat = task.strategyOverrides
+    ? JSON.stringify(task.strategyOverrides)
+    : '';
+  return `${task.code.length}:${task.code}\0${inputs}\0${strat}\0${theme}`;
+}
+
+function buildIndicatorsStructSig(indicators: IndicatorConfig[], interval: Interval): string {
+  let out = `${interval}|`;
+  for (let i = 0; i < indicators.length; i += 1) {
+    const ind = indicators[i];
+    const visIv = isIndicatorVisibleOnInterval(ind, interval) ? '1' : '0';
+    let psStruct = '';
+    if (ind.plotStyles) {
+      const keys = Object.keys(ind.plotStyles).sort();
+      for (let ki = 0; ki < keys.length; ki += 1) {
+        const k = keys[ki];
+        const sc = ind.plotStyles[k];
+        if (!sc) continue;
+        psStruct += `${k}:${sc.visible === false ? 0 : 1}:${sc.plotType ?? ''}:${sc.location ?? ''},`;
+      }
+    }
+    const inputs = ind.pineInputs
+      ? Object.keys(ind.pineInputs)
+          .sort()
+          .map((k) => `${k}=${String(ind.pineInputs![k])}`)
+          .join(',')
+      : '';
+    const params = ind.params
+      ? Object.keys(ind.params)
+          .sort()
+          .map((k) => `${k}=${String(ind.params[k])}`)
+          .join(',')
+      : '';
+    const sm = ind.smoothing
+      ? `${ind.smoothing.type}:${ind.smoothing.length}:${ind.smoothing.bbMult ?? ''}`
+      : '';
+    const go = ind.graphicObjects ? JSON.stringify(ind.graphicObjects) : '';
+    const codeTag = ind.pineCode ? `${ind.pineCode.length}:${ind.pineCode}` : '';
+    out += `[${ind.id}|${ind.type}|${ind.visible ? 1 : 0}|${visIv}|${params}|${ind.source ?? ''}|${ind.offset ?? 0}|${sm}|${ind.precision ?? ''}|${ind.showPriceScaleLabels ?? ''}|${inputs}|${psStruct}|${go}|${codeTag}]`;
+  }
+  return out;
 }
 
 function buildLineBreakSegments(
@@ -848,7 +929,7 @@ export const ChartPane = React.memo(
     const indicatorValuesRef = useRef<Map<string, IndicatorValueTrack[]>>(new Map());
     const legendValueDomRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
     const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
-    const subMarkersPluginsRef = useRef<ISeriesMarkersPluginApi<Time>[]>([]);
+    const subMarkersPluginsRef = useRef<Map<string, ISeriesMarkersPluginApi<Time>>>(new Map());
     const candlesRef = useRef<Candle[]>([]);
     const isDemoRef = useRef(false);
     const lastAlertEvalRef = useRef<number>(0);
@@ -893,6 +974,12 @@ export const ChartPane = React.memo(
     const lastWheelZoomAtRef = useRef<number>(0);
     const lastWorkerDurMsRef = useRef<number>(0);
     const lastCandleReactStateTsRef = useRef<number>(0);
+    const lastPineResultsByIndRef = useRef<
+      Map<string, { taskSig: string; candlesSig: string; mtfSig: string; result: PineExecutionResult }>
+    >(new Map());
+    const lastSyncStructSigRef = useRef<string>('');
+    const lastSyncCandlesSigRef = useRef<string>('');
+    const lastSyncMtfSigRef = useRef<string>('');
     const paneIntervalRef = useRef<Interval>(pane.interval);
     paneIntervalRef.current = pane.interval;
     const paneLogScaleRef = useRef(pane.logScale);
@@ -1947,14 +2034,14 @@ export const ChartPane = React.memo(
         indicatorPriceLinesRef.current = [];
 
         // Clear sub-pane marker plugins
-        for (const mp of subMarkersPluginsRef.current) {
+        subMarkersPluginsRef.current.forEach((mp) => {
           try {
             mp.detach();
           } catch {
             // ignore
           }
-        }
-        subMarkersPluginsRef.current = [];
+        });
+        subMarkersPluginsRef.current.clear();
 
         // Clear old indicator series
         indicatorSeriesRef.current.forEach((list) => {
@@ -2019,7 +2106,7 @@ export const ChartPane = React.memo(
           title = '',
           storeOnMain = false,
           axisLabelVisible = false
-        ) => {
+        ): IPriceLine => {
           const pl = series.createPriceLine({
             price,
             color,
@@ -2029,6 +2116,7 @@ export const ChartPane = React.memo(
             title,
           });
           if (storeOnMain) indicatorPriceLinesRef.current.push(pl);
+          return pl;
         };
 
         const applyAutoscaleBounds = (
@@ -2239,6 +2327,9 @@ export const ChartPane = React.memo(
                     hasValueAtLastBar,
                     lvv,
                     color,
+                    baseColor: defaultColor,
+                    baseWidth: Math.max(1, Math.min(4, ind.lineWidth ?? defaultWidth)) as 1 | 2 | 3 | 4,
+                    baseStyle: ind.lineStyle ?? defaultStyle,
                     prec,
                     isVolumeFormat,
                   });
@@ -2279,6 +2370,9 @@ export const ChartPane = React.memo(
                 hasValueAtLastBar: hasValAtLast,
                 lvv,
                 color,
+                baseColor: defaultColor,
+                baseWidth: Math.max(1, Math.min(4, ind.lineWidth ?? defaultWidth)) as 1 | 2 | 3 | 4,
+                baseStyle: ind.lineStyle ?? defaultStyle,
                 prec,
                 isVolumeFormat,
               });
@@ -2542,9 +2636,10 @@ export const ChartPane = React.memo(
           } else if (ind.type === 'VRVP') {
             const lv = calculateVisibleVolumeProfileLevels(candles, ind.params.rows ?? 24);
             if (lv && mainSeries) {
-              addHLine(mainSeries, lv.poc, ind.color || '#F23645', LineStyle.Solid, 'POC', true, true);
-              addHLine(mainSeries, lv.vah, ind.secondaryColor ?? '#2962FF', LineStyle.Dashed, 'VAH', true, true);
-              addHLine(mainSeries, lv.val, ind.secondaryColor ?? '#2962FF', LineStyle.Dashed, 'VAL', true, true);
+              const poc = addHLine(mainSeries, lv.poc, ind.color || '#F23645', LineStyle.Solid, 'POC', true, true);
+              const vah = addHLine(mainSeries, lv.vah, ind.secondaryColor ?? '#2962FF', LineStyle.Dashed, 'VAH', true, true);
+              const val = addHLine(mainSeries, lv.val, ind.secondaryColor ?? '#2962FF', LineStyle.Dashed, 'VAL', true, true);
+              if (curLiveEntry) curLiveEntry.vrvpLines = { poc, vah, val };
             }
           }
 
@@ -2982,11 +3077,14 @@ export const ChartPane = React.memo(
               if (res.boxes.length > 0) collectedPineBoxes.push(...res.boxes);
               if (res.linefills.length > 0) collectedPineLinefills.push(...res.linefills);
             } else {
+              if (curLiveEntry && firstSeries) {
+                curLiveEntry.subFirstSeries = firstSeries;
+              }
               if (firstSeries && res.markers.length > 0) {
                 const sorted = [...res.markers]
                   .sort((a, b) => a.time - b.time)
                   .map((m) => ({ ...m, time: m.time as Time }));
-                subMarkersPluginsRef.current.push(createSeriesMarkers(firstSeries, sorted));
+                subMarkersPluginsRef.current.set(ind.id, createSeriesMarkers(firstSeries, sorted));
               }
               paneFactors.push({ idx: pIdx, factor: 0.26 });
               subPaneMapping.push({ indicatorId: ind.id, paneIndex: pIdx });
@@ -3144,6 +3242,20 @@ export const ChartPane = React.memo(
           indicatorTrackSigRef.current = nextTrackSig;
           setIndicatorMetaVersion((v) => v + 1);
         }
+        lastSyncStructSigRef.current = buildIndicatorsStructSig(indicators, paneIntervalRef.current);
+        lastSyncCandlesSigRef.current = buildCandlesSig(candles);
+        const curMtfForSig: Record<string, Candle[]> = {};
+        const symUpperForSig = symbolRef.current.toUpperCase();
+        for (const ind of indicators) {
+          if (!ind.visible || ind.type !== 'PINE' || !ind.pineCode) continue;
+          for (const tf of extractRequestedTimeframes(ind.pineCode, ind.pineInputs)) {
+            if (curMtfForSig[tf]) continue;
+            const cached = mtfCandlesRef.current.get(`${symUpperForSig}:${tf}`);
+            if (cached && cached.length > 0) curMtfForSig[tf] = cached;
+          }
+        }
+        lastSyncMtfSigRef.current = buildMtfCandlesSig(curMtfForSig);
+
         window.requestAnimationFrame(() => {
           measurePane0();
           if (hoveredCandleTimeRef.current === null || hoveredCandleTimeRef.current === lastBarTime) {
@@ -3163,8 +3275,10 @@ export const ChartPane = React.memo(
         _chart: IChartApi,
         candles: Candle[],
         indicators: IndicatorConfig[],
-        precomputedPine: Map<string, PineExecutionResult>
+        precomputedPine: Map<string, PineExecutionResult>,
+        opts?: { skipPine?: boolean }
       ): boolean => {
+        const skipPine = Boolean(opts?.skipPine);
         if (candles.length === 0 || !mainSeriesRef.current) return false;
         const lastBarConfirmed = resolveLastBarConfirmed(
           candles,
@@ -3211,7 +3325,17 @@ export const ChartPane = React.memo(
         const collectedPineBoxes: PineBoxOutput[] = [];
         const collectedPineLinefills: PineLineFillOutput[] = [];
         const collectedTables: { indicatorId: string; table: PineTableOutput }[] = [];
+        const subMarkerUpdates: {
+          indId: string;
+          series?: ISeriesApi<SeriesType>;
+          markers: SeriesMarker<Time>[];
+        }[] = [];
         let matchedIndCount = 0;
+        let expectedIndCount = 0;
+        liveIndicatorStateRef.current.forEach((e) => {
+          if (skipPine && (e.indType === 'PINE' || e.indType === 'VOL_24H')) return;
+          expectedIndCount += 1;
+        });
 
         for (const ind of indicators) {
           if (
@@ -3221,7 +3345,9 @@ export const ChartPane = React.memo(
           ) {
             continue;
           }
-          if (ind.type === 'VRVP' || ind.type === 'ICHIMOKU') return false;
+          if (skipPine && (ind.type === 'PINE' || ind.type === 'VOL_24H')) {
+            continue;
+          }
           const entry = liveIndicatorStateRef.current.get(ind.id);
           if (!entry || entry.indType !== ind.type) return false;
           matchedIndCount += 1;
@@ -3413,6 +3539,39 @@ export const ChartPane = React.memo(
                 data2: env.lower,
                 color: 'rgba(41, 98, 255, 0.06)',
               });
+            }
+          } else if (ind.type === 'ICHIMOKU') {
+            const ich = calculateIchimoku(
+              candles,
+              ind.params.conv ?? 9,
+              ind.params.base ?? 26,
+              ind.params.spanB ?? 52,
+              ind.params.displacement ?? 26
+            );
+            if (
+              !queueSlot('tenkan', ich.tenkan) ||
+              !queueSlot('kijun', ich.kijun) ||
+              !queueSlot('spanA', ich.spanA) ||
+              !queueSlot('spanB', ich.spanB) ||
+              !queueSlot('chikou', ich.chikou)
+            ) {
+              return false;
+            }
+            if (entry.fillPrimitive) {
+              fills.push({
+                kind: 'plot',
+                data1: ich.spanA,
+                data2: ich.spanB,
+                color: 'rgba(8, 153, 129, 0.10)',
+              });
+            }
+          } else if (ind.type === 'VRVP') {
+            if (!entry.vrvpLines) return false;
+            const lv = calculateVisibleVolumeProfileLevels(candles, ind.params.rows ?? 24);
+            if (lv) {
+              entry.vrvpLines.poc.applyOptions({ price: lv.poc });
+              entry.vrvpLines.vah.applyOptions({ price: lv.vah });
+              entry.vrvpLines.val.applyOptions({ price: lv.val });
             }
           } else if (ind.type === 'PSAR') {
             const pts = calculateParabolicSAR(
@@ -3694,7 +3853,18 @@ export const ChartPane = React.memo(
             const expectedPaneZero = res.overlay;
             if ((entry.paneIndex === 0) !== expectedPaneZero) return false;
             if (res.hlines.length !== entry.hlinesCount) return false;
-            if (!expectedPaneZero && res.markers.length > 0) return false;
+            if (!expectedPaneZero) {
+              const sorted = res.markers.length > 0
+                ? [...res.markers]
+                    .sort((a, b) => a.time - b.time)
+                    .map((m) => ({ ...m, time: m.time as Time }))
+                : [];
+              subMarkerUpdates.push({
+                indId: ind.id,
+                series: entry.subFirstSeries,
+                markers: sorted,
+              });
+            }
 
             for (let pi = 0; pi < res.plots.length; pi += 1) {
               const pl = res.plots[pi];
@@ -3778,15 +3948,15 @@ export const ChartPane = React.memo(
           plans.push({ entry, slotPlans, fills, rawFills });
         }
 
-        if (matchedIndCount !== liveIndicatorStateRef.current.size) return false;
+        if (matchedIndCount !== expectedIndCount) return false;
         const needOverlay = overlayShapes.length > 0 || overlayTradeGroups.length > 0;
-        if (Boolean(strategyOverlayRef.current) !== needOverlay) return false;
+        if (!skipPine && Boolean(strategyOverlayRef.current) !== needOverlay) return false;
         const needDrawings =
           collectedPineLines.length > 0 ||
           collectedPineLabels.length > 0 ||
           collectedPineBoxes.length > 0 ||
           collectedPineLinefills.length > 0;
-        if (Boolean(pineDrawingsRef.current) !== needDrawings) return false;
+        if (!skipPine && Boolean(pineDrawingsRef.current) !== needDrawings) return false;
 
         // Phase 2: All structural invariants verified — mutate in-place
         for (const plan of plans) {
@@ -3975,7 +4145,7 @@ export const ChartPane = React.memo(
           track.hasValueAtLastBar = hasValAtLast;
         }
 
-        if (needOverlay && strategyOverlayRef.current) {
+        if (!skipPine && needOverlay && strategyOverlayRef.current) {
           strategyOverlayRef.current.primitive.updateData({
             candlesByTime: candleByTimeRef.current,
             shapes: overlayShapes,
@@ -3983,7 +4153,7 @@ export const ChartPane = React.memo(
             theme: useTradeStore.getState().theme,
           });
         }
-        if (needDrawings && pineDrawingsRef.current) {
+        if (!skipPine && needDrawings && pineDrawingsRef.current) {
           pineDrawingsRef.current.primitive.updateData({
             candles,
             lines: collectedPineLines,
@@ -3991,6 +4161,21 @@ export const ChartPane = React.memo(
             boxes: collectedPineBoxes,
             linefills: collectedPineLinefills,
           });
+        }
+
+        if (!skipPine) {
+          for (let smi = 0; smi < subMarkerUpdates.length; smi += 1) {
+            const smu = subMarkerUpdates[smi];
+            const existingMp = subMarkersPluginsRef.current.get(smu.indId);
+            if (existingMp) {
+              existingMp.setMarkers(smu.markers);
+            } else if (smu.markers.length > 0 && smu.series) {
+              subMarkersPluginsRef.current.set(
+                smu.indId,
+                createSeriesMarkers(smu.series, smu.markers)
+              );
+            }
+          }
         }
 
         mainMarkers.sort((a, b) => Number(a.time) - Number(b.time));
@@ -4008,20 +4193,22 @@ export const ChartPane = React.memo(
           }
         }
 
-        let nextTablesSig = '';
-        for (let ti = 0; ti < collectedTables.length; ti += 1) {
-          const entry = collectedTables[ti];
-          const tbl = entry.table;
-          nextTablesSig += `${entry.indicatorId}|${tbl.id}|${tbl.position}|${tbl.rows}x${tbl.columns};`;
-          for (let ci = 0; ci < tbl.cells.length; ci += 1) {
-            const cell = tbl.cells[ci];
-            nextTablesSig += `${cell.row}:${cell.col}=${cell.text}|${cell.textColor ?? ''}|${cell.bgcolor ?? ''},`;
+        if (!skipPine) {
+          let nextTablesSig = '';
+          for (let ti = 0; ti < collectedTables.length; ti += 1) {
+            const entry = collectedTables[ti];
+            const tbl = entry.table;
+            nextTablesSig += `${entry.indicatorId}|${tbl.id}|${tbl.position}|${tbl.rows}x${tbl.columns};`;
+            for (let ci = 0; ci < tbl.cells.length; ci += 1) {
+              const cell = tbl.cells[ci];
+              nextTablesSig += `${cell.row}:${cell.col}=${cell.text}|${cell.textColor ?? ''}|${cell.bgcolor ?? ''},`;
+            }
           }
-        }
-        if (pineTablesSigRef.current !== nextTablesSig) {
-          pineTablesSigRef.current = nextTablesSig;
-          pineTablesRef.current = collectedTables;
-          pineTablesOverlayRef.current?.setTables(collectedTables);
+          if (pineTablesSigRef.current !== nextTablesSig) {
+            pineTablesSigRef.current = nextTablesSig;
+            pineTablesRef.current = collectedTables;
+            pineTablesOverlayRef.current?.setTables(collectedTables);
+          }
         }
 
         let nextTrackSig = '';
@@ -4082,6 +4269,15 @@ export const ChartPane = React.memo(
           }
         >();
         const nextTablesByInd = new Map<string, PineTableOutput[]>();
+        const subMarkerUpdates: {
+          indId: string;
+          series?: ISeriesApi<SeriesType>;
+          markers: SeriesMarker<Time>[];
+        }[] = [];
+        let expectedPineCount = 0;
+        liveIndicatorStateRef.current.forEach((e) => {
+          if (e.indType === 'PINE' || e.indType === 'VOL_24H') expectedPineCount += 1;
+        });
 
         for (const ind of indicators) {
           if (
@@ -4091,13 +4287,24 @@ export const ChartPane = React.memo(
           ) {
             continue;
           }
-          if (ind.type !== 'PINE' && ind.type !== 'VOL_24H') return false;
+          if (ind.type !== 'PINE' && ind.type !== 'VOL_24H') continue;
           const entry = liveIndicatorStateRef.current.get(ind.id);
           const delta = deltas.get(ind.id);
           if (!entry || !delta) return false;
           if ((entry.paneIndex === 0) !== delta.overlay) return false;
           if (delta.hlinesCount !== entry.hlinesCount) return false;
-          if (!delta.overlay && delta.hasSubMarkers) return false;
+          if (!delta.overlay && delta.markers !== undefined) {
+            const sorted = delta.markers.length > 0
+              ? [...delta.markers]
+                  .sort((a, b) => a.time - b.time)
+                  .map((m) => ({ ...m, time: m.time as Time }))
+              : [];
+            subMarkerUpdates.push({
+              indId: ind.id,
+              series: entry.subFirstSeries,
+              markers: sorted,
+            });
+          }
           matchedCount += 1;
 
           for (let pi = 0; pi < delta.plots.length; pi += 1) {
@@ -4111,18 +4318,6 @@ export const ChartPane = React.memo(
               // Non-lineBreak series cannot shrink cleanly via series.update()
               if (slot && !slot.lineBreak) return false;
             }
-          }
-
-          if (delta.fills !== undefined || delta.bgcolors !== undefined) {
-            const prevF = lastFillsByIndRef.current.get(ind.id);
-            const effFills = delta.fills ?? prevF?.fills ?? [];
-            const effBg = delta.bgcolors ?? prevF?.bgcolors ?? [];
-            const hasAny =
-              effFills.some((_, fi) => ind.plotStyles?.[`fill_${fi}`]?.visible !== false) ||
-              effBg.some(
-                (b, bi) => b.bars.length > 0 && ind.plotStyles?.[`bgcolor_${bi}`]?.visible !== false
-              );
-            if (hasAny && !entry.fillPrimitive) return false;
           }
 
           if (delta.overlay) {
@@ -4206,11 +4401,9 @@ export const ChartPane = React.memo(
           }
         }
 
-        if (matchedCount !== liveIndicatorStateRef.current.size) return false;
+        if (matchedCount !== expectedPineCount) return false;
         const needOverlay = nextOverlayByInd.size > 0;
-        if (Boolean(strategyOverlayRef.current) !== needOverlay) return false;
         const needDrawings = nextDrawingsByInd.size > 0;
-        if (Boolean(pineDrawingsRef.current) !== needDrawings) return false;
 
         // Phase 2: Apply O(1) plot patches
         let anyLegendChanged = false;
@@ -4218,6 +4411,7 @@ export const ChartPane = React.memo(
           if (
             !ind.visible ||
             ind.type === 'VOLUME' ||
+            (ind.type !== 'PINE' && ind.type !== 'VOL_24H') ||
             !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current)
           ) {
             continue;
@@ -4449,8 +4643,24 @@ export const ChartPane = React.memo(
             const effFills = delta.fills ?? prevF?.fills ?? [];
             const effBg = delta.bgcolors ?? prevF?.bgcolors ?? [];
             lastFillsByIndRef.current.set(ind.id, { fills: effFills, bgcolors: effBg });
+            const styledFills = buildStyledPineFills(effFills, effBg, ind.plotStyles);
             if (entry.fillPrimitive) {
-              entry.fillPrimitive.updateFills(buildStyledPineFills(effFills, effBg, ind.plotStyles));
+              entry.fillPrimitive.updateFills(styledFills);
+            } else if (styledFills.length > 0) {
+              const targetSeries =
+                entry.paneIndex === 0
+                  ? mainSeriesRef.current
+                  : entry.subFirstSeries ?? Array.from(entry.slots.values())[0]?.series ?? null;
+              if (targetSeries) {
+                const prim = new IndicatorFillsPrimitive(styledFills);
+                try {
+                  targetSeries.attachPrimitive(prim);
+                  fillPrimitivesRef.current.push({ series: targetSeries, primitive: prim });
+                  entry.fillPrimitive = prim;
+                } catch {
+                  // ignore
+                }
+              }
             }
           }
           if (lastBarTime !== undefined) {
@@ -4458,7 +4668,20 @@ export const ChartPane = React.memo(
           }
         }
 
-        if (overlayDirty && strategyOverlayRef.current) {
+        for (let smi = 0; smi < subMarkerUpdates.length; smi += 1) {
+          const smu = subMarkerUpdates[smi];
+          const existingMp = subMarkersPluginsRef.current.get(smu.indId);
+          if (existingMp) {
+            existingMp.setMarkers(smu.markers);
+          } else if (smu.markers.length > 0 && smu.series) {
+            subMarkersPluginsRef.current.set(
+              smu.indId,
+              createSeriesMarkers(smu.series, smu.markers)
+            );
+          }
+        }
+
+        if (overlayDirty) {
           lastOverlayByIndRef.current = nextOverlayByInd;
           const allShapes: OverlayShapeSeries[] = [];
           const allTradeGroups: OverlayTradeGroup[] = [];
@@ -4466,15 +4689,30 @@ export const ChartPane = React.memo(
             allShapes.push(...ov.shapes);
             allTradeGroups.push(...ov.tradeGroups);
           });
-          strategyOverlayRef.current.primitive.updateData({
-            candlesByTime: candleByTimeRef.current,
-            shapes: allShapes,
-            tradeGroups: allTradeGroups,
-            theme: useTradeStore.getState().theme,
-          });
+          if (strategyOverlayRef.current) {
+            strategyOverlayRef.current.primitive.updateData({
+              candlesByTime: candleByTimeRef.current,
+              shapes: allShapes,
+              tradeGroups: allTradeGroups,
+              theme: useTradeStore.getState().theme,
+            });
+          } else if (needOverlay && mainSeriesRef.current) {
+            const overlayPrim = new StrategyOverlaysPrimitive({
+              candlesByTime: candleByTimeRef.current,
+              shapes: allShapes,
+              tradeGroups: allTradeGroups,
+              theme: useTradeStore.getState().theme,
+            });
+            try {
+              mainSeriesRef.current.attachPrimitive(overlayPrim);
+              strategyOverlayRef.current = { series: mainSeriesRef.current, primitive: overlayPrim };
+            } catch {
+              // ignore
+            }
+          }
         }
 
-        if (drawingsDirty && pineDrawingsRef.current) {
+        if (drawingsDirty) {
           lastDrawingsByIndRef.current = nextDrawingsByInd;
           const allLines: PineLineOutput[] = [];
           const allLabels: PineLabelOutput[] = [];
@@ -4486,13 +4724,29 @@ export const ChartPane = React.memo(
             allBoxes.push(...dr.boxes);
             allLinefills.push(...dr.linefills);
           });
-          pineDrawingsRef.current.primitive.updateData({
-            candles,
-            lines: allLines,
-            labels: allLabels,
-            boxes: allBoxes,
-            linefills: allLinefills,
-          });
+          if (pineDrawingsRef.current) {
+            pineDrawingsRef.current.primitive.updateData({
+              candles,
+              lines: allLines,
+              labels: allLabels,
+              boxes: allBoxes,
+              linefills: allLinefills,
+            });
+          } else if (needDrawings && mainSeriesRef.current) {
+            const drawingsPrim = new PineDrawingsPrimitive({
+              candles,
+              lines: allLines,
+              labels: allLabels,
+              boxes: allBoxes,
+              linefills: allLinefills,
+            });
+            try {
+              mainSeriesRef.current.attachPrimitive(drawingsPrim);
+              pineDrawingsRef.current = { series: mainSeriesRef.current, primitive: drawingsPrim };
+            } catch {
+              // ignore
+            }
+          }
         }
 
         if (tablesDirty) {
@@ -4558,7 +4812,9 @@ export const ChartPane = React.memo(
         const mtfCandles: Record<string, Candle[]> = {};
         const symUpper = symbolRef.current.toUpperCase();
         const testingPeriod = useTradeStore.getState().strategyTestingPeriod;
+        const activeIds = new Set<string>();
         for (const ind of indicators) {
+          activeIds.add(ind.id);
           if (
             !ind.visible ||
             !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current)
@@ -4576,9 +4832,17 @@ export const ChartPane = React.memo(
             const reqTfs = extractRequestedTimeframes(ind.pineCode, ind.pineInputs);
             for (const tf of reqTfs) {
               if (mtfCandles[tf]) continue;
-              const cached =
-                mtfCandlesRef.current.get(`${symUpper}:${tf}`) ??
-                getSymbolCandles(symbolRef.current, tf as Interval)?.candles;
+              const mtfKey = `${symUpper}:${tf}`;
+              let cached = mtfCandlesRef.current.get(mtfKey);
+              if (!cached || cached.length === 0) {
+                const reg = getSymbolCandles(symbolRef.current, tf as Interval)?.candles;
+                if (reg && reg.length >= 250) {
+                  mtfCandlesRef.current.set(mtfKey, reg);
+                  cached = reg;
+                } else if (reg && reg.length > 0) {
+                  cached = reg;
+                }
+              }
               if (cached && cached.length > 0) mtfCandles[tf] = cached;
             }
             const isPineStrat = parsePineHeader(ind.pineCode).isStrategy;
@@ -4597,9 +4861,128 @@ export const ChartPane = React.memo(
             });
           }
         }
-        if (pineTasks.length === 0) {
+        lastPineResultsByIndRef.current.forEach((_v, id) => {
+          if (!activeIds.has(id)) lastPineResultsByIndRef.current.delete(id);
+        });
+
+        const candlesSig = buildCandlesSig(candles);
+        const mtfSig = buildMtfCandlesSig(mtfCandles);
+        const structSig = buildIndicatorsStructSig(indicators, paneIntervalRef.current);
+
+        // Style-only fast path: apply color / width / lineStyle in-place (zero Worker, zero teardown)
+        if (
+          !opts?.preserveLayout &&
+          liveIndicatorStateRef.current.size > 0 &&
+          structSig === lastSyncStructSigRef.current &&
+          candlesSig === lastSyncCandlesSigRef.current &&
+          mtfSig === lastSyncMtfSigRef.current
+        ) {
+          let patchedAllStyles = true;
+          for (const ind of indicators) {
+            if (
+              !ind.visible ||
+              ind.type === 'VOLUME' ||
+              !isIndicatorVisibleOnInterval(ind, paneIntervalRef.current)
+            ) {
+              continue;
+            }
+            const entry = liveIndicatorStateRef.current.get(ind.id);
+            if (!entry) {
+              patchedAllStyles = false;
+              break;
+            }
+            if (ind.type === 'VRVP') {
+              if (!entry.vrvpLines) {
+                patchedAllStyles = false;
+                break;
+              }
+              entry.vrvpLines.poc.applyOptions({ color: ind.color || '#F23645' });
+              entry.vrvpLines.vah.applyOptions({ color: ind.secondaryColor ?? '#2962FF' });
+              entry.vrvpLines.val.applyOptions({ color: ind.secondaryColor ?? '#2962FF' });
+              continue;
+            }
+            const tracks = indicatorValuesRef.current.get(ind.id);
+            entry.slots.forEach((slot, slotKey) => {
+              const sc = ind.plotStyles?.[slotKey];
+              const baseColor = slot.baseColor ?? slot.color;
+              const nextColor = applyHexOpacity(sc?.color ?? baseColor, sc?.opacity);
+              const nextLw = Math.max(
+                1,
+                Math.min(4, sc?.lineWidth ?? ind.lineWidth ?? slot.baseWidth ?? 1)
+              ) as 1 | 2 | 3 | 4;
+              const nextStyleName = sc?.lineStyle ?? ind.lineStyle ?? slot.baseStyle ?? 'solid';
+              const nextLs = toLwcLineStyle(nextStyleName);
+              try {
+                if (slot.plotType === 'area') {
+                  slot.series.applyOptions({
+                    lineColor: nextColor,
+                    topColor: applyHexOpacity(sc?.color ?? baseColor, 26),
+                    bottomColor: applyHexOpacity(sc?.color ?? baseColor, 2),
+                    lineWidth: nextLw,
+                  } as never);
+                } else if (slot.plotType === 'histogram' || slot.plotType === 'columns') {
+                  slot.series.applyOptions({ color: nextColor } as never);
+                } else if (slot.lineBreak) {
+                  slot.lineBreakPrimitive?.updateStyle(nextColor, nextLw, nextStyleName);
+                } else {
+                  slot.series.applyOptions({
+                    color: nextColor,
+                    lineWidth: nextLw,
+                    lineStyle: nextLs,
+                  } as never);
+                }
+              } catch {
+                patchedAllStyles = false;
+              }
+              slot.color = nextColor;
+              const tr = tracks?.find((t) => t.domKey === `${ind.id}:${slotKey}`);
+              if (tr) tr.color = nextColor;
+            });
+            if ((ind.type === 'PINE' || ind.type === 'VOL_24H') && entry.fillPrimitive) {
+              const rawF = lastFillsByIndRef.current.get(ind.id);
+              if (rawF) {
+                entry.fillPrimitive.updateFills(
+                  buildStyledPineFills(rawF.fills, rawF.bgcolors, ind.plotStyles)
+                );
+              }
+            }
+          }
+          if (patchedAllStyles) {
+            if (
+              hoveredCandleTimeRef.current === null ||
+              hoveredCandleTimeRef.current === candles[candles.length - 1]?.time
+            ) {
+              paintOhlcDom(lastCandleRef.current);
+            }
+            setIndicatorMetaVersion((v) => v + 1);
+            return;
+          }
+        }
+
+        const cachedResults = new Map<string, PineExecutionResult>();
+        const dirtyTasks: PineWorkerScriptTask[] = [];
+        const snapTheme = themeRef.current;
+        for (const task of pineTasks) {
+          const taskSig = buildPineTaskCacheSig(task, snapTheme);
+          const cached = lastPineResultsByIndRef.current.get(task.indicatorId);
+          if (
+            cached &&
+            cached.taskSig === taskSig &&
+            cached.candlesSig === candlesSig &&
+            cached.mtfSig === mtfSig
+          ) {
+            cachedResults.set(task.indicatorId, cached.result);
+          } else {
+            dirtyTasks.push(task);
+          }
+        }
+
+        if (dirtyTasks.length === 0) {
           fullSyncInFlightRef.current = false;
-          syncIndicatorsToChart(chart, candles, indicators, opts);
+          syncIndicatorsToChart(chart, candles, indicators, {
+            ...opts,
+            precomputedPine: cachedResults,
+          });
           return;
         }
         const seq = ++syncSeqRef.current;
@@ -4612,7 +4995,6 @@ export const ChartPane = React.memo(
         );
         const snapSym = symbolRef.current;
         const snapIv = paneIntervalRef.current;
-        const snapTheme = themeRef.current;
         const hasMtf = Object.keys(mtfCandles).length > 0;
         void runPineScriptsInWorker({
           paneId: pane.id,
@@ -4623,7 +5005,7 @@ export const ChartPane = React.memo(
           responseMode: 'full',
           candles,
           mtfCandles: hasMtf ? mtfCandles : undefined,
-          scripts: pineTasks,
+          scripts: dirtyTasks,
         })
           .then((workerOut) => {
             if (seq === syncSeqRef.current) {
@@ -4638,6 +5020,7 @@ export const ChartPane = React.memo(
               return;
             }
             lastWorkerDurMsRef.current = workerOut.durationMs;
+            const mergedResults = new Map<string, PineExecutionResult>(cachedResults);
             const ctx = {
               symbol: snapSym,
               interval: snapIv,
@@ -4654,30 +5037,37 @@ export const ChartPane = React.memo(
               curLast?.time === snapLast?.time &&
               curLast?.close === snapLast?.close &&
               curLast?.volume === snapLast?.volume;
-            if (sameSnap) {
-              const lastBarTime = curLast?.time ?? 0;
-              for (const task of pineTasks) {
-                const res = workerOut.results.get(task.indicatorId);
-                if (res?.ok) {
-                  primePineExecCache(
-                    task.code,
-                    curArr,
-                    task.inputOverrides,
-                    task.strategyOverrides,
-                    ctx,
-                    res
-                  );
-                  recordPineUiMetadata(
-                    pane.id,
-                    task.indicatorId,
-                    task.code,
-                    task.inputOverrides,
-                    snapSym,
-                    snapIv,
-                    lastBarTime,
-                    res
-                  );
-                }
+            const lastBarTime = curLast?.time ?? 0;
+            for (const task of dirtyTasks) {
+              const res = workerOut.results.get(task.indicatorId);
+              if (res) {
+                mergedResults.set(task.indicatorId, res);
+              }
+              if (res?.ok && sameSnap) {
+                lastPineResultsByIndRef.current.set(task.indicatorId, {
+                  taskSig: buildPineTaskCacheSig(task, snapTheme),
+                  candlesSig,
+                  mtfSig,
+                  result: res,
+                });
+                primePineExecCache(
+                  task.code,
+                  curArr,
+                  task.inputOverrides,
+                  task.strategyOverrides,
+                  ctx,
+                  res
+                );
+                recordPineUiMetadata(
+                  pane.id,
+                  task.indicatorId,
+                  task.code,
+                  task.inputOverrides,
+                  snapSym,
+                  snapIv,
+                  lastBarTime,
+                  res
+                );
               }
             }
             const latestPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
@@ -4687,16 +5077,15 @@ export const ChartPane = React.memo(
                 ind.visible &&
                 (ind.type === 'PINE' || ind.type === 'VOL_24H') &&
                 isIndicatorVisibleOnInterval(ind, snapIv) &&
-                !workerOut.results.has(ind.id)
+                !mergedResults.has(ind.id)
             );
             if (hasMissingPine) {
-              // Avoid synchronous main-thread Pine fallback when indicators changed mid-flight.
               syncIndicatorsAsync(chart, curArr, latestPane.indicators, opts);
               return;
             }
             syncIndicatorsToChart(chart, curArr, latestPane.indicators, {
               ...opts,
-              precomputedPine: workerOut.results,
+              precomputedPine: mergedResults,
             });
             triggerDeferredLiveSyncRef.current?.();
           })
@@ -4706,46 +5095,53 @@ export const ChartPane = React.memo(
             }
           });
       },
-      [pane.id, resolveLastBarConfirmed, syncIndicatorsToChart]
+      [pane.id, paintOhlcDom, resolveLastBarConfirmed, syncIndicatorsToChart]
+    );
+
+    const fetchSingleMtfNoSync = useCallback(
+      async (sym: string, tf: Interval, isCancelled?: () => boolean): Promise<boolean> => {
+        const key = `${sym.toUpperCase()}:${tf}`;
+        if (mtfInflightRef.current.has(key)) return false;
+        mtfInflightRef.current.add(key);
+        try {
+          const res = await fetchKlines(sym, tf, 500);
+          if (!res.candles || res.candles.length === 0) return false;
+          mtfFetchedAtRef.current.set(key, Date.now());
+          const active = (!isCancelled || !isCancelled()) && symbolRef.current === sym;
+          if (active) {
+            mtfCandlesRef.current.set(key, res.candles);
+          }
+          setSymbolCandles(
+            sym,
+            res.candles,
+            tf,
+            resolveLastBarConfirmed(
+              res.candles,
+              tf,
+              res.activeExchange ?? activeExchangeRef.current
+            ),
+            { background: true }
+          );
+          return active;
+        } catch {
+          return false;
+        } finally {
+          mtfInflightRef.current.delete(key);
+        }
+      },
+      [resolveLastBarConfirmed]
     );
 
     const fetchAndStoreMtf = useCallback(
       (sym: string, tf: Interval, isCancelled?: () => boolean) => {
-        const key = `${sym.toUpperCase()}:${tf}`;
-        if (mtfInflightRef.current.has(key)) return;
-        mtfInflightRef.current.add(key);
-        fetchKlines(sym, tf, 500)
-          .then((res) => {
-            if (!res.candles || res.candles.length === 0) return;
-            mtfFetchedAtRef.current.set(key, Date.now());
-            const active = (!isCancelled || !isCancelled()) && symbolRef.current === sym;
-            if (active) {
-              mtfCandlesRef.current.set(key, res.candles);
-            }
-            setSymbolCandles(
-              sym,
-              res.candles,
-              tf,
-              resolveLastBarConfirmed(
-                res.candles,
-                tf,
-                res.activeExchange ?? activeExchangeRef.current
-              ),
-              { background: true }
-            );
-            const chart = chartRef.current;
-            if (active && chart && candlesRef.current.length > 0) {
-              syncIndicatorsAsync(chart, candlesRef.current, paneIndicatorsRef.current);
-            }
-          })
-          .catch(() => {
-            // ignore transient MTF fetch errors; retried on next tick/effect
-          })
-          .finally(() => {
-            mtfInflightRef.current.delete(key);
-          });
+        void fetchSingleMtfNoSync(sym, tf, isCancelled).then((updated) => {
+          const chart = chartRef.current;
+          if (updated && chart && candlesRef.current.length > 0) {
+            syncIndicatorsAsync(chart, candlesRef.current, paneIndicatorsRef.current);
+          }
+        });
       },
-      [resolveLastBarConfirmed, syncIndicatorsAsync]
+      [fetchSingleMtfNoSync, syncIndicatorsAsync]
     );
 
     // Initialize chart instance once
@@ -4927,16 +5323,23 @@ export const ChartPane = React.memo(
         fillPrimitivesRef.current = [];
         lineBreakPrimitivesRef.current = [];
         strategyOverlayRef.current = null;
+        pineDrawingsRef.current = null;
         indicatorValuesRef.current.clear();
         liveIndicatorStateRef.current.clear();
         lastOverlayByIndRef.current.clear();
         lastDrawingsByIndRef.current.clear();
         lastTablesByIndRef.current.clear();
         lastFillsByIndRef.current.clear();
+        lastPineResultsByIndRef.current.clear();
+        lastSyncStructSigRef.current = '';
+        lastSyncCandlesSigRef.current = '';
+        lastSyncMtfSigRef.current = '';
+        mtfCandlesRef.current.clear();
+        mtfFetchedAtRef.current.clear();
         lastMainMarkersSigRef.current = '';
         indicatorPriceLinesRef.current = [];
         markersPluginRef.current = null;
-        subMarkersPluginsRef.current = [];
+        subMarkersPluginsRef.current.clear();
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -5158,6 +5561,22 @@ export const ChartPane = React.memo(
           return;
         }
 
+        if (hasNonPineLive) {
+          const patchedBuiltins = patchIndicatorsLive(
+            chartRef.current,
+            candlesSnap,
+            curPane.indicators,
+            EMPTY_PINE_MAP,
+            { skipPine: true }
+          );
+          if (!patchedBuiltins) {
+            syncIndicatorsAsync(chartRef.current, candlesSnap, curPane.indicators, {
+              preserveLayout: true,
+            });
+            return;
+          }
+        }
+
         const jobSeq = ++liveSyncJobSeqRef.current;
         const snapLen = candlesSnap.length;
         const snapFirst = candlesSnap[0]?.time ?? 0;
@@ -5166,7 +5585,7 @@ export const ChartPane = React.memo(
         const snapIv = paneIntervalRef.current;
         const snapTheme = themeRef.current;
         const hasMtf = Object.keys(mtfCandles).length > 0;
-        const useDelta = !hasNonPineLive && liveIndicatorStateRef.current.size > 0;
+        const useDelta = liveIndicatorStateRef.current.size > 0;
 
         void runPineScriptsInWorker({
           paneId: pane.id,
@@ -5206,6 +5625,13 @@ export const ChartPane = React.memo(
                 preserveLayout: true,
               });
             }
+            return;
+          }
+          if (workerOut.deltas.size > 0 && workerOut.results.size > 0) {
+            // Mixed delta + full responses: fall back to full sync once so snapshots stay aligned
+            syncIndicatorsAsync(chartRef.current, curArr, latestPane.indicators, {
+              preserveLayout: true,
+            });
             return;
           }
 
@@ -5969,11 +6395,20 @@ export const ChartPane = React.memo(
           if (tf !== pane.interval) neededTfs.add(tf);
         }
       }
+      // Prune stale MTF entries no longer requested by any active Pine indicator on this symbol
+      const activeMtfKeys = new Set<string>();
+      neededTfs.forEach((tf) => activeMtfKeys.add(`${symUpper}:${tf}`));
+      mtfCandlesRef.current.forEach((_v, k) => {
+        if (!activeMtfKeys.has(k)) mtfCandlesRef.current.delete(k);
+      });
+      mtfFetchedAtRef.current.forEach((_v, k) => {
+        if (!activeMtfKeys.has(k)) mtfFetchedAtRef.current.delete(k);
+      });
       if (neededTfs.size === 0) return;
 
-      let loadedFromRegistry = false;
       const nowSec = Math.floor(Date.now() / 1000);
       const nowMs = Date.now();
+      const toFetch: Interval[] = [];
       for (const tf of neededTfs) {
         const key = `${symUpper}:${tf}`;
         const existing = getSymbolCandles(sym, tf as Interval)?.candles;
@@ -5987,22 +6422,28 @@ export const ChartPane = React.memo(
         if (existing && existing.length >= 250) {
           if (mtfCandlesRef.current.get(key) !== existing) {
             mtfCandlesRef.current.set(key, existing);
-            loadedFromRegistry = true;
           }
           if (!isStale) continue;
         }
-        fetchAndStoreMtf(sym, tf as Interval, () => cancelled);
+        toFetch.push(tf as Interval);
       }
-      if (loadedFromRegistry) {
-        const chart = chartRef.current;
-        if (chart && candlesRef.current.length > 0) {
-          syncIndicatorsAsync(chart, candlesRef.current, paneIndicatorsRef.current);
-        }
+      if (toFetch.length > 0) {
+        void Promise.allSettled(
+          toFetch.map((tf) => fetchSingleMtfNoSync(sym, tf, () => cancelled))
+        ).then((outcomes) => {
+          if (cancelled) return;
+          if (outcomes.some((o) => o.status === 'fulfilled' && o.value)) {
+            const chart = chartRef.current;
+            if (chart && candlesRef.current.length > 0) {
+              syncIndicatorsAsync(chart, candlesRef.current, paneIndicatorsRef.current);
+            }
+          }
+        });
       }
       return () => {
         cancelled = true;
       };
-    }, [pane.symbol, pane.interval, pane.indicators, fetchAndStoreMtf, syncIndicatorsAsync]);
+    }, [pane.symbol, pane.interval, pane.indicators, fetchSingleMtfNoSync, syncIndicatorsAsync]);
 
     // Sync extended historical candles (e.g., from Strategy Tester "Load history") into this pane
     useEffect(() => {
@@ -6050,14 +6491,12 @@ export const ChartPane = React.memo(
 
         const mtfKey = `${symUpper}:${tf}`;
         const prevMtf = mtfCandlesRef.current.get(mtfKey);
-        let isRelevant = mtfCandlesRef.current.has(mtfKey);
-        if (!isRelevant) {
-          for (const ind of paneIndicatorsRef.current) {
-            if (!ind.visible || ind.type !== 'PINE' || !ind.pineCode) continue;
-            if (extractRequestedTimeframes(ind.pineCode, ind.pineInputs).includes(tf)) {
-              isRelevant = true;
-              break;
-            }
+        let isRelevant = false;
+        for (const ind of paneIndicatorsRef.current) {
+          if (!ind.visible || ind.type !== 'PINE' || !ind.pineCode) continue;
+          if (extractRequestedTimeframes(ind.pineCode, ind.pineInputs).includes(tf)) {
+            isRelevant = true;
+            break;
           }
         }
         const changed =
