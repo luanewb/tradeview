@@ -924,10 +924,12 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
             });
           }
           if (hasSl) {
+            const isLong = d.tool === 'long_position';
+            const isSlInProfit = isLong ? slP > entryP : slP < entryP;
             items.push({
               id: `${d.id}-sl`,
               price: slP,
-              color: d.stopColor ?? '#F23645',
+              color: isSlInProfit ? d.profitColor ?? '#089981' : d.stopColor ?? '#F23645',
               opacity: 100,
             });
           }
@@ -1553,6 +1555,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       const bgAlpha = Math.max(0, Math.min(1, (d.bgOpacity ?? 20) / 100)) * strokeOpacity;
       const hasTp = Math.abs(tpPt.price - entryPt.price) > 1e-12;
       const hasSl = Math.abs(slPt.price - entryPt.price) > 1e-12;
+      const isLongPos = d.tool === 'long_position';
+      const isSlInProfit = hasSl && (isLongPos ? slPt.price > entryPt.price : slPt.price < entryPt.price);
 
       ctx.save();
       if (d.showBackground !== false) {
@@ -1560,7 +1564,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
           ctx.fillStyle = hexToRgba(profitColor, bgAlpha);
           ctx.fillRect(x1, Math.min(yEntry, yTp), boxW, Math.max(1, Math.abs(yTp - yEntry)));
         }
-        if (hasSl) {
+        if (hasSl && !isSlInProfit) {
           ctx.fillStyle = hexToRgba(stopColor, bgAlpha);
           ctx.fillRect(x1, Math.min(yEntry, ySl), boxW, Math.max(1, Math.abs(ySl - yEntry)));
         }
@@ -1579,11 +1583,13 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       }
 
       if (hasSl) {
-        ctx.strokeStyle = stopColor;
+        ctx.strokeStyle = isSlInProfit ? profitColor : stopColor;
+        if (isSlInProfit) ctx.setLineDash([4, 3]);
         ctx.beginPath();
         ctx.moveTo(x1, ySl);
         ctx.lineTo(x1 + boxW, ySl);
         ctx.stroke();
+        if (isSlInProfit) ctx.setLineDash([]);
       }
 
       // Entry horizontal line

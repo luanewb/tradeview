@@ -7,8 +7,10 @@ import { isPositionTool } from '../../constants/drawingTools';
 import {
   cancelBinanceOrder,
   closeBinancePosition,
+  computeBreakevenPrice,
   computeQuickLimitOrderParams,
   fetchBinanceSymbolInfo,
+  isSlOnLossSide,
   modifyBinanceLimitOrder,
   placeBinanceOrder,
   resolveBinanceTradingSymbol,
@@ -230,6 +232,29 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
                 : (matchingPos.entryPrice - linePrice) * effectiveQty
               : undefined;
           const kind: 'tp' | 'sl' = isTp ? 'tp' : 'sl';
+          const isBreakevenStop =
+            isSl &&
+            o.type.toUpperCase() === 'STOP' &&
+            Boolean(o.stopPrice && o.stopPrice > 0 && o.price > 0 && Math.abs(o.price - o.stopPrice) > 1e-12);
+          const isProfitLockSl = isSl && !isBreakevenStop && projPnl !== undefined && projPnl > 0;
+          const lineLabel = isBreakevenStop
+            ? effectiveQty > 0
+              ? `SL→BE ${effectiveQty} (${formatPrice(o.price, symbol)})`
+              : `SL→BE (${formatPrice(o.price, symbol)})`
+            : effectiveQty > 0
+            ? `${isTp ? 'TP' : isProfitLockSl ? 'SL+' : 'SL'} ${effectiveQty}`
+            : isTp
+            ? 'TP All'
+            : isProfitLockSl
+            ? 'SL+ All'
+            : 'SL All';
+          const lineColor = isTp
+            ? '#089981'
+            : isBreakevenStop
+            ? '#F59E0B'
+            : isProfitLockSl
+            ? '#089981'
+            : '#F23645';
           items.push({
             id: `bn-ord-${o.id}`,
             kind,
@@ -246,14 +271,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             linkedPositionId: matchingPos
               ? `binance:${matchingPos.symbol.toUpperCase()}:${matchingPos.positionSide || 'BOTH'}`
               : undefined,
-            label:
-              effectiveQty > 0
-                ? `${isTp ? 'TP' : 'SL'} ${effectiveQty}`
-                : isTp
-                ? 'TP All'
-                : 'SL All',
+            label: lineLabel,
             pnlText: projPnl !== undefined ? formatPnlUsd(projPnl) : undefined,
-            color: isTp ? '#089981' : '#F23645',
+            color: lineColor,
             closeable: true,
             draggable: Boolean(matchingPos && positionOrderSettings.marketType === 'futures'),
           });
@@ -269,7 +289,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             orderId: o.orderId,
             algoId: o.algoId,
             isAlgo: o.isAlgo,
-            label: `${o.side === 'buy' ? 'BUY' : 'SELL'} LIMIT ${o.qty}`,
+            label: `${o.side === 'buy' ? 'BUY' : 'SELL'} LIMIT${o.reduceOnly ? ' (RO)' : ''} ${o.qty}`,
             color: o.side === 'buy' ? '#2962FF' : '#F23645',
             closeable: true,
             draggable: Boolean(o.orderId && !o.isAlgo),
@@ -330,6 +350,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
           p.side === 'buy'
             ? (p.stopLoss - p.entryPrice) * p.qty
             : (p.entryPrice - p.stopLoss) * p.qty;
+        const bePrice = computeBreakevenPrice(p.entryPrice, p.side);
+        const isBeSl = Boolean(p.breakevenOnSl && bePrice > 0 && isSlOnLossSide(p.side, p.stopLoss, bePrice));
         items.push({
           id: `sl-${p.id}`,
           kind: 'sl',
@@ -340,11 +362,33 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
           qty: p.qty,
           entryPrice: p.entryPrice,
           linkedPositionId: p.id,
-          label: `SL`,
+          label: isBeSl ? `SL→BE (${formatPrice(bePrice, symbol)})` : slPnl > 0 ? 'SL (Profit)' : 'SL',
           pnlText: formatPnlUsd(slPnl),
-          color: '#F23645',
+          color: isBeSl ? '#F59E0B' : slPnl > 0 ? '#089981' : '#F23645',
           closeable: true,
           draggable: true,
+        });
+      }
+      if (p.breakevenLimitPrice && Number.isFinite(p.breakevenLimitPrice) && p.breakevenLimitPrice > 0) {
+        const bePnl =
+          p.side === 'buy'
+            ? (p.breakevenLimitPrice - p.entryPrice) * p.qty
+            : (p.entryPrice - p.breakevenLimitPrice) * p.qty;
+        items.push({
+          id: `be-${p.id}`,
+          kind: 'sl',
+          broker: 'paper',
+          symbol,
+          side: p.side,
+          price: p.breakevenLimitPrice,
+          qty: p.qty,
+          entryPrice: p.entryPrice,
+          linkedPositionId: p.id,
+          label: `BE LIMIT ${p.qty}`,
+          pnlText: formatPnlUsd(bePnl),
+          color: '#F59E0B',
+          closeable: true,
+          draggable: false,
         });
       }
     }
@@ -600,11 +644,16 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
 
       if (item.kind === 'tp' || item.kind === 'sl') {
         if (item.broker === 'paper' && item.linkedPositionId) {
-          updatePositionTpSl(
-            item.linkedPositionId,
-            item.kind === 'tp' ? { takeProfit: null } : { stopLoss: null }
-          );
-          pushNotification(`Removed ${item.kind.toUpperCase()} · ${item.symbol}`, '', 'info');
+          if (item.id.startsWith('be-')) {
+            updatePositionTpSl(item.linkedPositionId, { breakevenLimitPrice: null });
+            pushNotification(`Removed BE LIMIT · ${item.symbol}`, '', 'info');
+          } else {
+            updatePositionTpSl(
+              item.linkedPositionId,
+              item.kind === 'tp' ? { takeProfit: null } : { stopLoss: null }
+            );
+            pushNotification(`Removed ${item.kind.toUpperCase()} · ${item.symbol}`, '', 'info');
+          }
         } else if (item.broker === 'binance' && bnResolved.supported) {
           void setBinancePositionTpSl({
             symbol: bnResolved.binanceSymbol,
@@ -1010,12 +1059,17 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
           activeDrag = true;
           const isTp = item.kind === 'tp';
           currentKind = item.kind;
+          const liveP =
+            latest.livePrice > 0
+              ? latest.livePrice
+              : candlesRef.current[candlesRef.current.length - 1]?.close ?? entryPrice;
+          const slRefPrice = liveP > 0 ? liveP : entryPrice;
 
           const snapOnValidSide = (p: number) => {
             if (isTp) {
               return item.side === 'buy' ? p > entryPrice + minGap : p < entryPrice - minGap;
             }
-            return item.side === 'buy' ? p < entryPrice - minGap : p > entryPrice + minGap;
+            return item.side === 'buy' ? p < slRefPrice - minGap : p > slRefPrice + minGap;
           };
 
           let effectiveSnap: DrawingPoint | null = snapPoint;
@@ -1033,8 +1087,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
           } else {
             nextPrice =
               item.side === 'buy'
-                ? Math.min(entryPrice - minGap, candidatePrice)
-                : Math.max(entryPrice + minGap, candidatePrice);
+                ? Math.min(slRefPrice - minGap, candidatePrice)
+                : Math.max(slRefPrice + minGap, candidatePrice);
           }
           currentPrice = roundToChartPrecision(nextPrice, latest.symbol);
 
@@ -1055,6 +1109,23 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             }
           }
 
+          let previewLabel = `${isTp ? 'TP' : 'SL'} → ${formatPrice(currentPrice, latest.symbol)} (${formatPnlUsd(projPnl)})`;
+          let previewColor = isTp ? '#089981' : '#F23645';
+          if (!isTp) {
+            const bePrice = computeBreakevenPrice(entryPrice, item.side);
+            if (
+              latest.positionOrderSettings.breakevenOnSl &&
+              bePrice > 0 &&
+              isSlOnLossSide(item.side, currentPrice, bePrice)
+            ) {
+              previewLabel = `SL→BE ${formatPrice(currentPrice, latest.symbol)} → ${formatPrice(bePrice, latest.symbol)}`;
+              previewColor = '#F59E0B';
+            } else if (projPnl > 0) {
+              previewLabel = `SL (Lock Profit) → ${formatPrice(currentPrice, latest.symbol)} (${formatPnlUsd(projPnl)})`;
+              previewColor = '#089981';
+            }
+          }
+
           lastPreview = {
             mode: 'move_tpsl',
             lineId: item.id,
@@ -1063,8 +1134,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
             entryPrice,
             qty: item.qty,
             price: currentPrice,
-            label: `${isTp ? 'TP' : 'SL'} → ${formatPrice(currentPrice, latest.symbol)} (${formatPnlUsd(projPnl)})`,
-            color: isTp ? '#089981' : '#F23645',
+            label: previewLabel,
+            color: previewColor,
             snapPoint: effectiveSnap,
           };
           primitiveRef.current?.setDragPreview(lastPreview);
@@ -1140,7 +1211,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
           if (item.broker === 'paper' && item.linkedPositionId) {
             updatePositionTpSl(
               item.linkedPositionId,
-              currentKind === 'tp' ? { takeProfit: currentPrice } : { stopLoss: currentPrice }
+              currentKind === 'tp'
+                ? { takeProfit: currentPrice }
+                : { stopLoss: currentPrice, breakevenOnSl: latest.positionOrderSettings.breakevenOnSl }
             );
             playChime('order');
             pushNotification(
@@ -1157,13 +1230,20 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
               quantity: item.qty,
               kind: currentKind,
               price: currentPrice,
+              entryPrice: currentKind === 'sl' ? item.entryPrice : undefined,
+              breakevenOnSl:
+                currentKind === 'sl' ? latest.positionOrderSettings.breakevenOnSl : undefined,
               workingType: latest.positionOrderSettings.workingType,
             })
-              .then(() => {
+              .then((res) => {
                 playChime('order');
+                const detail =
+                  res?.orderMode === 'breakeven_stop_limit' && res.breakevenPrice
+                    ? `${formatPrice(currentPrice, cur.symbol)} → BE ${formatPrice(res.breakevenPrice, cur.symbol)}`
+                    : formatPrice(currentPrice, cur.symbol);
                 pushNotification(
-                  `Binance ${currentKind.toUpperCase()} set · ${bnSymbol}`,
-                  formatPrice(currentPrice, cur.symbol),
+                  `Binance ${res?.orderMode === 'breakeven_stop_limit' ? 'SL→BE' : currentKind.toUpperCase()} set · ${bnSymbol}`,
+                  detail,
                   'order'
                 );
                 void refreshBinanceAccount(bnSymbol, { force: true });

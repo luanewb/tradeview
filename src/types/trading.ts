@@ -591,6 +591,7 @@ export interface PositionOrderSettings {
   marginType: BinanceMarginType;
   attachTp: boolean;
   attachSl: boolean;
+  breakevenOnSl: boolean;
   workingType: BinanceWorkingType;
 }
 
@@ -693,6 +694,8 @@ export interface PaperPosition {
   entryPrice: number;
   takeProfit?: number;
   stopLoss?: number;
+  breakevenOnSl?: boolean;
+  breakevenLimitPrice?: number;
   linkedDrawingId?: string;
   openedAt: number;
 }
@@ -706,6 +709,7 @@ export interface PaperOrder {
   price: number;
   takeProfit?: number;
   stopLoss?: number;
+  breakevenOnSl?: boolean;
   createdAt: number;
 }
 

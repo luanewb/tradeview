@@ -17,6 +17,10 @@ import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
 import { markBinanceManualClose, sendTelegramOrderNotification } from './notifications';
 
+export const BREAKEVEN_ENTRY_FEE_RATE = 0.0005; // 0.05% taker/buffer
+export const BREAKEVEN_EXIT_FEE_RATE = 0.0002; // 0.02% maker
+export const BREAKEVEN_TOTAL_FEE_PCT = 0.07; // 0.05% + 0.02%
+
 export const DEFAULT_POSITION_ORDER_SETTINGS: PositionOrderSettings = {
   broker: 'binance',
   marketType: 'futures',
@@ -31,6 +35,7 @@ export const DEFAULT_POSITION_ORDER_SETTINGS: PositionOrderSettings = {
   marginType: 'ISOLATED',
   attachTp: true,
   attachSl: true,
+  breakevenOnSl: false,
   workingType: 'MARK_PRICE',
 };
 
@@ -190,6 +195,7 @@ export async function placeBinanceOrder(payload: {
   price?: number;
   takeProfit?: number;
   stopLoss?: number;
+  breakevenOnSl?: boolean;
   leverage?: number;
   marginType?: BinanceMarginType;
   workingType?: BinanceWorkingType;
@@ -270,8 +276,10 @@ export function setBinancePositionTpSl(payload: {
   quantity: number;
   kind: 'tp' | 'sl';
   price: number | null;
+  entryPrice?: number;
+  breakevenOnSl?: boolean;
   workingType?: BinanceWorkingType;
-}): Promise<{ ok: boolean; order?: Record<string, unknown> | null }> {
+}): Promise<{ ok: boolean; order?: Record<string, unknown> | null; orderMode?: string; breakevenPrice?: number }> {
   return requestJson('/api/binance-trade/position-tpsl', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -319,7 +327,7 @@ function getStepDecimals(stepStr: string): number {
 export function roundByStep(
   value: number,
   stepStr: string,
-  mode: 'nearest' | 'floor' = 'nearest'
+  mode: 'nearest' | 'floor' | 'ceil' = 'nearest'
 ): number {
   const step = Number(stepStr);
   if (!Number.isFinite(value)) return 0;
@@ -327,8 +335,36 @@ export function roundByStep(
   const decimals = Math.min(getStepDecimals(stepStr), 12);
   const factor = Math.pow(10, decimals);
   const units =
-    mode === 'floor' ? Math.floor(value / step + 1e-9) : Math.round(value / step);
+    mode === 'floor'
+      ? Math.floor(value / step + 1e-9)
+      : mode === 'ceil'
+      ? Math.ceil(value / step - 1e-9)
+      : Math.round(value / step);
   return Math.round(units * step * factor) / factor;
+}
+
+export function computeBreakevenPrice(
+  entryPrice: number,
+  side: OrderSide,
+  tickSize?: string | null
+): number {
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0) return 0;
+  const raw =
+    side === 'buy'
+      ? (entryPrice * (1 + BREAKEVEN_ENTRY_FEE_RATE)) / (1 - BREAKEVEN_EXIT_FEE_RATE)
+      : (entryPrice * (1 - BREAKEVEN_ENTRY_FEE_RATE)) / (1 + BREAKEVEN_EXIT_FEE_RATE);
+  const mode: 'ceil' | 'floor' = side === 'buy' ? 'ceil' : 'floor';
+  if (tickSize && Number(tickSize) > 0) {
+    return roundByStep(raw, tickSize, mode);
+  }
+  const fallbackDecimals = entryPrice >= 1000 ? 2 : entryPrice >= 1 ? 4 : 6;
+  const factor = Math.pow(10, fallbackDecimals);
+  return (mode === 'ceil' ? Math.ceil(raw * factor - 1e-9) : Math.floor(raw * factor + 1e-9)) / factor;
+}
+
+export function isSlOnLossSide(side: OrderSide, slPrice: number, bePrice: number): boolean {
+  if (!Number.isFinite(slPrice) || !Number.isFinite(bePrice) || bePrice <= 0) return false;
+  return side === 'buy' ? slPrice < bePrice - 1e-12 : slPrice > bePrice + 1e-12;
 }
 
 export interface ComputedPositionOrder {
@@ -337,6 +373,8 @@ export interface ComputedPositionOrder {
   entryPrice: number;
   takeProfit?: number;
   stopLoss?: number;
+  breakevenPrice?: number;
+  slUsesBreakeven?: boolean;
   rawQty: number;
   qty: number;
   notional: number;
@@ -472,12 +510,24 @@ export function computePositionOrderParams(
     );
   }
 
+  let breakevenPrice: number | undefined;
+  let slUsesBreakeven = false;
+  if (settings.breakevenOnSl && stopLoss !== undefined && entryPrice > 0) {
+    const bePrice = computeBreakevenPrice(entryPrice, side, filters?.tickSize);
+    if (bePrice > 0 && isSlOnLossSide(side, stopLoss, bePrice)) {
+      breakevenPrice = bePrice;
+      slUsesBreakeven = true;
+    }
+  }
+
   return {
     side,
     orderType,
     entryPrice,
     takeProfit,
     stopLoss,
+    breakevenPrice,
+    slUsesBreakeven,
     rawQty,
     qty,
     notional,
@@ -636,6 +686,7 @@ export async function executePositionDrawingOrder(
       price: computed.entryPrice,
       takeProfit: computed.takeProfit,
       stopLoss: computed.stopLoss,
+      breakevenOnSl: settings.breakevenOnSl,
       openBottomPanel: false,
     });
     store.deleteDrawing(drawing.id);
@@ -710,6 +761,7 @@ export async function executePositionDrawingOrder(
       price: orderType === 'limit' ? computed.entryPrice : undefined,
       takeProfit: computed.takeProfit,
       stopLoss: computed.stopLoss,
+      breakevenOnSl: settings.breakevenOnSl,
       leverage: market === 'futures' ? settings.leverage : undefined,
       marginType: market === 'futures' ? settings.marginType : undefined,
       workingType: market === 'futures' ? settings.workingType : undefined,
@@ -720,7 +772,17 @@ export async function executePositionDrawingOrder(
     const sideLabel = computed.side === 'buy' ? 'LONG' : 'SHORT';
     const tpSlBits: string[] = [];
     if (computed.takeProfit) tpSlBits.push(res.tpOrder ? `TP ${formatPrice(computed.takeProfit)}` : 'TP ✕');
-    if (computed.stopLoss) tpSlBits.push(res.slOrder ? `SL ${formatPrice(computed.stopLoss)}` : 'SL ✕');
+    if (computed.stopLoss) {
+      if (res.slOrder) {
+        tpSlBits.push(
+          computed.slUsesBreakeven && computed.breakevenPrice
+            ? `SL→BE ${formatPrice(computed.stopLoss)}→${formatPrice(computed.breakevenPrice)}`
+            : `SL ${formatPrice(computed.stopLoss)}`
+        );
+      } else {
+        tpSlBits.push('SL ✕');
+      }
+    }
 
     store.pushNotification(
       `Binance ${envLabel} ${sideLabel} ${res.type} · ${res.symbol}`,

@@ -30,8 +30,10 @@ import { getLayoutIdFromUrl, syncLayoutIdInUrl } from '../utils/layoutShare';
 import type { PineEvalResult } from '../utils/pineWorkerClient';
 import {
   DEFAULT_POSITION_ORDER_SETTINGS,
+  computeBreakevenPrice,
   fetchBinanceAccount,
   fetchBinanceConfig,
+  isSlOnLossSide,
 } from '../services/binanceTrade';
 import type {
   AlertLogEntry,
@@ -1236,6 +1238,7 @@ interface TradeStore {
     price: number;
     takeProfit?: number;
     stopLoss?: number;
+    breakevenOnSl?: boolean;
     openBottomPanel?: boolean;
     skipOrderTelegram?: boolean;
   }) => void;
@@ -1244,7 +1247,12 @@ interface TradeStore {
   updateOrderPrice: (orderId: string, newPrice: number) => void;
   updatePositionTpSl: (
     positionId: string,
-    patch: { takeProfit?: number | null; stopLoss?: number | null }
+    patch: {
+      takeProfit?: number | null;
+      stopLoss?: number | null;
+      breakevenOnSl?: boolean;
+      breakevenLimitPrice?: number | null;
+    }
   ) => void;
   ensurePositionDrawing: (params: {
     linkedPositionId: string;
@@ -4902,6 +4910,7 @@ export const useTradeStore = create<TradeStore>()(
         price,
         takeProfit,
         stopLoss,
+        breakevenOnSl,
         openBottomPanel,
         skipOrderTelegram,
       }) => {
@@ -4955,6 +4964,7 @@ export const useTradeStore = create<TradeStore>()(
             entryPrice: price,
             takeProfit: tpVal,
             stopLoss: slVal,
+            breakevenOnSl: Boolean(breakevenOnSl),
             linkedDrawingId: drwId,
             openedAt,
           };
@@ -5002,6 +5012,7 @@ export const useTradeStore = create<TradeStore>()(
             price,
             takeProfit: takeProfit && takeProfit > 0 ? takeProfit : undefined,
             stopLoss: stopLoss && stopLoss > 0 ? stopLoss : undefined,
+            breakevenOnSl: Boolean(breakevenOnSl),
             createdAt: Date.now(),
           };
           set((s) =>
@@ -5076,7 +5087,16 @@ export const useTradeStore = create<TradeStore>()(
           return drawingsChanged ? withLayoutSync(s, { ...basePatch, drawings: nextDrawings }) : basePatch;
         });
         playChime('order');
-        const reasonText = reason === 'tp' ? 'Take Profit' : reason === 'sl' ? 'Stop Loss' : 'Closed';
+        const isBreakevenExit =
+          Boolean(pos.breakevenLimitPrice && pos.breakevenLimitPrice > 0) &&
+          Math.abs(exitPrice - (pos.breakevenLimitPrice ?? 0)) < 1e-9;
+        const reasonText = isBreakevenExit
+          ? 'Breakeven Limit'
+          : reason === 'tp'
+          ? 'Take Profit'
+          : reason === 'sl'
+          ? 'Stop Loss'
+          : 'Closed';
         get().pushNotification(
           `${reasonText} · ${pos.symbol}`,
           `${pos.side.toUpperCase()} ${pos.qty} @ ${formatPrice(exitPrice)} (${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)})`,
@@ -5151,8 +5171,28 @@ export const useTradeStore = create<TradeStore>()(
               : patch.stopLoss === null || !Number.isFinite(patch.stopLoss) || patch.stopLoss <= 0
               ? undefined
               : patch.stopLoss;
+          const nextBeOnSl =
+            patch.breakevenOnSl === undefined ? pos.breakevenOnSl : Boolean(patch.breakevenOnSl);
+          const nextBeLimitPrice =
+            patch.breakevenLimitPrice !== undefined
+              ? patch.breakevenLimitPrice === null ||
+                !Number.isFinite(patch.breakevenLimitPrice) ||
+                patch.breakevenLimitPrice <= 0
+                ? undefined
+                : patch.breakevenLimitPrice
+              : patch.stopLoss !== undefined && nextSl !== undefined
+              ? undefined
+              : pos.breakevenLimitPrice;
           const nextPositions = s.positions.map((p) =>
-            p.id === positionId ? { ...p, takeProfit: nextTp, stopLoss: nextSl } : p
+            p.id === positionId
+              ? {
+                  ...p,
+                  takeProfit: nextTp,
+                  stopLoss: nextSl,
+                  breakevenOnSl: nextBeOnSl,
+                  breakevenLimitPrice: nextBeLimitPrice,
+                }
+              : p
           );
           const pane =
             s.panes.find((p) => p.symbol === pos.symbol) ??
@@ -5637,6 +5677,7 @@ export const useTradeStore = create<TradeStore>()(
                       entryPrice: o.price,
                       takeProfit: o.takeProfit,
                       stopLoss: o.stopLoss,
+                      breakevenOnSl: o.breakevenOnSl,
                       linkedDrawingId: drwId,
                       openedAt: Date.now(),
                     },
@@ -5671,21 +5712,56 @@ export const useTradeStore = create<TradeStore>()(
 
         const positions = state.positions.filter((p) => p.symbol === symbol);
         for (const p of positions) {
+          if (p.breakevenLimitPrice && p.breakevenLimitPrice > 0) {
+            const beHit =
+              p.side === 'buy'
+                ? price >= p.breakevenLimitPrice
+                : price <= p.breakevenLimitPrice;
+            if (beHit) {
+              if (!claimAlertTrigger(`paper-be:${p.id}`, 30_000)) continue;
+              get().closePosition(p.id, p.breakevenLimitPrice, 'sl');
+              continue;
+            }
+          }
           if (p.side === 'buy') {
             if (p.takeProfit && price >= p.takeProfit) {
               if (!claimAlertTrigger(`paper-tpsl:${p.id}`, 30_000)) continue;
               get().closePosition(p.id, p.takeProfit, 'tp');
             } else if (p.stopLoss && price <= p.stopLoss) {
-              if (!claimAlertTrigger(`paper-tpsl:${p.id}`, 30_000)) continue;
-              get().closePosition(p.id, p.stopLoss, 'sl');
+              const bePrice = computeBreakevenPrice(p.entryPrice, p.side);
+              if (p.breakevenOnSl && bePrice > 0 && isSlOnLossSide(p.side, p.stopLoss, bePrice)) {
+                if (!claimAlertTrigger(`paper-sl-be:${p.id}`, 30_000)) continue;
+                get().updatePositionTpSl(p.id, { stopLoss: null, breakevenLimitPrice: bePrice });
+                playChime('order');
+                get().pushNotification(
+                  `SL → BE Limit · ${p.symbol}`,
+                  `SELL LIMIT ${p.qty} @ ${formatPrice(bePrice)} (after 0.07% fee)`,
+                  'order'
+                );
+              } else {
+                if (!claimAlertTrigger(`paper-tpsl:${p.id}`, 30_000)) continue;
+                get().closePosition(p.id, p.stopLoss, 'sl');
+              }
             }
           } else {
             if (p.takeProfit && price <= p.takeProfit) {
               if (!claimAlertTrigger(`paper-tpsl:${p.id}`, 30_000)) continue;
               get().closePosition(p.id, p.takeProfit, 'tp');
             } else if (p.stopLoss && price >= p.stopLoss) {
-              if (!claimAlertTrigger(`paper-tpsl:${p.id}`, 30_000)) continue;
-              get().closePosition(p.id, p.stopLoss, 'sl');
+              const bePrice = computeBreakevenPrice(p.entryPrice, p.side);
+              if (p.breakevenOnSl && bePrice > 0 && isSlOnLossSide(p.side, p.stopLoss, bePrice)) {
+                if (!claimAlertTrigger(`paper-sl-be:${p.id}`, 30_000)) continue;
+                get().updatePositionTpSl(p.id, { stopLoss: null, breakevenLimitPrice: bePrice });
+                playChime('order');
+                get().pushNotification(
+                  `SL → BE Limit · ${p.symbol}`,
+                  `BUY LIMIT ${p.qty} @ ${formatPrice(bePrice)} (after 0.07% fee)`,
+                  'order'
+                );
+              } else {
+                if (!claimAlertTrigger(`paper-tpsl:${p.id}`, 30_000)) continue;
+                get().closePosition(p.id, p.stopLoss, 'sl');
+              }
             }
           }
         }

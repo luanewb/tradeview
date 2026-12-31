@@ -445,26 +445,46 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
         </div>
       )}
 
-      {/* Auto TP / SL toggles */}
-      <div className="flex items-center gap-5 pt-0.5">
-        <label className="flex cursor-pointer items-center gap-2 text-[12px]">
-          <input
-            type="checkbox"
-            checked={settings.attachTp}
-            onChange={(e) => setSettings({ attachTp: e.target.checked })}
-            className="h-3.5 w-3.5 accent-[#089981]"
-          />
-          <span style={{ color: 'var(--tv-up)' }}>Auto Take Profit</span>
-        </label>
-        <label className="flex cursor-pointer items-center gap-2 text-[12px]">
-          <input
-            type="checkbox"
-            checked={settings.attachSl}
-            onChange={(e) => setSettings({ attachSl: e.target.checked })}
-            className="h-3.5 w-3.5 accent-[#F23645]"
-          />
-          <span style={{ color: 'var(--tv-down)' }}>Auto Stop Loss</span>
-        </label>
+      {/* Auto TP / SL / Breakeven toggles */}
+      <div className="flex flex-col gap-1 pt-0.5">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          <label className="flex cursor-pointer items-center gap-2 text-[12px]">
+            <input
+              type="checkbox"
+              checked={settings.attachTp}
+              onChange={(e) => setSettings({ attachTp: e.target.checked })}
+              className="h-3.5 w-3.5 accent-[#089981]"
+            />
+            <span style={{ color: 'var(--tv-up)' }}>Auto Take Profit</span>
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 text-[12px]">
+            <input
+              type="checkbox"
+              checked={settings.attachSl}
+              onChange={(e) => setSettings({ attachSl: e.target.checked })}
+              className="h-3.5 w-3.5 accent-[#F23645]"
+            />
+            <span style={{ color: 'var(--tv-down)' }}>Auto Stop Loss</span>
+          </label>
+          <label
+            className="flex cursor-pointer items-center gap-2 text-[12px]"
+            title="When price hits SL, place a reduce-only Limit order at breakeven after 0.07% 2-way fees (0.05% + 0.02%). Moving SL into profit switches back to Stop Market to lock profit."
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(settings.breakevenOnSl)}
+              onChange={(e) => setSettings({ breakevenOnSl: e.target.checked })}
+              className="h-3.5 w-3.5 accent-[#F59E0B]"
+              data-testid="order-breakeven-on-sl-checkbox"
+            />
+            <span style={{ color: '#F59E0B' }}>Auto Breakeven (SL → BE)</span>
+          </label>
+        </div>
+        {settings.breakevenOnSl && (
+          <span className="text-[10.5px]" style={{ color: 'var(--tv-text-muted)' }}>
+            SL triggers a reduce-only Limit order at breakeven (0.07% 2-way fee). Dragging SL into profit uses Stop Market to lock profit.
+          </span>
+        )}
       </div>
 
       {/* Live Calculation Preview (only when editing a Long/Short Position drawing) */}
@@ -507,9 +527,15 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
               <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(computed.notional)}</span>
             </div>
             <div className="flex justify-between">
-              <span style={{ color: 'var(--tv-down)' }}>SL</span>
-              <span style={{ color: 'var(--tv-down)' }}>
-                {computed.stopLoss ? formatPrice(computed.stopLoss, drawing.symbol) : 'Off'}
+              <span style={{ color: computed.slUsesBreakeven ? '#F59E0B' : 'var(--tv-down)' }}>
+                {computed.slUsesBreakeven ? 'SL→BE' : 'SL'}
+              </span>
+              <span style={{ color: computed.slUsesBreakeven ? '#F59E0B' : 'var(--tv-down)' }}>
+                {computed.stopLoss
+                  ? computed.slUsesBreakeven && computed.breakevenPrice
+                    ? `${formatPrice(computed.stopLoss, drawing.symbol)} → ${formatPrice(computed.breakevenPrice, drawing.symbol)}`
+                    : formatPrice(computed.stopLoss, drawing.symbol)
+                  : 'Off'}
               </span>
             </div>
             <div className="flex justify-between">

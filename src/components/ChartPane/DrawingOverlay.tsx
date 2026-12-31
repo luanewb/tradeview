@@ -887,20 +887,28 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
               };
             }
           } else if (handleIdx === 2) {
-            const rawSl = isLong
-              ? Math.min(originalPoints[0].price - minGap, pt.price)
-              : Math.max(originalPoints[0].price + minGap, pt.price);
             if (linkedPositionId) {
+              const liveP =
+                useTradeStore.getState().tickers[latest.symbol]?.price ||
+                candlesRef.current[candlesRef.current.length - 1]?.close ||
+                originalPoints[0].price;
+              const slRefPrice = liveP > 0 ? liveP : originalPoints[0].price;
+              const rawSl = isLong
+                ? Math.min(slRefPrice - minGap, pt.price)
+                : Math.max(slRefPrice + minGap, pt.price);
               const prec = getPricePrecision(rawSl, latest.symbol);
               const rounded = Number(rawSl.toFixed(prec));
               const nextSl = isLong
-                ? Math.min(originalPoints[0].price - minGap, rounded)
-                : Math.max(originalPoints[0].price + minGap, rounded);
+                ? Math.min(slRefPrice - minGap, rounded)
+                : Math.max(slRefPrice + minGap, rounded);
               nextPts[0] = { ...originalPoints[0] };
               nextPts[1] = { time: originalPoints[1].time, price: originalPoints[1].price };
               nextPts[2] = { time: originalPoints[0].time, price: nextSl };
               lastLinkedTpSlPrice = nextSl;
             } else {
+              const rawSl = isLong
+                ? Math.min(originalPoints[0].price - minGap, pt.price)
+                : Math.max(originalPoints[0].price + minGap, pt.price);
               nextPts[2] = {
                 ...nextPts[2],
                 price: rawSl,
@@ -1018,7 +1026,9 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
           if (!linkedPositionId.startsWith('binance:')) {
             st.updatePositionTpSl(
               linkedPositionId,
-              kind === 'tp' ? { takeProfit: committedPrice } : { stopLoss: committedPrice }
+              kind === 'tp'
+                ? { takeProfit: committedPrice }
+                : { stopLoss: committedPrice, breakevenOnSl: st.positionOrderSettings.breakevenOnSl }
             );
           } else if (st.isAdminSession) {
             const parts = linkedPositionId.split(':');
@@ -1037,12 +1047,18 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
                 quantity: bnPos.qty,
                 kind,
                 price: committedPrice,
+                entryPrice: kind === 'sl' ? bnPos.entryPrice : undefined,
+                breakevenOnSl: kind === 'sl' ? st.positionOrderSettings.breakevenOnSl : undefined,
                 workingType: st.positionOrderSettings.workingType,
               })
-                .then(() => {
+                .then((res) => {
+                  const detail =
+                    res?.orderMode === 'breakeven_stop_limit' && res.breakevenPrice
+                      ? `${committedPrice} → BE ${res.breakevenPrice}`
+                      : `${committedPrice}`;
                   st.pushNotification(
-                    `Binance ${kind.toUpperCase()} updated · ${bnPos.symbol}`,
-                    `${committedPrice}`,
+                    `Binance ${res?.orderMode === 'breakeven_stop_limit' ? 'SL→BE' : kind.toUpperCase()} updated · ${bnPos.symbol}`,
+                    detail,
                     'order'
                   );
                   void st.refreshBinanceAccount(bnPos.symbol, { force: true });

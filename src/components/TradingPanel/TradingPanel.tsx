@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Bot, Code2, KeyRound, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
-import { cancelBinanceOrder, closeBinancePosition } from '../../services/binanceTrade';
+import {
+  cancelBinanceOrder,
+  closeBinancePosition,
+  computeBreakevenPrice,
+  isSlOnLossSide,
+} from '../../services/binanceTrade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BottomPanelTab } from '../../types/trading';
@@ -628,7 +633,14 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
                           style={{ color: 'var(--tv-text-secondary)' }}
                         >
                           {p.takeProfit ? formatPrice(p.takeProfit) : '—'} /{' '}
-                          {p.stopLoss ? formatPrice(p.stopLoss) : '—'}
+                          {p.breakevenLimitPrice && p.breakevenLimitPrice > 0
+                            ? `BE ${formatPrice(p.breakevenLimitPrice)}`
+                            : p.stopLoss
+                            ? p.breakevenOnSl &&
+                              isSlOnLossSide(p.side, p.stopLoss, computeBreakevenPrice(p.entryPrice, p.side))
+                              ? `SL→BE ${formatPrice(p.stopLoss)}`
+                              : formatPrice(p.stopLoss)
+                            : '—'}
                         </td>
                         <td
                           className="px-3 py-1.5 text-right font-semibold"
@@ -936,6 +948,18 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
                       <td className="px-3 py-1.5 font-semibold">{o.symbol}</td>
                       <td className="px-3 py-1.5 text-[11px] uppercase">
                         {o.type}
+                        {o.type.toUpperCase() === 'STOP' &&
+                          o.stopPrice &&
+                          o.stopPrice > 0 &&
+                          o.price > 0 &&
+                          Math.abs(o.price - o.stopPrice) > 1e-12 && (
+                            <span
+                              className="ml-1 rounded px-1 py-[1px] text-[9px] font-semibold"
+                              style={{ backgroundColor: 'rgba(245, 158, 11, 0.16)', color: '#F59E0B' }}
+                            >
+                              SL→BE
+                            </span>
+                          )}
                         {o.isAlgo && (
                           <span
                             className="ml-1 rounded px-1 py-[1px] text-[9px]"
@@ -965,7 +989,13 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
                           : o.qty}
                       </td>
                       <td className="px-3 py-1.5 text-right">
-                        {formatPrice(o.stopPrice ?? o.price, o.symbol)}
+                        {o.type.toUpperCase() === 'STOP' &&
+                        o.stopPrice &&
+                        o.stopPrice > 0 &&
+                        o.price > 0 &&
+                        Math.abs(o.price - o.stopPrice) > 1e-12
+                          ? `${formatPrice(o.stopPrice, o.symbol)} → ${formatPrice(o.price, o.symbol)}`
+                          : formatPrice(o.stopPrice ?? o.price, o.symbol)}
                       </td>
                       <td className="px-3 py-1.5 text-right">{o.reduceOnly ? 'Yes' : 'No'}</td>
                       <td className="px-3 py-1.5 text-right">

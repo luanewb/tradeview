@@ -10,6 +10,8 @@ const ORDER_LINK_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ORDER_LINKS = 500;
 const MAX_BODY_BYTES = 1024 * 1024;
 const RECV_WINDOW = 10000;
+const BREAKEVEN_ENTRY_FEE_RATE = 0.0005; // 0.05% taker/buffer
+const BREAKEVEN_EXIT_FEE_RATE = 0.0002; // 0.02% maker
 const TIME_OFFSET_TTL_MS = 5 * 60 * 1000;
 const EXCHANGE_INFO_TTL_MS = 10 * 60 * 1000;
 const DUAL_SIDE_TTL_MS = 5 * 60 * 1000;
@@ -415,6 +417,24 @@ function formatByStep(value, stepSize, mode = 'nearest') {
   return fixed.replace(/\.?0+$/, '') || '0';
 }
 
+function computeBreakevenPrice(entryPrice, entrySide, tickSize) {
+  const entry = Number(entryPrice);
+  if (!Number.isFinite(entry) || entry <= 0) return 0;
+  const isBuy = String(entrySide || '').toUpperCase() === 'BUY';
+  const raw = isBuy
+    ? (entry * (1 + BREAKEVEN_ENTRY_FEE_RATE)) / (1 - BREAKEVEN_EXIT_FEE_RATE)
+    : (entry * (1 - BREAKEVEN_ENTRY_FEE_RATE)) / (1 + BREAKEVEN_EXIT_FEE_RATE);
+  return roundToStep(raw, tickSize, isBuy ? 'ceil' : 'floor');
+}
+
+function isSlOnLossSide(entrySide, slPrice, bePrice) {
+  const sl = Number(slPrice);
+  const be = Number(bePrice);
+  if (!Number.isFinite(sl) || !Number.isFinite(be) || be <= 0) return false;
+  const isBuy = String(entrySide || '').toUpperCase() === 'BUY';
+  return isBuy ? sl < be - 1e-12 : sl > be + 1e-12;
+}
+
 function buildQueryString(params) {
   const entries = [];
   for (const [k, v] of Object.entries(params || {})) {
@@ -709,12 +729,16 @@ async function placeFuturesConditionalOrder({
   side,
   type,
   triggerPriceStr,
+  limitPriceStr,
   quantityStr,
   workingType,
   dualSidePosition,
   positionSide,
   closePosition = false,
 }) {
+  const hasLimitPrice = Boolean(limitPriceStr);
+  const effectiveClosePosition = hasLimitPrice ? false : closePosition;
+
   const buildAlgoParams = (useClosePosition) => {
     const p = {
       algoType: 'CONDITIONAL',
@@ -724,7 +748,11 @@ async function placeFuturesConditionalOrder({
       triggerPrice: triggerPriceStr,
       workingType,
     };
-    if (useClosePosition) {
+    if (hasLimitPrice) {
+      p.price = limitPriceStr;
+      p.timeInForce = 'GTC';
+    }
+    if (useClosePosition && !hasLimitPrice) {
       p.closePosition = 'true';
       if (dualSidePosition) p.positionSide = positionSide;
     } else {
@@ -743,7 +771,11 @@ async function placeFuturesConditionalOrder({
       stopPrice: triggerPriceStr,
       workingType,
     };
-    if (useClosePosition) {
+    if (hasLimitPrice) {
+      p.price = limitPriceStr;
+      p.timeInForce = 'GTC';
+    }
+    if (useClosePosition && !hasLimitPrice) {
       p.closePosition = 'true';
       if (dualSidePosition) p.positionSide = positionSide;
     } else {
@@ -762,7 +794,7 @@ async function placeFuturesConditionalOrder({
       apiSecret: cfg.apiSecret,
       method: 'POST',
       endpoint: '/fapi/v1/algoOrder',
-      params: buildAlgoParams(closePosition),
+      params: buildAlgoParams(effectiveClosePosition),
     });
     return { ok: true, via: 'algo', data: res };
   } catch (algoErr) {
@@ -775,7 +807,7 @@ async function placeFuturesConditionalOrder({
         return { ok: false, error: algoErr.message };
       }
       // If closePosition was rejected on /fapi/v1/algoOrder, retry with quantity + reduceOnly
-      if (closePosition && quantityStr) {
+      if (effectiveClosePosition && quantityStr) {
         try {
           const retryRes = await binanceSignedRequest({
             market: 'futures',
@@ -804,11 +836,11 @@ async function placeFuturesConditionalOrder({
         apiSecret: cfg.apiSecret,
         method: 'POST',
         endpoint: '/fapi/v1/order',
-        params: buildLegacyParams(closePosition),
+        params: buildLegacyParams(effectiveClosePosition),
       });
       return { ok: true, via: 'legacy', data: res };
     } catch (legacyErr) {
-      if (closePosition && quantityStr && legacyErr?.binanceCode !== -2021) {
+      if (effectiveClosePosition && quantityStr && legacyErr?.binanceCode !== -2021) {
         try {
           const res = await binanceSignedRequest({
             market: 'futures',
@@ -1620,6 +1652,7 @@ export function createBinanceTradeMiddleware() {
         const rawPrice = body.price !== undefined ? Number(body.price) : undefined;
         const rawTp = body.takeProfit !== undefined ? Number(body.takeProfit) : undefined;
         const rawSl = body.stopLoss !== undefined ? Number(body.stopLoss) : undefined;
+        const breakevenOnSl = Boolean(body.breakevenOnSl);
         const leverage = body.leverage !== undefined ? normalizeLeverage(body.leverage) : cfg.defaultLeverage;
         const marginType = body.marginType ? normalizeMarginType(body.marginType) : cfg.marginType;
         const workingType = body.workingType ? normalizeWorkingType(body.workingType) : cfg.workingType;
@@ -1761,17 +1794,34 @@ export function createBinanceTradeMiddleware() {
 
           if (Number.isFinite(rawSl) && rawSl > 0) {
             const slStr = formatByStep(rawSl, filters.tickSize, 'nearest');
+            const slNum = Number(slStr);
+            const entryRef =
+              orderType === 'LIMIT'
+                ? priceNum
+                : Number(mainOrder?.avgPrice) > 0
+                ? Number(mainOrder.avgPrice)
+                : refPrice;
+            let useBeStop = false;
+            let bePriceStr = undefined;
+            if (breakevenOnSl && Number.isFinite(entryRef) && entryRef > 0) {
+              const bePrice = computeBreakevenPrice(entryRef, side, filters.tickSize);
+              if (bePrice > 0 && isSlOnLossSide(side, slNum, bePrice)) {
+                useBeStop = true;
+                bePriceStr = formatByStep(bePrice, filters.tickSize, side === 'BUY' ? 'ceil' : 'floor');
+              }
+            }
             const slRes = await placeFuturesConditionalOrder({
               cfg,
               symbol,
               side: closeSide,
-              type: 'STOP_MARKET',
+              type: useBeStop ? 'STOP' : 'STOP_MARKET',
               triggerPriceStr: slStr,
+              limitPriceStr: useBeStop ? bePriceStr : undefined,
               quantityStr: qtyStr,
               workingType,
               dualSidePosition,
               positionSide,
-              closePosition: useClosePosition,
+              closePosition: useBeStop ? false : useClosePosition,
             });
             if (slRes.ok) {
               slOrder = slRes.data;
@@ -1782,7 +1832,9 @@ export function createBinanceTradeMiddleware() {
                 orderId: slRes.via !== 'algo' ? String(slRes.data?.orderId ?? '') : undefined,
               });
             } else {
-              warnings.push(`SL failed: ${slRes.error}`);
+              warnings.push(
+                useBeStop ? `SL→BE failed: ${slRes.error}` : `SL failed: ${slRes.error}`
+              );
             }
           }
 
@@ -2184,6 +2236,8 @@ export function createBinanceTradeMiddleware() {
         const kind = body.kind === 'sl' ? 'sl' : 'tp';
         const rawQty = Number(body.quantity);
         const rawPrice = body.price === null || body.price === undefined ? null : Number(body.price);
+        const rawEntryPrice = body.entryPrice !== undefined ? Number(body.entryPrice) : undefined;
+        const breakevenOnSl = Boolean(body.breakevenOnSl);
         const workingType = body.workingType ? normalizeWorkingType(body.workingType) : cfg.workingType;
 
         if (!symbol) {
@@ -2278,21 +2332,66 @@ export function createBinanceTradeMiddleware() {
         ]);
 
         let placedOrder = null;
+        let useBeStop = false;
+        let bePriceStr = undefined;
         if (rawPrice !== null) {
           const triggerPriceStr = formatByStep(rawPrice, filters.tickSize, 'nearest');
           const qtyStr = formatByStep(rawQty, filters.stepSize, 'floor');
           const closeSide = posSide === 'buy' ? 'SELL' : 'BUY';
+          const entrySide = posSide === 'buy' ? 'BUY' : 'SELL';
+
+          if (kind === 'sl' && breakevenOnSl) {
+            let entryPrice =
+              rawEntryPrice !== undefined && Number.isFinite(rawEntryPrice) && rawEntryPrice > 0
+                ? rawEntryPrice
+                : 0;
+            if (entryPrice <= 0) {
+              try {
+                const riskRes = await binanceSignedRequest({
+                  market: 'futures',
+                  mode: cfg.mode,
+                  apiKey: cfg.apiKey,
+                  apiSecret: cfg.apiSecret,
+                  method: 'GET',
+                  endpoint: '/fapi/v2/positionRisk',
+                  params: { symbol },
+                });
+                const list = Array.isArray(riskRes) ? riskRes : [];
+                const targetPos = list.find((p) => {
+                  const amt = Number(p.positionAmt ?? 0);
+                  if (Math.abs(amt) <= 0) return false;
+                  if (dualSidePosition && body.positionSide && String(body.positionSide) !== 'BOTH') {
+                    return String(p.positionSide) === String(body.positionSide);
+                  }
+                  return true;
+                });
+                entryPrice = Number(targetPos?.entryPrice ?? 0);
+              } catch {
+                entryPrice = 0;
+              }
+            }
+            if (entryPrice > 0) {
+              const bePrice = computeBreakevenPrice(entryPrice, entrySide, filters.tickSize);
+              const slNum = Number(triggerPriceStr);
+              if (bePrice > 0 && isSlOnLossSide(entrySide, slNum, bePrice)) {
+                useBeStop = true;
+                bePriceStr = formatByStep(bePrice, filters.tickSize, entrySide === 'BUY' ? 'ceil' : 'floor');
+              }
+            }
+          }
+
           const placeRes = await placeFuturesConditionalOrder({
             cfg,
             symbol,
             side: closeSide,
-            type: kind === 'tp' ? 'TAKE_PROFIT_MARKET' : 'STOP_MARKET',
+            type: kind === 'tp' ? 'TAKE_PROFIT_MARKET' : useBeStop ? 'STOP' : 'STOP_MARKET',
             triggerPriceStr,
+            limitPriceStr: useBeStop ? bePriceStr : undefined,
             quantityStr: qtyStr,
             workingType,
             dualSidePosition,
             positionSide: hedgePositionSide,
-            closePosition: true,
+            closePosition: useBeStop ? false : true,
           });
           if (!placeRes.ok) {
             sendJson(res, 400, { error: placeRes.error || `Failed to place ${kind.toUpperCase()} order.` });
@@ -2302,7 +2401,12 @@ export function createBinanceTradeMiddleware() {
         }
 
         invalidateAccountCaches(cfg.mode, 'futures');
-        sendJson(res, 200, { ok: true, order: placedOrder });
+        sendJson(res, 200, {
+          ok: true,
+          order: placedOrder,
+          orderMode: kind === 'sl' ? (useBeStop ? 'breakeven_stop_limit' : 'stop_market') : undefined,
+          breakevenPrice: useBeStop && bePriceStr ? Number(bePriceStr) : undefined,
+        });
         return;
       }
 

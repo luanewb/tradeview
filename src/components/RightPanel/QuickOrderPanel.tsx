@@ -81,6 +81,7 @@ export const QuickOrderPanel: React.FC = () => {
         price: effectivePrice,
         takeProfit: tp ? Number(tp) : undefined,
         stopLoss: sl ? Number(sl) : undefined,
+        breakevenOnSl: positionOrderSettings.breakevenOnSl,
         openBottomPanel: false,
       });
       setTp('');
@@ -115,6 +116,7 @@ export const QuickOrderPanel: React.FC = () => {
         price: type === 'limit' ? effectivePrice : undefined,
         takeProfit: tp ? Number(tp) : undefined,
         stopLoss: sl ? Number(sl) : undefined,
+        breakevenOnSl: positionOrderSettings.breakevenOnSl,
         leverage: marketType === 'futures' ? positionOrderSettings.leverage : undefined,
         marginType: marketType === 'futures' ? positionOrderSettings.marginType : undefined,
         workingType: marketType === 'futures' ? positionOrderSettings.workingType : undefined,
