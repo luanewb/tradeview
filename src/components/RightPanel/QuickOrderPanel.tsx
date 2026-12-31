@@ -8,6 +8,13 @@ import {
   placeBinanceOrder,
   resolveBinanceTradingSymbol,
 } from '../../services/binanceTrade';
+import {
+  fetchMt5SymbolInfo,
+  placeMt5Order,
+  resolveEffectiveBrokerForSymbol,
+  resolveMt5TradingSymbol,
+  validateMt5StrictLimitPrice,
+} from '../../services/mt5Trade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BinanceMarginType, OrderSide, OrderType } from '../../types/trading';
@@ -27,6 +34,9 @@ export const QuickOrderPanel: React.FC = () => {
     binanceConfig,
     binanceAccount,
     refreshBinanceAccount,
+    mt5TradingEnabled,
+    mt5Account,
+    refreshMt5Account,
     setApiSettingsModalOpen,
     pushNotification,
     placeOrder,
@@ -44,6 +54,9 @@ export const QuickOrderPanel: React.FC = () => {
         binanceConfig: s.binanceConfig,
         binanceAccount: s.binanceAccount,
         refreshBinanceAccount: s.refreshBinanceAccount,
+        mt5TradingEnabled: s.mt5TradingEnabled,
+        mt5Account: s.mt5Account,
+        refreshMt5Account: s.refreshMt5Account,
         setApiSettingsModalOpen: s.setApiSettingsModalOpen,
         pushNotification: s.pushNotification,
         placeOrder: s.placeOrder,
@@ -53,9 +66,20 @@ export const QuickOrderPanel: React.FC = () => {
   const activeInfo = getSymbolInfo(activePane.symbol);
 
   const isAdmin = useAuthStore((s) => isAdminUser(s.user));
-  const isBinance = isAdmin && tradingBroker === 'binance';
+  const effBroker = resolveEffectiveBrokerForSymbol({
+    symbol: activePane.symbol,
+    preferredBroker: tradingBroker,
+    isAdmin,
+    mt5TradingEnabled,
+  });
+  const isBinance = effBroker === 'binance';
+  const isMt5 = effBroker === 'mt5';
   const marketType = positionOrderSettings.marketType;
-  const availableBal = isBinance ? binanceAccount?.availableBalance ?? 0 : balance;
+  const availableBal = isMt5
+    ? mt5Account?.freeMargin ?? 0
+    : isBinance
+    ? binanceAccount?.availableBalance ?? 0
+    : balance;
   const effectiveLeverage =
     isBinance && marketType === 'futures' ? positionOrderSettings.leverage : 1;
 
@@ -71,12 +95,13 @@ export const QuickOrderPanel: React.FC = () => {
     if (livePrice > 0 && !limitPrice) {
       setLimitPrice(formatPricePlain(livePrice, activePane.symbol));
     }
-    if (livePrice >= 10000) setQty('0.05');
+    if (isMt5) setQty('0.01');
+    else if (livePrice >= 10000) setQty('0.05');
     else if (livePrice >= 1000) setQty('0.5');
     else if (livePrice >= 50) setQty('5');
     else setQty('50');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePane.symbol]);
+  }, [activePane.symbol, isMt5]);
 
   const effectivePrice = type === 'market' ? livePrice : Number(limitPrice) || livePrice;
   const orderValue = (Number(qty) || 0) * effectivePrice;
@@ -93,6 +118,62 @@ export const QuickOrderPanel: React.FC = () => {
     e.preventDefault();
     const numQty = Number(qty);
     if (effectivePrice <= 0 || numQty <= 0) return;
+
+    if (isMt5) {
+      const mt5Resolved = resolveMt5TradingSymbol(activePane.symbol);
+      if (!mt5Resolved.supported) {
+        pushNotification('Symbol not supported on MT5', mt5Resolved.reason, 'info');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const info = await fetchMt5SymbolInfo(activePane.symbol, true);
+        if (type === 'limit') {
+          const limitErr = validateMt5StrictLimitPrice({
+            side,
+            price: effectivePrice,
+            bid: info.bid,
+            ask: info.ask,
+            livePrice,
+            stopsLevelPoints: info.stopsLevel,
+            point: info.point,
+          });
+          if (limitErr) {
+            pushNotification('MT5 Limit rejected', limitErr, 'info');
+            return;
+          }
+        }
+        const res = await placeMt5Order({
+          symbol: activePane.symbol,
+          side,
+          type,
+          volume: numQty,
+          price: type === 'limit' ? effectivePrice : undefined,
+          tp: tp ? Number(tp) : undefined,
+          sl: sl ? Number(sl) : undefined,
+          comment: 'TV-Order',
+        });
+        playChime('order');
+        const modeTag = mt5Account?.tradeMode === 'real' ? 'LIVE' : 'DEMO';
+        pushNotification(
+          `MT5 ${modeTag} ${side.toUpperCase()} ${type.toUpperCase()} · ${res.mt5Symbol}`,
+          `${res.volume} lot @ ${formatPrice(res.price, activePane.symbol)}`,
+          'order'
+        );
+        setTp('');
+        setSl('');
+        void refreshMt5Account({ force: true });
+      } catch (err) {
+        pushNotification(
+          'MT5 order failed',
+          err instanceof Error ? err.message : 'Request failed',
+          'info'
+        );
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     if (!isBinance) {
       placeOrder({
@@ -189,15 +270,15 @@ export const QuickOrderPanel: React.FC = () => {
         {/* Broker toggle */}
         {isAdmin && (
         <div
-          className="grid grid-cols-2 gap-1 rounded p-0.5 text-[11px] font-medium"
+          className="grid grid-cols-3 gap-1 rounded p-0.5 text-[11px] font-medium"
           style={{ backgroundColor: 'var(--tv-bg-elevated)' }}
         >
           <button
             type="button"
             className="rounded py-1"
             style={{
-              backgroundColor: !isBinance ? 'var(--tv-bg-panel)' : 'transparent',
-              color: !isBinance ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
+              backgroundColor: tradingBroker === 'paper' ? 'var(--tv-bg-panel)' : 'transparent',
+              color: tradingBroker === 'paper' ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
             }}
             onClick={() => setTradingBroker('paper')}
           >
@@ -215,7 +296,21 @@ export const QuickOrderPanel: React.FC = () => {
               void refreshBinanceAccount(activePane.symbol);
             }}
           >
-            Binance {isBinance ? `(${marketType === 'futures' ? 'Fut' : 'Spot'})` : ''}
+            Binance
+          </button>
+          <button
+            type="button"
+            className="rounded py-1"
+            style={{
+              backgroundColor: isMt5 ? 'var(--tv-bg-panel)' : 'transparent',
+              color: isMt5 ? '#0EA5E9' : 'var(--tv-text-secondary)',
+            }}
+            onClick={() => {
+              setTradingBroker('mt5');
+              void refreshMt5Account({ force: true });
+            }}
+          >
+            MT5
           </button>
         </div>
         )}
@@ -343,10 +438,10 @@ export const QuickOrderPanel: React.FC = () => {
           )}
         </div>
 
-        {/* Quantity */}
+        {/* Quantity / Lots */}
         <div>
           <label className="mb-1 block text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
-            Quantity ({activeInfo.baseAsset})
+            {isMt5 ? 'Volume (Lot)' : `Quantity (${activeInfo.baseAsset})`}
           </label>
           <input
             type="number"
@@ -361,6 +456,7 @@ export const QuickOrderPanel: React.FC = () => {
               border: '1px solid var(--tv-border-strong)',
             }}
           />
+          {!isMt5 ? (
           <div className="mt-1.5 grid grid-cols-4 gap-1">
             {[0.1, 0.25, 0.5, 1].map((p) => (
               <button
@@ -377,6 +473,24 @@ export const QuickOrderPanel: React.FC = () => {
               </button>
             ))}
           </div>
+          ) : (
+          <div className="mt-1.5 grid grid-cols-4 gap-1">
+            {['0.01', '0.05', '0.10', '1.00'].map((lot) => (
+              <button
+                key={lot}
+                type="button"
+                className="rounded py-0.5 text-[10.5px] font-medium hover:bg-[var(--tv-bg-hover)]"
+                style={{
+                  border: '1px solid var(--tv-border)',
+                  color: 'var(--tv-text-secondary)',
+                }}
+                onClick={() => setQty(lot)}
+              >
+                {lot}
+              </button>
+            ))}
+          </div>
+          )}
         </div>
 
         {/* TP / SL */}
@@ -436,7 +550,7 @@ export const QuickOrderPanel: React.FC = () => {
           )}
           <div className="flex justify-between">
             <span style={{ color: 'var(--tv-text-secondary)' }}>
-              {isBinance ? 'Binance Avail' : 'Paper Balance'}
+              {isMt5 ? 'MT5 Free Margin' : isBinance ? 'Binance Avail' : 'Paper Balance'}
             </span>
             <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(availableBal)}</span>
           </div>

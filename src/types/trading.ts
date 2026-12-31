@@ -581,7 +581,8 @@ export interface AlertPopupItem {
 
 export type OrderSide = 'buy' | 'sell';
 export type OrderType = 'market' | 'limit';
-export type TradingBroker = 'paper' | 'binance';
+export type TradingBroker = 'paper' | 'binance' | 'mt5';
+export type Mt5TradeMode = 'demo' | 'contest' | 'real';
 export type BinanceEnvMode = 'testnet' | 'mainnet';
 export type BinanceMarketType = 'futures' | 'spot';
 export type BinanceMarginType = 'ISOLATED' | 'CROSSED';
@@ -703,6 +704,99 @@ export interface BinanceAccountSnapshot {
   updatedAt: number;
 }
 
+export interface Mt5SymbolInfo {
+  symbol: string;
+  mt5Symbol: string;
+  digits: number;
+  point: number;
+  tickSize: number;
+  tickValue: number;
+  tickValueProfit: number;
+  tickValueLoss: number;
+  contractSize: number;
+  volumeMin: number;
+  volumeMax: number;
+  volumeStep: number;
+  stopsLevel: number;
+  fillingMode: number;
+  tradeMode: number;
+  bid: number;
+  ask: number;
+  spread: number;
+  currencyProfit: string;
+  currencyMargin: string;
+  marginPerLot: number;
+}
+
+export interface Mt5Position {
+  ticket: number;
+  symbol: string;
+  canonicalSymbol: string;
+  side: OrderSide;
+  volume: number;
+  entryPrice: number;
+  currentPrice: number;
+  sl: number;
+  tp: number;
+  profit: number;
+  swap: number;
+  commission: number;
+  magic: number;
+  comment: string;
+  timeMs: number;
+}
+
+export interface Mt5OpenOrder {
+  ticket: number;
+  symbol: string;
+  canonicalSymbol: string;
+  side: OrderSide;
+  type: string;
+  volume: number;
+  price: number;
+  sl: number;
+  tp: number;
+  magic: number;
+  comment: string;
+  timeMs: number;
+}
+
+export interface Mt5DealRecord {
+  ticket: number;
+  positionId: number;
+  symbol: string;
+  canonicalSymbol: string;
+  side: OrderSide;
+  volume: number;
+  price: number;
+  profit: number;
+  swap: number;
+  commission: number;
+  comment: string;
+  timeMs: number;
+}
+
+export interface Mt5AccountSnapshot {
+  connected: boolean;
+  login: number;
+  server: string;
+  company: string;
+  currency: string;
+  tradeMode: Mt5TradeMode;
+  tradeAllowed: boolean;
+  balance: number;
+  equity: number;
+  margin: number;
+  freeMargin: number;
+  marginLevel: number;
+  profit: number;
+  leverage: number;
+  positions: Mt5Position[];
+  openOrders: Mt5OpenOrder[];
+  deals: Mt5DealRecord[];
+  updatedAt: number;
+}
+
 export interface PaperPosition {
   id: string;
   symbol: string;
@@ -766,7 +860,7 @@ export type RightPanelTab = 'watchlist' | 'alerts' | 'order' | 'objects' | 'move
 export type BottomPanelTab = 'positions' | 'orders' | 'history' | 'alerts' | 'strategy' | 'pine' | 'autotrade';
 
 export type AutoTradeDirection = 'both' | 'long_only' | 'short_only';
-export type AutoTradeSizingMode = 'margin_usd' | 'balance_pct' | 'quantity';
+export type AutoTradeSizingMode = 'margin_usd' | 'balance_pct' | 'quantity' | 'risk_usd';
 export type AutoTradeTiming = 'on_bar_close' | 'realtime';
 
 export interface StrategyAutoTradeBot {
@@ -785,6 +879,7 @@ export interface StrategyAutoTradeBot {
   marginUsd: number;
   balancePct: number;
   quantity: number;
+  riskUsd?: number;
   leverage: number;
   marginType: BinanceMarginType;
   workingType: BinanceWorkingType;

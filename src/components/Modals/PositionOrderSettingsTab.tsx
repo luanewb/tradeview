@@ -7,6 +7,12 @@ import {
   getTpWorkingType,
   resolveBinanceTradingSymbol,
 } from '../../services/binanceTrade';
+import {
+  computeMt5PositionOrderParams,
+  fetchMt5SymbolInfo,
+  resolveEffectiveBrokerForSymbol,
+  resolveMt5TradingSymbol,
+} from '../../services/mt5Trade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
@@ -15,6 +21,7 @@ import type {
   BinanceSymbolFilters,
   BinanceWorkingType,
   DrawingObject,
+  Mt5SymbolInfo,
   OrderType,
   PositionSizingMode,
   TradingBroker,
@@ -36,10 +43,12 @@ const SIZING_MODES: { id: PositionSizingMode; label: string }[] = [
 export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> = ({ drawing }) => {
   const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const settings = useTradeStore((s) => s.positionOrderSettings);
-  const effectiveBroker: TradingBroker = isAdmin ? settings.broker : 'paper';
   const setSettings = useTradeStore((s) => s.setPositionOrderSettings);
   const binanceConfig = useTradeStore((s) => s.binanceConfig);
   const binanceAccount = useTradeStore((s) => s.binanceAccount);
+  const mt5TradingEnabled = useTradeStore((s) => s.mt5TradingEnabled);
+  const mt5Account = useTradeStore((s) => s.mt5Account);
+  const refreshMt5Account = useTradeStore((s) => s.refreshMt5Account);
   const balance = useTradeStore((s) => s.balance);
   const tickers = useTradeStore((s) => s.tickers);
   const activePaneSymbol = useTradeStore(
@@ -49,12 +58,24 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
   const loadBinanceConfig = useTradeStore((s) => s.loadBinanceConfig);
 
   const [filters, setFilters] = useState<BinanceSymbolFilters | null>(null);
+  const [mt5Info, setMt5Info] = useState<Mt5SymbolInfo | null>(null);
   const [filterErr, setFilterErr] = useState<string | null>(null);
 
   const targetSymbol = drawing?.symbol ?? activePaneSymbol;
+  const effectiveBroker: TradingBroker = resolveEffectiveBrokerForSymbol({
+    symbol: targetSymbol,
+    preferredBroker: settings.broker,
+    isAdmin,
+    mt5TradingEnabled,
+  });
   const resolved = resolveBinanceTradingSymbol(targetSymbol);
+  const mt5Resolved = resolveMt5TradingSymbol(targetSymbol);
   const livePrice =
-    (filters?.markPrice && filters.markPrice > 0 ? filters.markPrice : 0) ||
+    (effectiveBroker === 'mt5'
+      ? mt5Info?.bid || mt5Info?.ask || 0
+      : filters?.markPrice && filters.markPrice > 0
+      ? filters.markPrice
+      : 0) ||
     tickers[targetSymbol]?.price ||
     0;
 
@@ -62,13 +83,16 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
     if (isAdmin && !binanceConfig) {
       void loadBinanceConfig();
     }
-  }, [isAdmin, binanceConfig, loadBinanceConfig]);
+    if (isAdmin && effectiveBroker === 'mt5' && !mt5Account) {
+      void refreshMt5Account();
+    }
+  }, [isAdmin, binanceConfig, loadBinanceConfig, effectiveBroker, mt5Account, refreshMt5Account]);
 
   useEffect(() => {
     let cancelled = false;
     if (!isAdmin || effectiveBroker !== 'binance' || !resolved.supported) {
       setFilters(null);
-      setFilterErr(null);
+      if (effectiveBroker !== 'mt5') setFilterErr(null);
       return;
     }
     setFilterErr(null);
@@ -94,17 +118,55 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
     binanceConfig?.mode,
   ]);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!isAdmin || effectiveBroker !== 'mt5') {
+      setMt5Info(null);
+      return;
+    }
+    setFilterErr(null);
+    void fetchMt5SymbolInfo(targetSymbol)
+      .then((info) => {
+        if (!cancelled) setMt5Info(info);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setMt5Info(null);
+          setFilterErr(err instanceof Error ? err.message : 'Unable to fetch MT5 symbol info');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, effectiveBroker, targetSymbol]);
+
   const availableBalance =
-    effectiveBroker === 'binance' ? binanceAccount?.availableBalance ?? 0 : balance;
-  const computed = drawing
-    ? computePositionOrderParams(
-        drawing,
-        { ...settings, broker: effectiveBroker },
-        livePrice,
-        availableBalance,
-        effectiveBroker === 'binance' ? filters : null
-      )
-    : null;
+    effectiveBroker === 'mt5'
+      ? mt5Account?.freeMargin ?? 0
+      : effectiveBroker === 'binance'
+      ? binanceAccount?.availableBalance ?? 0
+      : balance;
+  const computedBn =
+    drawing && effectiveBroker !== 'mt5'
+      ? computePositionOrderParams(
+          drawing,
+          { ...settings, broker: effectiveBroker },
+          livePrice,
+          availableBalance,
+          effectiveBroker === 'binance' ? filters : null
+        )
+      : null;
+  const computedMt5 =
+    drawing && effectiveBroker === 'mt5'
+      ? computeMt5PositionOrderParams(
+          drawing,
+          settings,
+          livePrice,
+          availableBalance,
+          mt5Info
+        )
+      : null;
+  const computed = computedMt5 ?? computedBn;
 
   const isLong = drawing ? drawing.tool === 'long_position' : true;
   const sideColor = isLong ? 'var(--tv-up)' : 'var(--tv-down)';
@@ -142,44 +204,89 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between">
           <span style={{ color: 'var(--tv-text-secondary)' }}>Execution Target</span>
-          {effectiveBroker === 'binance' && (
-            <button
-              type="button"
-              onClick={() => setApiSettingsModalOpen(true)}
-              className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--tv-bg-hover)]"
-              style={{
-                color: binanceConfig?.configured ? 'var(--tv-up)' : '#F59E0B',
-                border: '1px solid var(--tv-border-strong)',
-              }}
-            >
-              {binanceConfig?.configured ? <CheckCircle2 size={11} /> : <KeyRound size={11} />}
-              {binanceConfig?.configured
-                ? binanceConfig.mode === 'mainnet'
-                  ? 'LIVE API'
-                  : 'Testnet API'
-                : 'Connect API'}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setApiSettingsModalOpen(true)}
+            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--tv-bg-hover)]"
+            style={{
+              color:
+                effectiveBroker === 'mt5'
+                  ? mt5Account?.connected && mt5Account.tradeAllowed
+                    ? mt5Account.tradeMode === 'real'
+                      ? 'var(--tv-up)'
+                      : '#0EA5E9'
+                    : '#F59E0B'
+                  : effectiveBroker === 'binance'
+                  ? binanceConfig?.configured
+                    ? 'var(--tv-up)'
+                    : '#F59E0B'
+                  : 'var(--tv-text-secondary)',
+              border: '1px solid var(--tv-border-strong)',
+            }}
+          >
+            {effectiveBroker === 'mt5' ? (
+              <>
+                {mt5Account?.connected ? <CheckCircle2 size={11} /> : <KeyRound size={11} />}
+                {mt5Account?.connected
+                  ? `MT5 ${mt5Account.tradeMode === 'real' ? 'LIVE' : 'DEMO'}`
+                  : 'MT5 Settings'}
+              </>
+            ) : effectiveBroker === 'binance' ? (
+              <>
+                {binanceConfig?.configured ? <CheckCircle2 size={11} /> : <KeyRound size={11} />}
+                {binanceConfig?.configured
+                  ? binanceConfig.mode === 'mainnet'
+                    ? 'LIVE API'
+                    : 'Testnet API'
+                  : 'Connect API'}
+              </>
+            ) : (
+              'API Settings'
+            )}
+          </button>
         </div>
         <div
           className="grid grid-cols-2 gap-1 rounded p-0.5 text-[12px] font-medium"
           style={{ backgroundColor: 'var(--tv-bg-panel)' }}
         >
-          {(['binance', 'paper'] as TradingBroker[]).map((b) => (
-            <button
-              key={b}
-              type="button"
-              onClick={() => setSettings({ broker: b })}
-              className="rounded py-1.5 transition-colors"
+          <button
+            type="button"
+            onClick={() => setSettings({ broker: 'binance' })}
+            className="rounded py-1.5 transition-colors"
+            style={{
+              backgroundColor: settings.broker !== 'paper' ? 'var(--tv-accent)' : 'transparent',
+              color: settings.broker !== 'paper' ? '#FFFFFF' : 'var(--tv-text-secondary)',
+            }}
+          >
+            Live (Binance + MT5)
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettings({ broker: 'paper' })}
+            className="rounded py-1.5 transition-colors"
+            style={{
+              backgroundColor: settings.broker === 'paper' ? 'var(--tv-accent)' : 'transparent',
+              color: settings.broker === 'paper' ? '#FFFFFF' : 'var(--tv-text-secondary)',
+            }}
+          >
+            Paper Trading
+          </button>
+        </div>
+        {settings.broker !== 'paper' && (
+          <div className="text-[11px]" style={{ color: 'var(--tv-text-muted)' }}>
+            Active for <strong style={{ color: 'var(--tv-text-bright)' }}>{targetSymbol}</strong>:{' '}
+            <strong
               style={{
-                backgroundColor: effectiveBroker === b ? 'var(--tv-accent)' : 'transparent',
-                color: effectiveBroker === b ? '#FFFFFF' : 'var(--tv-text-secondary)',
+                color: effectiveBroker === 'mt5' ? '#0EA5E9' : 'var(--tv-up)',
               }}
             >
-              {b === 'binance' ? 'Binance API' : 'Paper Trading'}
-            </button>
-          ))}
-        </div>
+              {effectiveBroker === 'mt5'
+                ? `MT5 (${mt5Account?.tradeMode === 'real' ? 'LIVE' : 'DEMO'})`
+                : `Binance ${settings.marketType === 'futures' ? 'Futures' : 'Spot'}`}
+            </strong>{' '}
+            (Crypto → Binance, Forex/Gold/Indices → MT5)
+          </div>
+        )}
       </div>
       )}
 
@@ -214,7 +321,7 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
         ) : (
           <div className="flex flex-col gap-1">
             <span className="text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
-              Account
+              {effectiveBroker === 'mt5' ? 'MT5 Free Margin' : 'Account'}
             </span>
             <div
               className="flex h-[30px] items-center rounded px-2 text-[11.5px] tabular-nums"
@@ -223,7 +330,7 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
                 color: 'var(--tv-text-bright)',
               }}
             >
-              {formatCurrency(balance)}
+              {formatCurrency(effectiveBroker === 'mt5' ? mt5Account?.freeMargin ?? 0 : balance)}
             </div>
           </div>
         )}
@@ -276,7 +383,7 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
                 border: settings.sizingMode === m.id ? '1px solid var(--tv-border-strong)' : '1px solid transparent',
               }}
             >
-              {m.label}
+              {m.id === 'quantity' && effectiveBroker === 'mt5' ? 'Lot' : m.label}
             </button>
           ))}
         </div>
@@ -492,7 +599,7 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
             <span style={{ color: 'var(--tv-down)' }}>Auto Stop Loss</span>
           </label>
           <label
-            className="flex cursor-pointer items-center gap-2 text-[12px]"
+            className={`cursor-pointer items-center gap-2 text-[12px] ${effectiveBroker === 'mt5' ? 'hidden' : 'flex'}`}
             title="When price hits SL, place a reduce-only Limit order at breakeven after 0.07% 2-way fees (0.05% + 0.02%). Moving SL into profit switches back to Stop Market to lock profit."
           >
             <input
@@ -523,7 +630,14 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
         >
           <div className="flex items-center justify-between pb-1" style={{ borderBottom: '1px solid var(--tv-border)' }}>
             <span className="font-semibold" style={{ color: sideColor }}>
-              {isLong ? 'LONG' : 'SHORT'} · {resolved.supported ? resolved.binanceSymbol : drawing.symbol}
+              {isLong ? 'LONG' : 'SHORT'} ·{' '}
+              {effectiveBroker === 'mt5'
+                ? mt5Resolved.supported
+                  ? mt5Resolved.mt5Symbol
+                  : drawing.symbol
+                : resolved.supported
+                ? resolved.binanceSymbol
+                : drawing.symbol}
             </span>
             <span style={{ color: 'var(--tv-text-secondary)' }}>
               R:R {computed.rr !== null ? computed.rr.toFixed(2) : '—'}
@@ -538,7 +652,9 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
               </span>
             </div>
             <div className="flex justify-between">
-              <span style={{ color: 'var(--tv-text-secondary)' }}>Qty</span>
+              <span style={{ color: 'var(--tv-text-secondary)' }}>
+                {effectiveBroker === 'mt5' ? 'Lot' : 'Qty'}
+              </span>
               <span style={{ color: 'var(--tv-text-bright)' }}>{computed.qty}</span>
             </div>
             <div className="flex justify-between">
@@ -552,13 +668,13 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
               <span style={{ color: 'var(--tv-text-bright)' }}>{formatCurrency(computed.notional)}</span>
             </div>
             <div className="flex justify-between">
-              <span style={{ color: computed.slUsesBreakeven ? '#F59E0B' : 'var(--tv-down)' }}>
-                {computed.slUsesBreakeven ? 'SL→BE' : 'SL'}
+              <span style={{ color: computedBn?.slUsesBreakeven ? '#F59E0B' : 'var(--tv-down)' }}>
+                {computedBn?.slUsesBreakeven ? 'SL→BE' : 'SL'}
               </span>
-              <span style={{ color: computed.slUsesBreakeven ? '#F59E0B' : 'var(--tv-down)' }}>
+              <span style={{ color: computedBn?.slUsesBreakeven ? '#F59E0B' : 'var(--tv-down)' }}>
                 {computed.stopLoss
-                  ? computed.slUsesBreakeven && computed.breakevenPrice
-                    ? `${formatPrice(computed.stopLoss, drawing.symbol)} → ${formatPrice(computed.breakevenPrice, drawing.symbol)}`
+                  ? computedBn?.slUsesBreakeven && computedBn?.breakevenPrice
+                    ? `${formatPrice(computed.stopLoss, drawing.symbol)} → ${formatPrice(computedBn.breakevenPrice, drawing.symbol)}`
                     : formatPrice(computed.stopLoss, drawing.symbol)
                   : 'Off'}
               </span>
@@ -584,6 +700,15 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
       )}
 
       {/* Warnings / Errors */}
+      {effectiveBroker === 'mt5' && !mt5Resolved.supported && (
+        <div
+          className="flex items-start gap-2 rounded px-2.5 py-1.5 text-[11.5px]"
+          style={{ backgroundColor: 'var(--tv-down-bg)', color: 'var(--tv-down)' }}
+        >
+          <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+          <span>{mt5Resolved.reason}</span>
+        </div>
+      )}
       {effectiveBroker === 'binance' && !resolved.supported && (
         <div
           className="flex items-start gap-2 rounded px-2.5 py-1.5 text-[11.5px]"

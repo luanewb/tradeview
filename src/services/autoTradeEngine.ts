@@ -24,6 +24,15 @@ import {
   resolveBinanceTradingSymbol,
   roundByStep,
 } from './binanceTrade';
+import {
+  MT5_MAGIC_BOT,
+  closeMt5Position,
+  fetchMt5SymbolInfo,
+  placeMt5Order,
+  resolveMt5TradingSymbol,
+  roundMt5Lots,
+  roundMt5Price,
+} from './mt5Trade';
 import { formatTelegramAlertHtml, markBinanceBotFill, sendTelegramMessage } from './notifications';
 
 const MAX_CONSECUTIVE_ERRORS = 3;
@@ -122,7 +131,13 @@ function handleExecutionSuccess(
   }
   sendBotTelegram(latestBot, {
     title: `🤖 Auto-Trade: ${latestBot.name}`,
-    conditionSummary: `${summary} (${effectiveBroker === 'binance' ? `Binance ${latestBot.marketType.toUpperCase()}` : 'Paper'})`,
+    conditionSummary: `${summary} (${
+      effectiveBroker === 'mt5'
+        ? 'MT5'
+        : effectiveBroker === 'binance'
+        ? `Binance ${latestBot.marketType.toUpperCase()}`
+        : 'Paper'
+    })`,
     triggerPrice: price ?? ev.price,
     message,
     strategyAction: ev.action,
@@ -541,6 +556,183 @@ async function executeBinanceEvent(
   );
 }
 
+async function executeMt5Event(
+  bot: StrategyAutoTradeBot,
+  ev: PineStrategyEvent,
+  livePrice: number
+) {
+  const store = useTradeStore.getState();
+  if (!store.mt5TradingEnabled) {
+    handleExecutionError(bot, 'mt5', ev, 'MT5 order execution is disabled in API Settings.');
+    return;
+  }
+  const resolved = resolveMt5TradingSymbol(bot.symbol);
+  if (!resolved.supported) {
+    handleExecutionError(bot, 'mt5', ev, resolved.reason);
+    return;
+  }
+  let mt5Acct = store.mt5Account;
+  if (!mt5Acct || !mt5Acct.connected) {
+    mt5Acct = await store.refreshMt5Account({ force: true });
+  }
+  if (!mt5Acct || !mt5Acct.connected) {
+    handleExecutionError(bot, 'mt5', ev, 'MT5 terminal is disconnected.');
+    return;
+  }
+  if (!mt5Acct.tradeAllowed) {
+    handleExecutionError(bot, 'mt5', ev, 'MT5 AutoTrading (Algo Trading) is disabled in terminal.');
+    return;
+  }
+
+  const info = await fetchMt5SymbolInfo(bot.symbol, true);
+  const modeTag = mt5Acct.tradeMode === 'real' ? 'LIVE' : 'DEMO';
+
+  // Close event
+  if (ev.kind === 'close_long' || ev.kind === 'close_short') {
+    const targetSide: OrderSide = ev.kind === 'close_long' ? 'buy' : 'sell';
+    const closeRes = await closeMt5Position({
+      symbol: bot.symbol,
+      side: targetSide,
+      magic: MT5_MAGIC_BOT,
+      comment: 'TV-Bot',
+    });
+    if (closeRes.closedCount === 0) {
+      recordLog(bot, 'mt5', {
+        eventKind: ev.kind,
+        action: 'close',
+        status: 'skipped',
+        price: livePrice > 0 ? livePrice : ev.price,
+        comment: ev.comment,
+        message: `Skipped ${ev.kind}: no open MT5 ${targetSide === 'buy' ? 'LONG' : 'SHORT'} position on ${info.mt5Symbol}`,
+      });
+      return;
+    }
+    void store.refreshMt5Account({ force: true });
+    handleExecutionSuccess(
+      bot,
+      'mt5',
+      ev,
+      `CLOSE ${targetSide === 'buy' ? 'LONG' : 'SHORT'}`,
+      closeRes.closedVolume,
+      closeRes.price,
+      `[MT5 ${modeTag}] Closed ${closeRes.closedVolume} lot (${closeRes.closedCount} pos) ${info.mt5Symbol} @ ${formatPrice(closeRes.price, bot.symbol)} (${ev.comment})`
+    );
+    return;
+  }
+
+  // Entry event: auto-reverse opposite side positions
+  const side: OrderSide = ev.kind === 'entry_long' ? 'buy' : 'sell';
+  const oppSide: OrderSide = side === 'buy' ? 'sell' : 'buy';
+  await closeMt5Position({
+    symbol: bot.symbol,
+    side: oppSide,
+    magic: MT5_MAGIC_BOT,
+    comment: 'TV-BotRev',
+  });
+
+  const refPrice =
+    side === 'buy'
+      ? info.ask || livePrice || ev.price
+      : info.bid || livePrice || ev.price;
+
+  let rawLots = 0;
+  if (bot.sizingMode === 'quantity') {
+    rawLots = Math.max(0, Number(bot.quantity) || 0);
+  } else if (bot.sizingMode === 'risk_usd') {
+    if (!bot.useSlPct || bot.slPct <= 0 || refPrice <= 0) {
+      handleExecutionError(
+        bot,
+        'mt5',
+        ev,
+        'Risk $ sizing on MT5 requires enabling SL % (> 0).'
+      );
+      return;
+    }
+    const slDist = refPrice * (bot.slPct / 100);
+    const tickVal = info.tickValueLoss || info.tickValue;
+    const riskPerLot =
+      info.tickSize > 0 && tickVal > 0
+        ? (slDist / info.tickSize) * tickVal
+        : slDist * (info.contractSize || 1);
+    if (riskPerLot <= 0) {
+      handleExecutionError(bot, 'mt5', ev, 'Unable to compute MT5 risk per lot.');
+      return;
+    }
+    rawLots = Math.max(0, Number(bot.riskUsd ?? 25) || 0) / riskPerLot;
+  } else if (bot.sizingMode === 'margin_usd') {
+    if (info.marginPerLot <= 0) {
+      handleExecutionError(bot, 'mt5', ev, 'MT5 margin per lot unavailable for this symbol.');
+      return;
+    }
+    rawLots = Math.max(0, Number(bot.marginUsd) || 0) / info.marginPerLot;
+  } else {
+    // balance_pct
+    if (info.marginPerLot <= 0) {
+      handleExecutionError(bot, 'mt5', ev, 'MT5 margin per lot unavailable for this symbol.');
+      return;
+    }
+    rawLots =
+      ((Math.max(0, mt5Acct.freeMargin) * Math.max(0, Number(bot.balancePct) || 0)) / 100) /
+      info.marginPerLot;
+  }
+
+  const lots = roundMt5Lots(rawLots, info, 'floor');
+  if (!Number.isFinite(lots) || lots <= 0 || lots < info.volumeMin) {
+    handleExecutionError(
+      bot,
+      'mt5',
+      ev,
+      `Lot ${lots} is below minimum ${info.volumeMin} (${info.mt5Symbol}, step ${info.volumeStep}).`
+    );
+    return;
+  }
+
+  const rawTp =
+    bot.useTpPct && bot.tpPct > 0 && refPrice > 0
+      ? roundMt5Price(
+          side === 'buy'
+            ? refPrice * (1 + bot.tpPct / 100)
+            : refPrice * (1 - bot.tpPct / 100),
+          info
+        )
+      : undefined;
+  const rawSl =
+    bot.useSlPct && bot.slPct > 0 && refPrice > 0
+      ? roundMt5Price(
+          side === 'buy'
+            ? refPrice * (1 - bot.slPct / 100)
+            : refPrice * (1 + bot.slPct / 100),
+          info
+        )
+      : undefined;
+
+  const res = await placeMt5Order({
+    symbol: bot.symbol,
+    side,
+    type: 'market',
+    volume: lots,
+    sl: rawSl,
+    tp: rawTp,
+    magic: MT5_MAGIC_BOT,
+    comment: 'TV-Bot',
+  });
+  void store.refreshMt5Account({ force: true });
+
+  const sideLabel = side === 'buy' ? 'LONG' : 'SHORT';
+  const tpSlBits: string[] = [];
+  if (res.tp > 0) tpSlBits.push(`TP ${formatPrice(res.tp, bot.symbol)}`);
+  if (res.sl > 0) tpSlBits.push(`SL ${formatPrice(res.sl, bot.symbol)}`);
+  handleExecutionSuccess(
+    bot,
+    'mt5',
+    ev,
+    `OPEN ${sideLabel}`,
+    res.volume,
+    res.price,
+    `[MT5 ${modeTag}] Opened ${sideLabel} ${res.volume} lot ${res.mt5Symbol} @ ${formatPrice(res.price, bot.symbol)}${tpSlBits.length ? ` • ${tpSlBits.join(' / ')}` : ''} (${ev.comment})`
+  );
+}
+
 export async function evaluateAndExecuteAutoTradeBots(
   symbol: string,
   interval: Interval,
@@ -709,7 +901,9 @@ export async function evaluateAndExecuteAutoTradeBots(
         }
 
         try {
-          if (effectiveBroker === 'binance') {
+          if (effectiveBroker === 'mt5') {
+            await executeMt5Event(latestBot, ev, livePrice);
+          } else if (effectiveBroker === 'binance') {
             await executeBinanceEvent(latestBot, ev, livePrice);
           } else {
             await executePaperEvent(latestBot, ev, livePrice);

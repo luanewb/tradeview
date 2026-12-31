@@ -13,6 +13,10 @@ import {
   getTpWorkingType,
   resolveBinanceTradingSymbol,
 } from '../../services/binanceTrade';
+import {
+  isBinanceSourceSymbol,
+  resolveMt5TradingSymbol,
+} from '../../services/mt5Trade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
@@ -38,6 +42,13 @@ const SIZING_MODES: { id: AutoTradeSizingMode; label: string }[] = [
   { id: 'margin_usd', label: 'Margin $' },
   { id: 'balance_pct', label: '% Balance' },
   { id: 'quantity', label: 'Fixed Qty' },
+];
+
+const MT5_SIZING_MODES: { id: AutoTradeSizingMode; label: string }[] = [
+  { id: 'quantity', label: 'Fixed Lot' },
+  { id: 'risk_usd', label: 'Risk $' },
+  { id: 'margin_usd', label: 'Margin $' },
+  { id: 'balance_pct', label: '% Free' },
 ];
 
 const DIRECTIONS: { id: AutoTradeDirection; label: string }[] = [
@@ -67,6 +78,9 @@ const AutoTradeModalInner: React.FC = () => {
     binanceConfig,
     binanceAccount,
     loadBinanceConfig,
+    mt5TradingEnabled,
+    mt5Account,
+    refreshMt5Account,
     setApiSettingsModalOpen,
     telegramConfig,
   } = useTradeStore(
@@ -87,6 +101,9 @@ const AutoTradeModalInner: React.FC = () => {
       binanceConfig: s.binanceConfig,
       binanceAccount: s.binanceAccount,
       loadBinanceConfig: s.loadBinanceConfig,
+      mt5TradingEnabled: s.mt5TradingEnabled,
+      mt5Account: s.mt5Account,
+      refreshMt5Account: s.refreshMt5Account,
       setApiSettingsModalOpen: s.setApiSettingsModalOpen,
       telegramConfig: s.telegramConfig,
     }))
@@ -120,6 +137,7 @@ const AutoTradeModalInner: React.FC = () => {
   const [marginUsd, setMarginUsd] = useState(50);
   const [balancePct, setBalancePct] = useState(10);
   const [quantity, setQuantity] = useState(0.01);
+  const [riskUsd, setRiskUsd] = useState(25);
   const [leverage, setLeverage] = useState(10);
   const [marginType, setMarginType] = useState<BinanceMarginType>('ISOLATED');
   const [timing, setTiming] = useState<AutoTradeTiming>('on_bar_close');
@@ -138,6 +156,9 @@ const AutoTradeModalInner: React.FC = () => {
     if (isAdmin && !binanceConfig) {
       void loadBinanceConfig();
     }
+    if (isAdmin && mt5TradingEnabled && !mt5Account) {
+      void refreshMt5Account();
+    }
 
     if (editingBot) {
       setSymbol(editingBot.symbol);
@@ -153,6 +174,7 @@ const AutoTradeModalInner: React.FC = () => {
       setMarginUsd(editingBot.marginUsd);
       setBalancePct(editingBot.balancePct);
       setQuantity(editingBot.quantity);
+      setRiskUsd(editingBot.riskUsd ?? 25);
       setLeverage(editingBot.leverage);
       setMarginType(editingBot.marginType);
       setTiming(editingBot.timing);
@@ -181,13 +203,22 @@ const AutoTradeModalInner: React.FC = () => {
     const title = matchedInd ? getIndicatorDisplayTitle(matchedInd) : 'Strategy';
     setName(`${title} · ${nextSym} ${formatAlertInterval(nextTf)}`);
     setEnabled(true);
-    setBroker(isAdmin ? positionOrderSettings.broker : 'paper');
+    const mt5SymCheckInit = resolveMt5TradingSymbol(nextSym);
+    const suggestedBroker: TradingBroker = !isAdmin
+      ? 'paper'
+      : mt5TradingEnabled && mt5SymCheckInit.supported
+      ? 'mt5'
+      : isBinanceSourceSymbol(nextSym) && positionOrderSettings.broker !== 'paper'
+      ? 'binance'
+      : positionOrderSettings.broker;
+    setBroker(suggestedBroker);
     setMarketType(positionOrderSettings.marketType);
     setDirection('both');
-    setSizingMode('margin_usd');
+    setSizingMode(suggestedBroker === 'mt5' ? 'quantity' : 'margin_usd');
     setMarginUsd(positionOrderSettings.marginUsd || 50);
     setBalancePct(10);
-    setQuantity(positionOrderSettings.quantity || 0.01);
+    setQuantity(suggestedBroker === 'mt5' ? 0.01 : positionOrderSettings.quantity || 0.01);
+    setRiskUsd(positionOrderSettings.riskUsd || 25);
     setLeverage(positionOrderSettings.leverage || 10);
     setMarginType(positionOrderSettings.marginType || 'ISOLATED');
     setTiming('on_bar_close');
@@ -232,8 +263,10 @@ const AutoTradeModalInner: React.FC = () => {
   const estQty = livePrice > 0 ? estNotional / livePrice : 0;
 
   const binanceSymCheck = resolveBinanceTradingSymbol(symbol);
+  const mt5SymCheck = resolveMt5TradingSymbol(symbol);
   const isBinanceMainnet = effectiveBroker === 'binance' && binanceConfig?.mode === 'mainnet';
   const isBinanceUnconfigured = effectiveBroker === 'binance' && !binanceConfig?.configured;
+  const isMt5Real = effectiveBroker === 'mt5' && mt5Account?.tradeMode === 'real';
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -242,6 +275,20 @@ const AutoTradeModalInner: React.FC = () => {
     if (!resolvedIndicator) {
       setFormError('No strategy selected on this chart.');
       return;
+    }
+    if (effectiveBroker === 'mt5') {
+      if (!mt5TradingEnabled) {
+        setFormError('Enable MT5 order execution in API Settings first.');
+        return;
+      }
+      if (!mt5SymCheck.supported) {
+        setFormError(mt5SymCheck.reason);
+        return;
+      }
+      if (sizingMode === 'risk_usd' && (!useSlPct || slPct <= 0)) {
+        setFormError('Risk $ sizing on MT5 requires enabling Stop Loss % (> 0).');
+        return;
+      }
     }
     if (effectiveBroker === 'binance') {
       if (!binanceSymCheck.supported) {
@@ -252,6 +299,10 @@ const AutoTradeModalInner: React.FC = () => {
         setFormError('Connect your Binance API key first, or switch to Paper Trading.');
         return;
       }
+    }
+    if (sizingMode === 'risk_usd' && (!Number.isFinite(riskUsd) || riskUsd <= 0)) {
+      setFormError('Risk $ must be greater than 0.');
+      return;
     }
     if (sizingMode === 'margin_usd' && (!Number.isFinite(marginUsd) || marginUsd <= 0)) {
       setFormError('Margin $ must be greater than 0.');
@@ -285,6 +336,7 @@ const AutoTradeModalInner: React.FC = () => {
       marginUsd: Math.max(0, Number(marginUsd) || 0),
       balancePct: Math.max(0, Math.min(100, Number(balancePct) || 0)),
       quantity: Math.max(0, Number(quantity) || 0),
+      riskUsd: Math.max(0, Number(riskUsd) || 25),
       leverage: Math.max(1, Math.min(125, Math.round(Number(leverage) || 1))),
       marginType,
       workingType: getSlWorkingType(positionOrderSettings),
@@ -315,14 +367,18 @@ const AutoTradeModalInner: React.FC = () => {
   };
 
   const sizingValue =
-    sizingMode === 'margin_usd'
+    sizingMode === 'risk_usd'
+      ? riskUsd
+      : sizingMode === 'margin_usd'
       ? marginUsd
       : sizingMode === 'balance_pct'
       ? balancePct
       : quantity;
 
   const sizingPresets =
-    sizingMode === 'margin_usd'
+    sizingMode === 'risk_usd'
+      ? [10, 25, 50, 100]
+      : sizingMode === 'margin_usd'
       ? [25, 50, 100, 250]
       : sizingMode === 'balance_pct'
       ? [5, 10, 25, 50]
@@ -330,7 +386,8 @@ const AutoTradeModalInner: React.FC = () => {
 
   const updateSizingValue = (val: number) => {
     const safe = Number.isFinite(val) && val >= 0 ? val : 0;
-    if (sizingMode === 'margin_usd') setMarginUsd(safe);
+    if (sizingMode === 'risk_usd') setRiskUsd(safe);
+    else if (sizingMode === 'margin_usd') setMarginUsd(safe);
     else if (sizingMode === 'balance_pct') setBalancePct(Math.min(100, safe));
     else setQuantity(safe);
   };
@@ -467,26 +524,36 @@ const AutoTradeModalInner: React.FC = () => {
             </div>
             {isAdmin ? (
               <div
-                className="grid grid-cols-2 gap-1 rounded p-0.5 text-[12px] font-medium"
+                className="grid grid-cols-3 gap-1 rounded p-0.5 text-[12px] font-medium"
                 style={{ backgroundColor: 'var(--tv-bg-panel)' }}
               >
-                {(['paper', 'binance'] as TradingBroker[]).map((b) => (
+                {(['paper', 'binance', 'mt5'] as TradingBroker[]).map((b) => (
                   <button
                     key={b}
                     type="button"
-                    onClick={() => setBroker(b)}
+                    onClick={() => {
+                      setBroker(b);
+                      if (b === 'mt5' && sizingMode !== 'quantity' && sizingMode !== 'risk_usd' && sizingMode !== 'margin_usd' && sizingMode !== 'balance_pct') {
+                        setSizingMode('quantity');
+                      }
+                      if (b !== 'mt5' && sizingMode === 'risk_usd') {
+                        setSizingMode('margin_usd');
+                      }
+                    }}
                     className="rounded py-1.5 transition-colors"
                     style={{
                       backgroundColor:
                         effectiveBroker === b
                           ? b === 'binance'
                             ? '#089981'
+                            : b === 'mt5'
+                            ? '#0EA5E9'
                             : 'var(--tv-accent)'
                           : 'transparent',
                       color: effectiveBroker === b ? '#FFFFFF' : 'var(--tv-text-secondary)',
                     }}
                   >
-                    {b === 'binance' ? 'Binance API' : 'Paper Trading'}
+                    {b === 'binance' ? 'Binance' : b === 'mt5' ? 'MT5' : 'Paper'}
                   </button>
                 ))}
               </div>
@@ -520,6 +587,32 @@ const AutoTradeModalInner: React.FC = () => {
               <span>
                 <strong>WARNING — LIVE MAINNET:</strong> Bot will place real orders on Binance using your real balance.
               </span>
+            </div>
+          )}
+
+          {isMt5Real && (
+            <div
+              className="flex items-start gap-2 rounded px-2.5 py-2 text-[11.5px]"
+              style={{
+                backgroundColor: 'rgba(242, 54, 69, 0.14)',
+                color: 'var(--tv-down)',
+                border: '1px solid rgba(242, 54, 69, 0.35)',
+              }}
+            >
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              <span>
+                <strong>WARNING — MT5 REAL ACCOUNT:</strong> Bot will execute real trades on your MT5 terminal ({mt5Account?.server}).
+              </span>
+            </div>
+          )}
+
+          {effectiveBroker === 'mt5' && !mt5SymCheck.supported && (
+            <div
+              className="flex items-start gap-2 rounded px-2.5 py-1.5 text-[11.5px]"
+              style={{ backgroundColor: 'var(--tv-down-bg)', color: 'var(--tv-down)' }}
+            >
+              <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+              <span>{mt5SymCheck.reason}</span>
             </div>
           )}
 
@@ -570,13 +663,13 @@ const AutoTradeModalInner: React.FC = () => {
             ) : (
               <div className="flex flex-col gap-1">
                 <span className="text-[11.5px]" style={{ color: 'var(--tv-text-secondary)' }}>
-                  Available Paper Balance
+                  {effectiveBroker === 'mt5' ? 'MT5 Free Margin' : 'Available Paper Balance'}
                 </span>
                 <div
                   className="flex h-[30px] items-center rounded px-2 text-[11.5px] tabular-nums"
                   style={{ backgroundColor: 'var(--tv-bg-panel)', color: 'var(--tv-text-bright)' }}
                 >
-                  {formatCurrency(balance)}
+                  {formatCurrency(effectiveBroker === 'mt5' ? mt5Account?.freeMargin ?? 0 : balance)}
                 </div>
               </div>
             )}
@@ -624,10 +717,10 @@ const AutoTradeModalInner: React.FC = () => {
               Position Size
             </span>
             <div
-              className="grid grid-cols-3 gap-0.5 rounded p-0.5 text-[11px] font-medium"
+              className={`grid gap-0.5 rounded p-0.5 text-[11px] font-medium ${effectiveBroker === 'mt5' ? 'grid-cols-4' : 'grid-cols-3'}`}
               style={{ backgroundColor: 'var(--tv-bg-panel)' }}
             >
-              {SIZING_MODES.map((m) => (
+              {(effectiveBroker === 'mt5' ? MT5_SIZING_MODES : SIZING_MODES).map((m) => (
                 <button
                   key={m.id}
                   type="button"

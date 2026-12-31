@@ -26,6 +26,7 @@ import {
   toolSupportsBackground,
 } from '../../constants/drawingTools';
 import { executePositionDrawingOrder } from '../../services/binanceTrade';
+import { resolveEffectiveBrokerForSymbol } from '../../services/mt5Trade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { DrawingObject } from '../../types/trading';
@@ -67,6 +68,8 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
     hasActiveAlert,
     positionOrderSettings,
     binanceConfig,
+    mt5TradingEnabled,
+    mt5Account,
   } = useTradeStore(
     useShallow((s) => ({
       drawingToolbarPos: s.drawingToolbarPos,
@@ -85,6 +88,8 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
       hasActiveAlert: s.alerts.some((a) => a.active && a.sourceDrawingId === drawing.id),
       positionOrderSettings: s.positionOrderSettings,
       binanceConfig: s.binanceConfig,
+      mt5TradingEnabled: s.mt5TradingEnabled,
+      mt5Account: s.mt5Account,
     }))
   );
 
@@ -343,10 +348,19 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
         <>
           {(() => {
             const isLongPos = drawing.tool === 'long_position';
-            const effectiveBroker = isAdmin ? positionOrderSettings.broker : 'paper';
+            const effectiveBroker = resolveEffectiveBrokerForSymbol({
+              symbol: drawing.symbol,
+              preferredBroker: positionOrderSettings.broker,
+              isAdmin,
+              mt5TradingEnabled,
+            });
             const brokerTag =
               effectiveBroker === 'paper'
                 ? 'Paper'
+                : effectiveBroker === 'mt5'
+                ? mt5Account?.tradeMode === 'real'
+                  ? 'MT5 LIVE'
+                  : 'MT5 DEMO'
                 : binanceConfig?.mode === 'mainnet'
                 ? 'Binance LIVE'
                 : 'Binance Testnet';
@@ -357,6 +371,8 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                 ? `Risk ${positionOrderSettings.riskPct}%`
                 : positionOrderSettings.sizingMode === 'margin_usd'
                 ? `Margin $${positionOrderSettings.marginUsd}`
+                : effectiveBroker === 'mt5'
+                ? `${positionOrderSettings.quantity} lot`
                 : `Qty ${positionOrderSettings.quantity}`;
             const tpSlDesc = [
               positionOrderSettings.attachTp ? 'TP' : null,

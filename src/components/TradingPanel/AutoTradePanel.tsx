@@ -122,7 +122,15 @@ export const AutoTradePanel: React.FC = () => {
               <tbody>
                 {autoTradeBots.map((bot) => {
                   const sizingLabel =
-                    bot.sizingMode === 'margin_usd'
+                    bot.broker === 'mt5'
+                      ? bot.sizingMode === 'quantity'
+                        ? `${bot.quantity} lot`
+                        : bot.sizingMode === 'risk_usd'
+                        ? `$${bot.riskUsd ?? 25} risk`
+                        : bot.sizingMode === 'margin_usd'
+                        ? `$${bot.marginUsd} margin`
+                        : `${bot.balancePct}% free`
+                      : bot.sizingMode === 'margin_usd'
                       ? `$${bot.marginUsd} margin`
                       : bot.sizingMode === 'balance_pct'
                       ? `${bot.balancePct}% bal`
@@ -176,13 +184,22 @@ export const AutoTradePanel: React.FC = () => {
                           className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
                           style={{
                             backgroundColor:
-                              bot.broker === 'binance'
+                              bot.broker === 'mt5'
+                                ? 'rgba(14, 165, 233, 0.16)'
+                                : bot.broker === 'binance'
                                 ? 'rgba(245, 158, 11, 0.15)'
                                 : 'rgba(41, 98, 255, 0.15)',
-                            color: bot.broker === 'binance' ? '#F59E0B' : '#2962FF',
+                            color:
+                              bot.broker === 'mt5'
+                                ? '#0EA5E9'
+                                : bot.broker === 'binance'
+                                ? '#F59E0B'
+                                : '#2962FF',
                           }}
                         >
-                          {bot.broker === 'binance'
+                          {bot.broker === 'mt5'
+                            ? 'MT5'
+                            : bot.broker === 'binance'
                             ? `Binance ${bot.marketType.toUpperCase()}${bot.marketType === 'futures' ? ` ${bot.leverage}x` : ''}`
                             : 'Paper'}
                         </span>

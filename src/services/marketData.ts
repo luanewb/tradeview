@@ -67,6 +67,10 @@ interface Mt5HealthResponse {
   company?: string | null;
   utcOffsetSec?: number;
   symbolCount?: number;
+  login?: number | null;
+  currency?: string | null;
+  tradeMode?: 'demo' | 'contest' | 'real' | null;
+  tradeAllowed?: boolean;
 }
 
 interface Mt5KlinesResponse {
@@ -162,6 +166,10 @@ export async function testMt5BridgeConnection(): Promise<{
   company?: string | null;
   symbolCount?: number;
   utcOffsetSec?: number;
+  login?: number | null;
+  currency?: string | null;
+  tradeMode?: 'demo' | 'contest' | 'real' | null;
+  tradeAllowed?: boolean;
   error?: string;
 }> {
   try {
@@ -178,6 +186,10 @@ export async function testMt5BridgeConnection(): Promise<{
         company: mt5State.company,
         symbolCount: mt5State.symbolCount,
         utcOffsetSec: mt5State.utcOffsetSec,
+        login: data.login ?? null,
+        currency: data.currency ?? null,
+        tradeMode: data.tradeMode ?? null,
+        tradeAllowed: Boolean(data.tradeAllowed),
       };
     }
     mt5State.online = false;
@@ -318,6 +330,10 @@ function resolveMt5SymbolForInfo(info: SymbolInfo): string | null {
 
 export function isSymbolServedByMt5(symbol: string): boolean {
   return resolveMt5SymbolForInfo(getSymbolInfo(symbol)) !== null;
+}
+
+export function resolveMt5SymbolForChart(symbol: string): string | null {
+  return resolveMt5SymbolForInfo(getSymbolInfo(symbol));
 }
 
 export function getTwelveDataApiKey(): string {

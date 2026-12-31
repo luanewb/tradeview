@@ -15,6 +15,13 @@ import type {
 } from '../types/trading';
 import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
+import {
+  computeMt5PositionOrderParams,
+  fetchMt5SymbolInfo,
+  placeMt5Order,
+  resolveEffectiveBrokerForSymbol,
+  resolveMt5TradingSymbol,
+} from './mt5Trade';
 import { markBinanceManualClose, sendTelegramOrderNotification } from './notifications';
 
 export const BREAKEVEN_ENTRY_FEE_RATE = 0.0005; // 0.05% taker/buffer
@@ -682,8 +689,14 @@ export async function executePositionDrawingOrder(
     return { ok: false, error: 'Missing points' };
   }
 
-  // Paper Trading execution
-  const effectiveBroker = store.isAdminSession ? settings.broker : 'paper';
+  // Effective broker with dual Binance+MT5 hybrid routing
+  const effectiveBroker = resolveEffectiveBrokerForSymbol({
+    symbol: drawing.symbol,
+    preferredBroker: settings.broker,
+    isAdmin: store.isAdminSession,
+    mt5TradingEnabled: store.mt5TradingEnabled,
+  });
+
   if (effectiveBroker === 'paper') {
     const computed = computePositionOrderParams(
       drawing,
@@ -711,6 +724,85 @@ export async function executePositionDrawingOrder(
     });
     store.deleteDrawing(drawing.id);
     return { ok: true };
+  }
+
+  // MT5 live/demo execution
+  if (effectiveBroker === 'mt5') {
+    if (!store.mt5TradingEnabled) {
+      const msg = 'MT5 order execution is disabled in API Settings.';
+      store.pushNotification('MT5 trading disabled', msg, 'info');
+      return { ok: false, error: msg };
+    }
+    const mt5Resolved = resolveMt5TradingSymbol(drawing.symbol);
+    if (!mt5Resolved.supported) {
+      store.pushNotification('Symbol not supported on MT5', mt5Resolved.reason, 'info');
+      return { ok: false, error: mt5Resolved.reason };
+    }
+    let mt5Acct = store.mt5Account;
+    if (!mt5Acct || !mt5Acct.connected) {
+      mt5Acct = await store.refreshMt5Account({ force: true });
+    }
+    if (!mt5Acct || !mt5Acct.connected) {
+      const msg = 'MT5 Terminal is offline. Start mt5_bridge/server.py and MT5 Terminal.';
+      store.pushNotification('MT5 offline', msg, 'info');
+      return { ok: false, error: msg };
+    }
+    if (!mt5Acct.tradeAllowed) {
+      const msg = 'MT5 AutoTrading (Algo Trading) is disabled in MT5 Terminal.';
+      store.pushNotification('MT5 Algo Trading disabled', msg, 'info');
+      return { ok: false, error: msg };
+    }
+    let mt5Info;
+    try {
+      mt5Info = await fetchMt5SymbolInfo(drawing.symbol, true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to fetch MT5 symbol info';
+      store.pushNotification('MT5 order failed', msg, 'info');
+      return { ok: false, error: msg };
+    }
+    const computedMt5 = computeMt5PositionOrderParams(
+      drawing,
+      settings,
+      livePrice,
+      mt5Acct.freeMargin,
+      mt5Info,
+      orderType
+    );
+    if (computedMt5.errors.length > 0) {
+      store.pushNotification('MT5 order rejected', computedMt5.errors[0], 'info');
+      return { ok: false, error: computedMt5.errors[0] };
+    }
+    try {
+      const res = await placeMt5Order({
+        symbol: drawing.symbol,
+        side: computedMt5.side,
+        type: orderType,
+        volume: computedMt5.qty,
+        price: orderType === 'limit' ? computedMt5.entryPrice : undefined,
+        sl: computedMt5.stopLoss,
+        tp: computedMt5.takeProfit,
+        comment: 'TV-Pos',
+      });
+      playChime('order');
+      const modeTag = mt5Acct.tradeMode === 'real' ? 'LIVE' : 'DEMO';
+      const sideLabel = computedMt5.side === 'buy' ? 'LONG' : 'SHORT';
+      const tpSlBits: string[] = [];
+      if (res.tp > 0) tpSlBits.push(`TP ${formatPrice(res.tp, drawing.symbol)}`);
+      if (res.sl > 0) tpSlBits.push(`SL ${formatPrice(res.sl, drawing.symbol)}`);
+      store.pushNotification(
+        `MT5 ${modeTag} ${sideLabel} ${orderType.toUpperCase()} · ${res.mt5Symbol}`,
+        `${res.volume} lot @ ${formatPrice(res.price, drawing.symbol)}${tpSlBits.length ? ` • ${tpSlBits.join(' / ')}` : ''}`,
+        'order'
+      );
+      store.deleteDrawing(drawing.id);
+      store.setTradingBroker('mt5');
+      void store.refreshMt5Account({ force: true });
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'MT5 order request failed';
+      store.pushNotification('MT5 order failed', msg, 'info');
+      return { ok: false, error: msg };
+    }
   }
 
   // Binance live/testnet execution

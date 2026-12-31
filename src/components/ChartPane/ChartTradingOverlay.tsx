@@ -18,6 +18,20 @@ import {
   resolveBinanceTradingSymbol,
   setBinancePositionTpSl,
 } from '../../services/binanceTrade';
+import {
+  cancelMt5Order,
+  closeMt5Position,
+  computeMt5PnlUsd,
+  computeMt5QuickLimitOrderParams,
+  fetchMt5SymbolInfo,
+  matchesMt5ChartSymbol,
+  modifyMt5PendingOrder,
+  placeMt5Order,
+  resolveEffectiveBrokerForSymbol,
+  resolveMt5TradingSymbol,
+  setMt5PositionTpSl,
+  validateMt5StrictLimitPrice,
+} from '../../services/mt5Trade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import { isAdminUser } from '../../utils/adminAuth';
@@ -27,6 +41,7 @@ import type {
   ChartStyle,
   DrawingPoint,
   Interval,
+  Mt5SymbolInfo,
   OrderSide,
   ThemeMode,
 } from '../../types/trading';
@@ -110,6 +125,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     binanceAccount,
     binanceLoading,
     binanceError,
+    mt5TradingEnabled,
+    mt5Account,
+    mt5Loading,
+    mt5Error,
     balance,
     positions,
     openOrders,
@@ -125,8 +144,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     updatePositionTpSl,
     ensurePositionDrawing,
     unlinkClosedBinancePositionDrawings,
+    unlinkClosedMt5PositionDrawings,
     updateDrawing,
     refreshBinanceAccount,
+    refreshMt5Account,
     setApiSettingsModalOpen,
     setOrderSettingsModalOpen,
     openAlertModal,
@@ -140,6 +161,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
       binanceAccount: s.binanceAccount,
       binanceLoading: s.binanceLoading,
       binanceError: s.binanceError,
+      mt5TradingEnabled: s.mt5TradingEnabled,
+      mt5Account: s.mt5Account,
+      mt5Loading: s.mt5Loading,
+      mt5Error: s.mt5Error,
       balance: s.balance,
       positions: s.positions,
       openOrders: s.openOrders,
@@ -155,8 +180,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
       updatePositionTpSl: s.updatePositionTpSl,
       ensurePositionDrawing: s.ensurePositionDrawing,
       unlinkClosedBinancePositionDrawings: s.unlinkClosedBinancePositionDrawings,
+      unlinkClosedMt5PositionDrawings: s.unlinkClosedMt5PositionDrawings,
       updateDrawing: s.updateDrawing,
       refreshBinanceAccount: s.refreshBinanceAccount,
+      refreshMt5Account: s.refreshMt5Account,
       setApiSettingsModalOpen: s.setApiSettingsModalOpen,
       setOrderSettingsModalOpen: s.setOrderSettingsModalOpen,
       openAlertModal: s.openAlertModal,
@@ -168,15 +195,29 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const isDraggingRef = useRef(false);
   const prevBinanceOrderCountRef = useRef<number>(0);
+  const prevMt5OrderCountRef = useRef<number>(0);
 
   const [ctxMenu, setCtxMenu] = useState<ChartContextMenuState | null>(null);
   const [bnFilters, setBnFilters] = useState<BinanceSymbolFilters | null>(null);
+  const [mt5Info, setMt5Info] = useState<Mt5SymbolInfo | null>(null);
 
   const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const bnResolved = useMemo(() => resolveBinanceTradingSymbol(symbol), [symbol]);
-  const isBinanceActive = isAdmin && tradingBroker === 'binance' && bnResolved.supported;
+  const mt5Resolved = useMemo(() => resolveMt5TradingSymbol(symbol), [symbol]);
+  const effectiveBroker = useMemo(
+    () =>
+      resolveEffectiveBrokerForSymbol({
+        symbol,
+        preferredBroker: tradingBroker,
+        isAdmin,
+        mt5TradingEnabled,
+      }),
+    [symbol, tradingBroker, isAdmin, mt5TradingEnabled]
+  );
+  const isBinanceActive = effectiveBroker === 'binance' && bnResolved.supported;
+  const isMt5Active = effectiveBroker === 'mt5' && mt5Resolved.supported;
 
-  const hasPaperPos = !isBinanceActive && positions.some((p) => p.symbol === symbol);
+  const hasPaperPos = !isBinanceActive && !isMt5Active && positions.some((p) => p.symbol === symbol);
   const paperLivePrice = hasPaperPos ? livePrice : 0;
 
   // Build unified list of interactive trading lines for current symbol
@@ -299,6 +340,100 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
       return items;
     }
 
+    if (isMt5Active && mt5Account) {
+      const targetMt5 = mt5Resolved.mt5Symbol;
+      const mt5Positions = mt5Account.positions.filter((p) =>
+        matchesMt5ChartSymbol(p, symbol, targetMt5)
+      );
+      for (const p of mt5Positions) {
+        if (!Number.isFinite(p.entryPrice) || p.entryPrice <= 0) continue;
+        const posKey = `mt5:${p.ticket}`;
+        const totalPnl = (p.profit || 0) + (p.swap || 0);
+        items.push({
+          id: posKey,
+          kind: 'position',
+          broker: 'mt5',
+          symbol,
+          side: p.side,
+          price: p.entryPrice,
+          qty: p.volume,
+          ticket: p.ticket,
+          entryPrice: p.entryPrice,
+          linkedPositionId: posKey,
+          label: `${p.side === 'buy' ? 'LONG' : 'SHORT'} ${p.volume} lot`,
+          pnlText: formatPnlUsd(totalPnl),
+          color: p.side === 'buy' ? '#2962FF' : '#F23645',
+          closeable: true,
+          draggable: true,
+        });
+
+        if (p.tp && p.tp > 0) {
+          const tpPnl = computeMt5PnlUsd(p.side, p.entryPrice, p.tp, p.volume, mt5Info);
+          items.push({
+            id: `mt5-tp-${p.ticket}`,
+            kind: 'tp',
+            broker: 'mt5',
+            symbol,
+            side: p.side,
+            price: p.tp,
+            qty: p.volume,
+            ticket: p.ticket,
+            entryPrice: p.entryPrice,
+            linkedPositionId: posKey,
+            label: `TP ${p.volume} lot`,
+            pnlText: formatPnlUsd(tpPnl),
+            color: '#089981',
+            closeable: true,
+            draggable: true,
+          });
+        }
+
+        if (p.sl && p.sl > 0) {
+          const slPnl = computeMt5PnlUsd(p.side, p.entryPrice, p.sl, p.volume, mt5Info);
+          const isProfitLockSl = slPnl > 0;
+          items.push({
+            id: `mt5-sl-${p.ticket}`,
+            kind: 'sl',
+            broker: 'mt5',
+            symbol,
+            side: p.side,
+            price: p.sl,
+            qty: p.volume,
+            ticket: p.ticket,
+            entryPrice: p.entryPrice,
+            linkedPositionId: posKey,
+            label: `${isProfitLockSl ? 'SL+' : 'SL'} ${p.volume} lot`,
+            pnlText: formatPnlUsd(slPnl),
+            color: isProfitLockSl ? '#089981' : '#F23645',
+            closeable: true,
+            draggable: true,
+          });
+        }
+      }
+
+      const mt5Orders = mt5Account.openOrders.filter((o) =>
+        matchesMt5ChartSymbol(o, symbol, targetMt5)
+      );
+      for (const o of mt5Orders) {
+        if (!Number.isFinite(o.price) || o.price <= 0) continue;
+        items.push({
+          id: `mt5-ord-${o.ticket}`,
+          kind: 'limit',
+          broker: 'mt5',
+          symbol,
+          side: o.side,
+          price: o.price,
+          qty: o.volume,
+          ticket: o.ticket,
+          label: `${o.type.replace('_', ' ')} ${o.volume} lot`,
+          color: o.side === 'buy' ? '#2962FF' : '#F23645',
+          closeable: true,
+          draggable: true,
+        });
+      }
+      return items;
+    }
+
     // Paper Trading lines
     const symPositions = positions.filter((p) => p.symbol === symbol);
     for (const p of symPositions) {
@@ -417,6 +552,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     isBinanceActive,
     binanceAccount,
     bnResolved,
+    isMt5Active,
+    mt5Account,
+    mt5Resolved,
+    mt5Info,
     positionOrderSettings.marketType,
     positions,
     openOrders,
@@ -500,6 +639,81 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     ensurePositionDrawing,
     unlinkClosedBinancePositionDrawings,
   ]);
+
+  // Auto-create/sync linked Long/Short Position drawing for MT5 positions
+  useEffect(() => {
+    if (!isMt5Active || !mt5Account || isDraggingRef.current) return;
+    const targetMt5 = mt5Resolved.mt5Symbol;
+    const mt5Positions = mt5Account.positions.filter((p) =>
+      matchesMt5ChartSymbol(p, symbol, targetMt5)
+    );
+    const mt5OrderCount = mt5Account.openOrders.filter((o) =>
+      matchesMt5ChartSymbol(o, symbol, targetMt5)
+    ).length;
+    const hadOrderDrop = mt5OrderCount < prevMt5OrderCountRef.current;
+    prevMt5OrderCountRef.current = mt5OrderCount;
+
+    for (const p of mt5Positions) {
+      const posKey = `mt5:${p.ticket}`;
+      const existingDrw = useTradeStore
+        .getState()
+        .drawings.find((d) => d.linkedPositionId === posKey);
+      const tpPrice = p.tp > 0 ? p.tp : undefined;
+      const slPrice = p.sl > 0 ? p.sl : undefined;
+
+      if (existingDrw || hadOrderDrop || tpPrice || slPrice) {
+        const stepSec = INTERVAL_SECONDS[interval];
+        const entryTime = hadOrderDrop
+          ? candlesRef.current[candlesRef.current.length - 1]?.time
+          : resolveCandleTimeForMs(candlesRef.current, p.timeMs, stepSec);
+        ensurePositionDrawing({
+          linkedPositionId: posKey,
+          symbol,
+          side: p.side,
+          entryPrice: p.entryPrice,
+          takeProfit: tpPrice,
+          stopLoss: slPrice,
+          entryTime,
+          stepSec,
+        });
+      }
+    }
+
+    if (!mt5Loading && !mt5Error && mt5Account.connected) {
+      const activePosKeys = mt5Positions.map((p) => `mt5:${p.ticket}`);
+      unlinkClosedMt5PositionDrawings(symbol, activePosKeys);
+    }
+  }, [
+    isMt5Active,
+    mt5Account,
+    mt5Loading,
+    mt5Error,
+    mt5Resolved,
+    symbol,
+    interval,
+    candlesRef,
+    ensurePositionDrawing,
+    unlinkClosedMt5PositionDrawings,
+  ]);
+
+  // Fetch MT5 symbol metadata when viewing an MT5 symbol (for accurate drag PnL & lot sizing)
+  useEffect(() => {
+    if (!isMt5Active) {
+      setMt5Info(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchMt5SymbolInfo(symbol, Boolean(ctxMenu))
+      .then((info) => {
+        if (!cancelled) setMt5Info(info);
+      })
+      .catch(() => {
+        if (!cancelled && !ctxMenu) setMt5Info(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isMt5Active, symbol, ctxMenu]);
 
   const visibleTradingLines = useMemo(
     () => (showChartOrders ? tradingLines : []),
@@ -616,6 +830,19 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
             .catch((err) => {
               pushNotification('Cancel failed', err instanceof Error ? err.message : 'Request failed', 'info');
             });
+        } else if (item.broker === 'mt5' && item.ticket) {
+          void cancelMt5Order(item.ticket)
+            .then(() => {
+              pushNotification(
+                `Canceled MT5 Limit · ${item.symbol}`,
+                `#${item.ticket} @ ${formatPrice(item.price, item.symbol)}`,
+                'info'
+              );
+              void refreshMt5Account({ force: true });
+            })
+            .catch((err) => {
+              pushNotification('MT5 cancel failed', err instanceof Error ? err.message : 'Request failed', 'info');
+            });
         }
         return;
       }
@@ -637,6 +864,16 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
             })
             .catch((err) => {
               pushNotification('Close failed', err instanceof Error ? err.message : 'Request failed', 'info');
+            });
+        } else if (item.broker === 'mt5' && item.ticket) {
+          void closeMt5Position({ ticket: item.ticket })
+            .then(() => {
+              playChime('order');
+              pushNotification(`Closed MT5 position · ${item.symbol}`, `Ticket #${item.ticket} closed.`, 'order');
+              void refreshMt5Account({ force: true });
+            })
+            .catch((err) => {
+              pushNotification('MT5 close failed', err instanceof Error ? err.message : 'Request failed', 'info');
             });
         }
         return;
@@ -674,6 +911,19 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
             .catch((err) => {
               pushNotification('Remove TP/SL failed', err instanceof Error ? err.message : 'Request failed', 'info');
             });
+        } else if (item.broker === 'mt5' && item.ticket) {
+          void setMt5PositionTpSl({
+            ticket: item.ticket,
+            kind: item.kind,
+            price: null,
+          })
+            .then(() => {
+              pushNotification(`Removed MT5 ${item.kind.toUpperCase()} · ${item.symbol}`, `#${item.ticket}`, 'info');
+              void refreshMt5Account({ force: true });
+            })
+            .catch((err) => {
+              pushNotification('MT5 remove TP/SL failed', err instanceof Error ? err.message : 'Request failed', 'info');
+            });
         }
       }
     },
@@ -689,6 +939,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
       closePosition,
       updatePositionTpSl,
       refreshBinanceAccount,
+      refreshMt5Account,
       pushNotification,
     ]
   );
@@ -708,6 +959,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     onActivatePane,
     bnResolved,
     binanceAccount,
+    mt5Account,
+    mt5Info,
     positionOrderSettings,
     handleCloseAction,
   });
@@ -725,6 +978,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     onActivatePane,
     bnResolved,
     binanceAccount,
+    mt5Account,
+    mt5Info,
     positionOrderSettings,
     handleCloseAction,
   };
@@ -928,7 +1183,18 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
           currentPrice = nextPrice;
           let warning: string | undefined;
           const liveP = latest.livePrice;
-          if (liveP > 0) {
+          if (item.broker === 'mt5') {
+            const mt5Err = validateMt5StrictLimitPrice({
+              side: item.side,
+              price: nextPrice,
+              bid: latest.mt5Info?.bid,
+              ask: latest.mt5Info?.ask,
+              livePrice: liveP,
+              stopsLevelPoints: latest.mt5Info?.stopsLevel,
+              point: latest.mt5Info?.point,
+            });
+            if (mt5Err) warning = 'Invalid Limit direction (blocked)';
+          } else if (liveP > 0) {
             if (item.side === 'buy' && nextPrice >= liveP) {
               warning = 'Crosses market (fills taker)';
             } else if (item.side === 'sell' && nextPrice <= liveP) {
@@ -995,7 +1261,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
           currentPrice = roundToChartPrecision(nextPrice, latest.symbol);
 
           const projPnl =
-            item.side === 'buy'
+            item.broker === 'mt5'
+              ? computeMt5PnlUsd(item.side, entryPrice, currentPrice, item.qty, latest.mt5Info)
+              : item.side === 'buy'
               ? (currentPrice - entryPrice) * item.qty
               : (entryPrice - currentPrice) * item.qty;
           const pct =
@@ -1023,6 +1291,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
                     (p.positionSide || 'BOTH') === bnPosSide
                 );
                 entryTime = resolveCandleTimeForMs(candlesRef.current, bnPos?.updateTime, stepSec);
+              } else if (item.broker === 'mt5' && item.ticket) {
+                const mt5Pos = latest.mt5Account?.positions.find((p) => p.ticket === item.ticket);
+                entryTime = resolveCandleTimeForMs(candlesRef.current, mt5Pos?.timeMs, stepSec);
               }
               activeDrawingId = ensurePositionDrawing({
                 linkedPositionId: item.linkedPositionId,
@@ -1127,7 +1398,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
           currentPrice = roundToChartPrecision(nextPrice, latest.symbol);
 
           const projPnl =
-            item.side === 'buy'
+            item.broker === 'mt5'
+              ? computeMt5PnlUsd(item.side, entryPrice, currentPrice, item.qty, latest.mt5Info)
+              : item.side === 'buy'
               ? (currentPrice - entryPrice) * item.qty
               : (entryPrice - currentPrice) * item.qty;
 
@@ -1148,6 +1421,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
           if (!isTp) {
             const bePrice = computeBreakevenPrice(entryPrice, item.side);
             if (
+              item.broker !== 'mt5' &&
               latest.positionOrderSettings.breakevenOnSl &&
               bePrice > 0 &&
               isSlOnLossSide(item.side, currentPrice, bePrice)
@@ -1236,11 +1510,44 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
                   'info'
                 );
               });
+          } else if (item.broker === 'mt5' && item.ticket) {
+            const mt5Err = validateMt5StrictLimitPrice({
+              side: item.side,
+              price: currentPrice,
+              bid: latest.mt5Info?.bid,
+              ask: latest.mt5Info?.ask,
+              livePrice: latest.livePrice,
+              stopsLevelPoints: latest.mt5Info?.stopsLevel,
+              point: latest.mt5Info?.point,
+            });
+            if (mt5Err) {
+              pushNotification('MT5 Limit rejected', mt5Err, 'info');
+              return;
+            }
+            void modifyMt5PendingOrder({
+              ticket: item.ticket,
+              price: currentPrice,
+            })
+              .then((res) => {
+                pushNotification(
+                  `MT5 Limit moved · ${res.symbol}`,
+                  `#${res.ticket} @ ${formatPrice(res.price, cur.symbol)}`,
+                  'info'
+                );
+                void refreshMt5Account({ force: true });
+              })
+              .catch((err) => {
+                pushNotification(
+                  'MT5 modify limit failed',
+                  err instanceof Error ? err.message : 'Request failed',
+                  'info'
+                );
+              });
           }
           return;
         }
 
-        // Commit TP / SL on Paper or Binance position
+        // Commit TP / SL on Paper, Binance, or MT5 position
         if (currentKind === 'tp' || currentKind === 'sl') {
           if (item.broker === 'paper' && item.linkedPositionId) {
             updatePositionTpSl(
@@ -1255,6 +1562,29 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
               formatPrice(currentPrice, cur.symbol),
               'info'
             );
+          } else if (item.broker === 'mt5' && item.ticket) {
+            void setMt5PositionTpSl({
+              ticket: item.ticket,
+              kind: currentKind,
+              price: currentPrice,
+            })
+              .then(() => {
+                playChime('order');
+                pushNotification(
+                  `MT5 ${currentKind.toUpperCase()} set · ${cur.symbol}`,
+                  `#${item.ticket} @ ${formatPrice(currentPrice, cur.symbol)}`,
+                  'order'
+                );
+                void refreshMt5Account({ force: true });
+              })
+              .catch((err) => {
+                pushNotification(
+                  `MT5 set ${currentKind.toUpperCase()} failed`,
+                  err instanceof Error ? err.message : 'Request failed',
+                  'info'
+                );
+                restoreDrawing();
+              });
           } else if (item.broker === 'binance' && latest.bnResolved.supported) {
             const bnSymbol = latest.bnResolved.binanceSymbol;
             void setBinancePositionTpSl({
@@ -1367,11 +1697,23 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     ensurePositionDrawing,
     updateDrawing,
     refreshBinanceAccount,
+    refreshMt5Account,
     pushNotification,
   ]);
 
   const menuCalc = useMemo(() => {
     if (!ctxMenu) return null;
+    if (isMt5Active) {
+      return computeMt5QuickLimitOrderParams({
+        symbol,
+        side: ctxMenu.side,
+        limitPrice: ctxMenu.price,
+        livePrice: livePrice > 0 ? livePrice : candlesRef.current[candlesRef.current.length - 1]?.close ?? ctxMenu.price,
+        settings: positionOrderSettings,
+        availableBalance: mt5Account?.freeMargin ?? 0,
+        info: mt5Info,
+      });
+    }
     const avail = isBinanceActive ? binanceAccount?.availableBalance ?? 0 : balance;
     return computeQuickLimitOrderParams({
       symbol,
@@ -1382,7 +1724,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
       availableBalance: avail,
       filters: isBinanceActive ? bnFilters : null,
     });
-  }, [ctxMenu, isBinanceActive, binanceAccount, balance, symbol, positionOrderSettings, bnFilters]);
+  }, [ctxMenu, isMt5Active, mt5Account, mt5Info, isBinanceActive, binanceAccount, balance, symbol, positionOrderSettings, bnFilters, livePrice, candlesRef]);
 
   const executeQuickLimit = useCallback(async () => {
     if (!ctxMenu || !menuCalc) return;
@@ -1391,6 +1733,48 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
 
     if (menuCalc.errors.length > 0) {
       pushNotification('Limit order rejected', menuCalc.errors[0], 'info');
+      return;
+    }
+
+    if (isMt5Active) {
+      try {
+        const info = await fetchMt5SymbolInfo(symbol, true);
+        const calc = computeMt5QuickLimitOrderParams({
+          symbol,
+          side,
+          limitPrice: price,
+          livePrice: livePrice > 0 ? livePrice : candlesRef.current[candlesRef.current.length - 1]?.close ?? price,
+          settings: positionOrderSettings,
+          availableBalance: mt5Account?.freeMargin ?? 0,
+          info,
+        });
+        if (calc.errors.length > 0) {
+          pushNotification('MT5 Limit rejected', calc.errors[0], 'info');
+          return;
+        }
+        const res = await placeMt5Order({
+          symbol,
+          side,
+          type: 'limit',
+          volume: calc.qty,
+          price: calc.price,
+          comment: 'TV-Chart',
+        });
+        playChime('order');
+        const modeTag = mt5Account?.tradeMode === 'real' ? 'LIVE' : 'DEMO';
+        pushNotification(
+          `MT5 ${modeTag} ${side === 'buy' ? 'BUY' : 'SELL'} LIMIT · ${res.mt5Symbol}`,
+          `${res.volume} lot @ ${formatPrice(res.price, symbol)}`,
+          'order'
+        );
+        void refreshMt5Account({ force: true });
+      } catch (err) {
+        pushNotification(
+          'MT5 Limit failed',
+          err instanceof Error ? err.message : 'Request failed',
+          'info'
+        );
+      }
       return;
     }
 
@@ -1471,6 +1855,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
   }, [
     ctxMenu,
     menuCalc,
+    isMt5Active,
+    mt5Account,
+    livePrice,
+    candlesRef,
     isBinanceActive,
     binanceConfig,
     bnFilters,
@@ -1482,13 +1870,16 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     pushNotification,
     setApiSettingsModalOpen,
     refreshBinanceAccount,
+    refreshMt5Account,
   ]);
 
   if (!ctxMenu || !menuCalc) return null;
 
   const isBuyLimit = ctxMenu.side === 'buy';
   const sideColor = isBuyLimit ? '#089981' : '#F23645';
-  const brokerTag = isBinanceActive
+  const brokerTag = isMt5Active
+    ? `MT5 ${mt5Account?.tradeMode === 'real' ? 'LIVE' : 'DEMO'}`
+    : isBinanceActive
     ? `Binance ${positionOrderSettings.marketType === 'futures' ? 'Fut' : 'Spot'}`
     : 'Paper';
 
@@ -1535,7 +1926,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
             </span>
           </div>
           <span className="text-[11px] tabular-nums" style={{ color: 'var(--tv-text-secondary)' }}>
-            Qty <strong style={{ color: 'var(--tv-text-bright)' }}>{menuCalc.qty}</strong> · {menuCalc.riskLabel}
+            {isMt5Active ? 'Lot' : 'Qty'}{' '}
+            <strong style={{ color: 'var(--tv-text-bright)' }}>{menuCalc.qty}</strong> · {menuCalc.riskLabel}
           </span>
           {menuCalc.errors.length > 0 && (
             <span className="text-[10.5px]" style={{ color: '#F59E0B' }}>

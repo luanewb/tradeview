@@ -8,6 +8,12 @@ import {
   computeBreakevenPrice,
   isSlOnLossSide,
 } from '../../services/binanceTrade';
+import { isMt5BridgeEnabled, isSymbolServedByMt5 } from '../../services/marketData';
+import {
+  cancelMt5Order,
+  closeMt5Position,
+  isBinanceSourceSymbol,
+} from '../../services/mt5Trade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BottomPanelTab, TickerData } from '../../types/trading';
@@ -56,6 +62,11 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
     binanceError,
     binanceRateLimitedUntil,
     refreshBinanceAccount,
+    mt5TradingEnabled,
+    mt5Account,
+    mt5Loading,
+    mt5Error,
+    refreshMt5Account,
     setApiSettingsModalOpen,
     pushNotification,
     balance,
@@ -89,6 +100,11 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
       binanceError: s.binanceError,
       binanceRateLimitedUntil: s.binanceRateLimitedUntil,
       refreshBinanceAccount: s.refreshBinanceAccount,
+      mt5TradingEnabled: s.mt5TradingEnabled,
+      mt5Account: s.mt5Account,
+      mt5Loading: s.mt5Loading,
+      mt5Error: s.mt5Error,
+      refreshMt5Account: s.refreshMt5Account,
       setApiSettingsModalOpen: s.setApiSettingsModalOpen,
       pushNotification: s.pushNotification,
       balance: s.balance,
@@ -123,11 +139,13 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
   const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
   const isBinance = isAdmin && tradingBroker === 'binance';
+  const isMt5 = isAdmin && tradingBroker === 'mt5';
+  const isLiveMode = isAdmin && tradingBroker !== 'paper';
   const activeMarket = positionOrderSettings.marketType;
 
-  // Poll Binance account periodically while Binance mode is active and configured
+  // Dual polling: keep Binance account alive whenever in Live mode & configured
   useEffect(() => {
-    if (!isBinance || !binanceConfig?.configured) return;
+    if (!isLiveMode || !binanceConfig?.configured) return;
 
     const shouldSkipAutoPoll = () => {
       if (typeof document !== 'undefined' && document.hidden) return true;
@@ -139,7 +157,7 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
       if (shouldSkipAutoPoll()) return;
       const st = useTradeStore.getState();
       void refreshBinanceAccount(activePane.symbol, {
-        includeTrades: st.bottomPanelOpen && st.bottomPanelTab === 'history',
+        includeTrades: st.bottomPanelOpen && st.bottomPanelTab === 'history' && st.tradingBroker === 'binance',
       });
     };
 
@@ -147,7 +165,7 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
       runPoll();
     }
 
-    const intervalMs = bottomPanelOpen ? 15000 : 45000;
+    const intervalMs = bottomPanelOpen && isBinance ? 15000 : 45000;
     const timer = window.setInterval(runPoll, intervalMs);
 
     const onVisibilityChange = () => {
@@ -167,6 +185,7 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    isLiveMode,
     isBinance,
     binanceConfig?.configured,
     binanceConfig?.mode,
@@ -175,17 +194,70 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
     bottomPanelOpen,
   ]);
 
+  // Dual polling: keep MT5 account alive simultaneously whenever in Live mode & enabled
+  useEffect(() => {
+    if (!isLiveMode || !mt5TradingEnabled || !isMt5BridgeEnabled()) return;
+
+    const anyMt5Pane = panes.some((p) => isSymbolServedByMt5(p.symbol));
+    const runPoll = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const st = useTradeStore.getState();
+      void refreshMt5Account({
+        includeHistory: st.bottomPanelOpen && st.bottomPanelTab === 'history' && st.tradingBroker === 'mt5',
+      });
+    };
+
+    runPoll();
+    const intervalMs = (bottomPanelOpen && isMt5) || anyMt5Pane ? 3000 : 10000;
+    const timer = window.setInterval(runPoll, intervalMs);
+
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        runPoll();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    return () => {
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLiveMode, isMt5, mt5TradingEnabled, bottomPanelOpen, panes]);
+
+  // Auto-switch live TradingPanel view when user switches between Crypto and MT5 symbol
+  const prevActiveSymRef = useRef<string>(activePane.symbol);
+  useEffect(() => {
+    if (prevActiveSymRef.current === activePane.symbol) return;
+    prevActiveSymRef.current = activePane.symbol;
+    if (!isLiveMode) return;
+    if (isBinanceSourceSymbol(activePane.symbol)) {
+      if (tradingBroker !== 'binance') setTradingBroker('binance');
+    } else if (mt5TradingEnabled && isSymbolServedByMt5(activePane.symbol)) {
+      if (tradingBroker !== 'mt5') setTradingBroker('mt5');
+    }
+  }, [activePane.symbol, isLiveMode, mt5TradingEnabled, tradingBroker, setTradingBroker]);
+
   // Load trade history when user explicitly opens the History tab
   useEffect(() => {
-    if (!isBinance || !binanceConfig?.configured || !bottomPanelOpen || bottomPanelTab !== 'history') {
+    if (!bottomPanelOpen || bottomPanelTab !== 'history') return;
+    if (isMt5 && mt5TradingEnabled && isMt5BridgeEnabled()) {
+      if ((mt5Account?.deals?.length ?? 0) === 0) {
+        void refreshMt5Account({ includeHistory: true, force: true });
+      }
       return;
     }
+    if (!isBinance || !binanceConfig?.configured) return;
     if (binanceRateLimitedUntil && Date.now() < binanceRateLimitedUntil) return;
     if ((binanceAccount?.trades?.length ?? 0) === 0) {
       void refreshBinanceAccount(activePane.symbol, { includeTrades: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isBinance, binanceConfig?.configured, bottomPanelOpen, bottomPanelTab]);
+  }, [isBinance, isMt5, mt5TradingEnabled, binanceConfig?.configured, bottomPanelOpen, bottomPanelTab]);
 
   const activeStrategyLabel = useMemo(() => {
     for (const ind of activePane.indicators) {
@@ -214,17 +286,35 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
   const bnOrders = binanceAccount?.openOrders ?? [];
   const bnTrades = binanceAccount?.trades ?? [];
 
-  const displayAvailable = isBinance ? binanceAccount?.availableBalance ?? 0 : balance;
-  const displayEquity = isBinance ? binanceAccount?.equity ?? 0 : paperEquity;
-  const displayPnl = isBinance ? binanceAccount?.unrealizedPnl ?? 0 : paperUnrealizedPnl;
+  const mt5Positions = mt5Account?.positions ?? [];
+  const mt5Orders = mt5Account?.openOrders ?? [];
+  const mt5Deals = mt5Account?.deals ?? [];
 
-  const posCount = isBinance
+  const displayAvailable = isMt5
+    ? mt5Account?.freeMargin ?? 0
+    : isBinance
+    ? binanceAccount?.availableBalance ?? 0
+    : balance;
+  const displayEquity = isMt5
+    ? mt5Account?.equity ?? 0
+    : isBinance
+    ? binanceAccount?.equity ?? 0
+    : paperEquity;
+  const displayPnl = isMt5
+    ? mt5Account?.profit ?? 0
+    : isBinance
+    ? binanceAccount?.unrealizedPnl ?? 0
+    : paperUnrealizedPnl;
+
+  const posCount = isMt5
+    ? mt5Positions.length
+    : isBinance
     ? activeMarket === 'spot'
       ? bnBalances.length
       : bnPositions.length
     : positions.length;
-  const orderCount = isBinance ? bnOrders.length : openOrders.length;
-  const historyCount = isBinance ? bnTrades.length : orderHistory.length;
+  const orderCount = isMt5 ? mt5Orders.length : isBinance ? bnOrders.length : openOrders.length;
+  const historyCount = isMt5 ? mt5Deals.length : isBinance ? bnTrades.length : orderHistory.length;
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -334,9 +424,53 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
     { id: 'pine', label: 'Pine Editor', icon: <Code2 size={13} />, alwaysShow: true },
   ];
 
+  const handleCloseMt5Pos = async (ticket: number, sym: string) => {
+    const key = `mt5:${ticket}`;
+    setClosingKey(key);
+    try {
+      await closeMt5Position({ ticket });
+      playChime('order');
+      pushNotification(`Closed MT5 position · ${sym}`, `Ticket #${ticket} closed.`, 'order');
+      void refreshMt5Account({ force: true });
+    } catch (err) {
+      pushNotification(
+        `MT5 close failed · ${sym}`,
+        err instanceof Error ? err.message : 'Unable to close MT5 position',
+        'info'
+      );
+    } finally {
+      setClosingKey(null);
+    }
+  };
+
+  const handleCancelMt5Order = async (ticket: number, sym: string) => {
+    const key = `mt5-ord:${ticket}`;
+    setCancelingKey(key);
+    try {
+      await cancelMt5Order(ticket);
+      pushNotification(`Canceled MT5 order · ${sym}`, `Ticket #${ticket}`, 'info');
+      void refreshMt5Account({ force: true });
+    } catch (err) {
+      pushNotification(
+        `MT5 cancel failed · ${sym}`,
+        err instanceof Error ? err.message : 'Unable to cancel MT5 order',
+        'info'
+      );
+    } finally {
+      setCancelingKey(null);
+    }
+  };
+
   const bnDotColor = binanceConfig?.configured
     ? binanceConfig.mode === 'mainnet'
       ? '#089981'
+      : '#F59E0B'
+    : '#787B86';
+  const mt5DotColor = mt5Account?.connected
+    ? mt5Account.tradeAllowed
+      ? mt5Account.tradeMode === 'real'
+        ? '#089981'
+        : '#0EA5E9'
       : '#F59E0B'
     : '#787B86';
 
@@ -385,8 +519,8 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
               type="button"
               className="flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors"
               style={{
-                backgroundColor: !isBinance ? 'var(--tv-bg-panel)' : 'transparent',
-                color: !isBinance ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
+                backgroundColor: !isBinance && !isMt5 ? 'var(--tv-bg-panel)' : 'transparent',
+                color: !isBinance && !isMt5 ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
               }}
               onClick={() => {
                 setTradingBroker('paper');
@@ -398,6 +532,7 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
               Paper
             </button>
             {isAdmin && (
+            <>
             <button
               type="button"
               className="flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors"
@@ -431,6 +566,41 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              className="flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors"
+              style={{
+                backgroundColor: isMt5 ? 'var(--tv-bg-panel)' : 'transparent',
+                color: isMt5 ? 'var(--tv-text-bright)' : 'var(--tv-text-secondary)',
+              }}
+              onClick={() => {
+                setTradingBroker('mt5');
+                if (!bottomPanelOpen) setBottomPanelOpen(true);
+                void refreshMt5Account({
+                  includeHistory: bottomPanelTab === 'history',
+                  force: true,
+                });
+              }}
+              data-testid="broker-tab-mt5"
+            >
+              <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: mt5DotColor }} />
+              MT5
+              {mt5Account?.connected && (
+                <span
+                  className="rounded px-1 text-[9px] font-bold uppercase"
+                  style={{
+                    backgroundColor:
+                      mt5Account.tradeMode === 'real'
+                        ? 'rgba(8,153,129,0.2)'
+                        : 'rgba(14,165,233,0.2)',
+                    color: mt5Account.tradeMode === 'real' ? '#089981' : '#0EA5E9',
+                  }}
+                >
+                  {mt5Account.tradeMode === 'real' ? 'LIVE' : 'DEMO'}
+                </span>
+              )}
+            </button>
+            </>
             )}
           </div>
 
@@ -464,7 +634,7 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
         <div className="flex shrink-0 items-center gap-3 text-[12.5px] tabular-nums">
           <div className="hidden items-center gap-1 sm:flex">
             <span style={{ color: 'var(--tv-text-secondary)' }}>
-              {isBinance ? 'Avail' : 'Balance'}
+              {isMt5 ? 'Free' : isBinance ? 'Avail' : 'Balance'}
             </span>
             <span className="font-normal" style={{ color: 'var(--tv-text-bright)' }}>
               {formatCurrency(displayAvailable)}
@@ -488,7 +658,7 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
               </span>
             </div>
           )}
-          {!isBinance && (
+          {!isBinance && !isMt5 && (
             <div className="hidden items-center gap-1 lg:flex">
               <span style={{ color: 'var(--tv-text-secondary)' }}>Realized</span>
               <span
@@ -501,7 +671,29 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
             </div>
           )}
           <div className="flex items-center gap-0.5">
-            {isBinance ? (
+            {isMt5 ? (
+              <>
+                <button
+                  className="tv-btn h-[30px] w-[30px] rounded-[6px]"
+                  onClick={() =>
+                    void refreshMt5Account({
+                      force: true,
+                      includeHistory: bottomPanelTab === 'history',
+                    })
+                  }
+                  title="Refresh MT5 account"
+                >
+                  <RefreshCw size={13} className={mt5Loading ? 'animate-spin' : ''} />
+                </button>
+                <button
+                  className="tv-btn h-[30px] w-[30px] rounded-[6px]"
+                  onClick={() => setApiSettingsModalOpen(true)}
+                  title="MT5 Bridge Settings"
+                >
+                  <KeyRound size={13} />
+                </button>
+              </>
+            ) : isBinance ? (
               <>
                 <button
                   className="tv-btn h-[30px] w-[30px] rounded-[6px]"
@@ -611,8 +803,25 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
               </div>
             )}
 
+          {isMt5 && bottomPanelTab !== 'alerts' && mt5Error && (
+            <div
+              className="mx-3 mt-2 rounded px-3 py-1.5 text-[11.5px]"
+              style={{ backgroundColor: 'var(--tv-down-bg)', color: 'var(--tv-down)' }}
+            >
+              MT5 sync error: {mt5Error}
+            </div>
+          )}
+          {isMt5 && bottomPanelTab !== 'alerts' && mt5Account?.connected && !mt5Account.tradeAllowed && (
+            <div
+              className="mx-3 mt-2 rounded px-3 py-1.5 text-[11.5px]"
+              style={{ backgroundColor: 'rgba(245, 158, 11, 0.14)', color: '#F59E0B' }}
+            >
+              MT5 Algo Trading is disabled in terminal. Enable <strong>Algo Trading</strong> in MT5 to place or modify orders.
+            </div>
+          )}
+
           {/* POSITIONS / BALANCES */}
-          {bottomPanelTab === 'positions' && !isBinance && (
+          {bottomPanelTab === 'positions' && !isBinance && !isMt5 && (
             <table className="w-full border-collapse text-left text-[12px] tabular-nums">
               <thead>
                 <tr
@@ -892,8 +1101,108 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
               </table>
             )}
 
+          {bottomPanelTab === 'positions' && isMt5 && (
+            <table className="w-full border-collapse text-left text-[12px] tabular-nums">
+              <thead>
+                <tr
+                  className="sticky top-0 text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--tv-bg-panel)',
+                    color: 'var(--tv-text-secondary)',
+                    borderBottom: '1px solid var(--tv-border)',
+                  }}
+                >
+                  <th className="px-3 py-1.5 font-medium">Ticket</th>
+                  <th className="px-3 py-1.5 font-medium">Symbol</th>
+                  <th className="px-3 py-1.5 font-medium">Side</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Lot</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Entry</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Current</th>
+                  <th className="px-3 py-1.5 text-right font-medium">TP / SL</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Profit</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mt5Positions.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={9}
+                      className="px-3 py-8 text-center"
+                      style={{ color: 'var(--tv-text-muted)' }}
+                    >
+                      No open MT5 positions.
+                    </td>
+                  </tr>
+                ) : (
+                  mt5Positions.map((p) => {
+                    const key = `mt5:${p.ticket}`;
+                    const total = (p.profit || 0) + (p.swap || 0);
+                    return (
+                      <tr
+                        key={key}
+                        className="hover:bg-[var(--tv-bg-hover)]"
+                        style={{ borderBottom: '1px solid var(--tv-border)' }}
+                      >
+                        <td className="px-3 py-1.5 text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                          #{p.ticket}
+                        </td>
+                        <td
+                          className="cursor-pointer px-3 py-1.5 font-semibold hover:underline"
+                          style={{ color: 'var(--tv-text-bright)' }}
+                          onClick={() => setActiveSymbol(p.canonicalSymbol || p.symbol)}
+                        >
+                          {p.symbol}
+                        </td>
+                        <td className="px-3 py-1.5">
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[10.5px] font-semibold uppercase"
+                            style={{
+                              backgroundColor: p.side === 'buy' ? 'var(--tv-up-bg)' : 'var(--tv-down-bg)',
+                              color: p.side === 'buy' ? 'var(--tv-up)' : 'var(--tv-down)',
+                            }}
+                          >
+                            {p.side === 'buy' ? 'Long' : 'Short'}
+                          </span>
+                        </td>
+                        <td className="px-3 py-1.5 text-right">{p.volume}</td>
+                        <td className="px-3 py-1.5 text-right">{formatPrice(p.entryPrice, p.canonicalSymbol || p.symbol)}</td>
+                        <td className="px-3 py-1.5 text-right">{formatPrice(p.currentPrice, p.canonicalSymbol || p.symbol)}</td>
+                        <td className="px-3 py-1.5 text-right text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                          {p.tp > 0 ? formatPrice(p.tp, p.canonicalSymbol || p.symbol) : '—'} /{' '}
+                          {p.sl > 0 ? formatPrice(p.sl, p.canonicalSymbol || p.symbol) : '—'}
+                        </td>
+                        <td
+                          className="px-3 py-1.5 text-right font-semibold"
+                          style={{ color: total >= 0 ? 'var(--tv-up)' : 'var(--tv-down)' }}
+                        >
+                          {total >= 0 ? '+' : ''}
+                          {formatCurrency(total)}
+                        </td>
+                        <td className="px-3 py-1.5 text-right">
+                          <button
+                            disabled={closingKey === key}
+                            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--tv-down-bg)] disabled:opacity-50"
+                            style={{
+                              color: 'var(--tv-down)',
+                              border: '1px solid var(--tv-down)',
+                            }}
+                            onClick={() => void handleCloseMt5Pos(p.ticket, p.symbol)}
+                          >
+                            {closingKey === key ? <Loader2 size={11} className="animate-spin" /> : <X size={11} />}
+                            Close
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          )}
+
           {/* ORDERS */}
-          {bottomPanelTab === 'orders' && !isBinance && (
+          {bottomPanelTab === 'orders' && !isBinance && !isMt5 && (
             <table className="w-full border-collapse text-left text-[12px] tabular-nums">
               <thead>
                 <tr
@@ -1092,8 +1401,91 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
             </table>
           )}
 
+          {bottomPanelTab === 'orders' && isMt5 && (
+            <table className="w-full border-collapse text-left text-[12px] tabular-nums">
+              <thead>
+                <tr
+                  className="sticky top-0 text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--tv-bg-panel)',
+                    color: 'var(--tv-text-secondary)',
+                    borderBottom: '1px solid var(--tv-border)',
+                  }}
+                >
+                  <th className="px-3 py-1.5 font-medium">Ticket</th>
+                  <th className="px-3 py-1.5 font-medium">Symbol</th>
+                  <th className="px-3 py-1.5 font-medium">Type</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Lot</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Price</th>
+                  <th className="px-3 py-1.5 text-right font-medium">TP / SL</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mt5Orders.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="px-3 py-8 text-center"
+                      style={{ color: 'var(--tv-text-muted)' }}
+                    >
+                      No open MT5 pending orders.
+                    </td>
+                  </tr>
+                ) : (
+                  mt5Orders.map((o) => {
+                    const key = `mt5-ord:${o.ticket}`;
+                    return (
+                      <tr
+                        key={key}
+                        className="hover:bg-[var(--tv-bg-hover)]"
+                        style={{ borderBottom: '1px solid var(--tv-border)' }}
+                      >
+                        <td className="px-3 py-1.5 text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                          #{o.ticket}
+                        </td>
+                        <td
+                          className="cursor-pointer px-3 py-1.5 font-semibold hover:underline"
+                          style={{ color: 'var(--tv-text-bright)' }}
+                          onClick={() => setActiveSymbol(o.canonicalSymbol || o.symbol)}
+                        >
+                          {o.symbol}
+                        </td>
+                        <td
+                          className="px-3 py-1.5 text-[11px] font-semibold uppercase"
+                          style={{ color: o.side === 'buy' ? 'var(--tv-up)' : 'var(--tv-down)' }}
+                        >
+                          {o.type.replace('_', ' ')}
+                        </td>
+                        <td className="px-3 py-1.5 text-right">{o.volume}</td>
+                        <td className="px-3 py-1.5 text-right">{formatPrice(o.price, o.canonicalSymbol || o.symbol)}</td>
+                        <td className="px-3 py-1.5 text-right text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                          {o.tp > 0 ? formatPrice(o.tp, o.canonicalSymbol || o.symbol) : '—'} /{' '}
+                          {o.sl > 0 ? formatPrice(o.sl, o.canonicalSymbol || o.symbol) : '—'}
+                        </td>
+                        <td className="px-3 py-1.5 text-right">
+                          <button
+                            disabled={cancelingKey === key}
+                            className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--tv-bg-elevated)] disabled:opacity-50"
+                            style={{
+                              color: 'var(--tv-text-secondary)',
+                              border: '1px solid var(--tv-border-strong)',
+                            }}
+                            onClick={() => void handleCancelMt5Order(o.ticket, o.symbol)}
+                          >
+                            {cancelingKey === key ? '...' : 'Cancel'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          )}
+
           {/* HISTORY */}
-          {bottomPanelTab === 'history' && !isBinance && (
+          {bottomPanelTab === 'history' && !isBinance && !isMt5 && (
             <table className="w-full border-collapse text-left text-[12px] tabular-nums">
               <thead>
                 <tr
@@ -1232,6 +1624,80 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
                       </td>
                     </tr>
                   ))
+                )}
+              </tbody>
+            </table>
+          )}
+
+          {bottomPanelTab === 'history' && isMt5 && (
+            <table className="w-full border-collapse text-left text-[12px] tabular-nums">
+              <thead>
+                <tr
+                  className="sticky top-0 text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--tv-bg-panel)',
+                    color: 'var(--tv-text-secondary)',
+                    borderBottom: '1px solid var(--tv-border)',
+                  }}
+                >
+                  <th className="px-3 py-1.5 font-medium">Deal</th>
+                  <th className="px-3 py-1.5 font-medium">Symbol</th>
+                  <th className="px-3 py-1.5 font-medium">Side</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Lot</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Price</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Swap / Comm</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Profit</th>
+                  <th className="px-3 py-1.5 text-right font-medium">Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                {mt5Deals.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={8}
+                      className="px-3 py-8 text-center"
+                      style={{ color: 'var(--tv-text-muted)' }}
+                    >
+                      No recent MT5 closed deals.
+                    </td>
+                  </tr>
+                ) : (
+                  mt5Deals.map((d) => {
+                    const net = (d.profit || 0) + (d.swap || 0) + (d.commission || 0);
+                    return (
+                      <tr
+                        key={d.ticket}
+                        className="hover:bg-[var(--tv-bg-hover)]"
+                        style={{ borderBottom: '1px solid var(--tv-border)' }}
+                      >
+                        <td className="px-3 py-1.5 text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                          #{d.ticket}
+                        </td>
+                        <td className="px-3 py-1.5 font-semibold">{d.symbol}</td>
+                        <td
+                          className="px-3 py-1.5 font-semibold uppercase"
+                          style={{ color: d.side === 'buy' ? 'var(--tv-up)' : 'var(--tv-down)' }}
+                        >
+                          {d.side}
+                        </td>
+                        <td className="px-3 py-1.5 text-right">{d.volume}</td>
+                        <td className="px-3 py-1.5 text-right">{formatPrice(d.price, d.canonicalSymbol || d.symbol)}</td>
+                        <td className="px-3 py-1.5 text-right text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                          {d.swap.toFixed(2)} / {d.commission.toFixed(2)}
+                        </td>
+                        <td
+                          className="px-3 py-1.5 text-right font-semibold"
+                          style={{ color: net >= 0 ? 'var(--tv-up)' : 'var(--tv-down)' }}
+                        >
+                          {net >= 0 ? '+' : ''}
+                          {formatCurrency(net)}
+                        </td>
+                        <td className="px-3 py-1.5 text-right text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                          {new Date(d.timeMs).toLocaleTimeString()}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

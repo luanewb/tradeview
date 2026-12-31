@@ -17,6 +17,7 @@ import {
   getTpWorkingType,
   setBinancePositionTpSl,
 } from '../../services/binanceTrade';
+import { resolveEffectiveBrokerForSymbol, setMt5PositionTpSl } from '../../services/mt5Trade';
 import { useTradeStore } from '../../store/useTradeStore';
 import type {
   Candle,
@@ -1116,13 +1117,38 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
           const committedPrice = lastLinkedTpSlPrice;
           const kind: 'tp' | 'sl' = handleIdx === 1 ? 'tp' : 'sl';
           const st = useTradeStore.getState();
-          if (!linkedPositionId.startsWith('binance:')) {
+          if (!linkedPositionId.startsWith('binance:') && !linkedPositionId.startsWith('mt5:')) {
             st.updatePositionTpSl(
               linkedPositionId,
               kind === 'tp'
                 ? { takeProfit: committedPrice }
                 : { stopLoss: committedPrice, breakevenOnSl: st.positionOrderSettings.breakevenOnSl }
             );
+          } else if (linkedPositionId.startsWith('mt5:') && st.isAdminSession) {
+            const ticket = Number(linkedPositionId.slice(4));
+            if (Number.isFinite(ticket) && ticket > 0) {
+              const mt5Pos = st.mt5Account?.positions.find((p) => p.ticket === ticket);
+              void setMt5PositionTpSl({
+                ticket,
+                kind,
+                price: committedPrice,
+              })
+                .then(() => {
+                  st.pushNotification(
+                    `MT5 ${kind.toUpperCase()} updated · ${mt5Pos?.symbol ?? `#${ticket}`}`,
+                    `${committedPrice}`,
+                    'order'
+                  );
+                  void st.refreshMt5Account({ force: true });
+                })
+                .catch((err) => {
+                  st.pushNotification(
+                    `Failed to update MT5 ${kind.toUpperCase()}`,
+                    err instanceof Error ? err.message : 'Request failed',
+                    'info'
+                  );
+                });
+            }
           } else if (st.isAdminSession) {
             const parts = linkedPositionId.split(':');
             const bnSymbol = parts[1];
@@ -1984,9 +2010,24 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
         const isLongPos = ctxDrawing.tool === 'long_position';
         const sideLabel = isLongPos ? 'LONG' : 'SHORT';
         const sideColor = isLongPos ? 'var(--tv-up)' : 'var(--tv-down)';
+        const stSnap = useTradeStore.getState();
+        const effBroker = resolveEffectiveBrokerForSymbol({
+          symbol: ctxDrawing.symbol,
+          preferredBroker: stSnap.positionOrderSettings.broker,
+          isAdmin: stSnap.isAdminSession,
+          mt5TradingEnabled: stSnap.mt5TradingEnabled,
+        });
+        const brokerBadge =
+          effBroker === 'mt5'
+            ? stSnap.mt5Account?.tradeMode === 'real'
+              ? 'MT5 LIVE'
+              : 'MT5 DEMO'
+            : effBroker === 'binance'
+            ? 'Binance'
+            : 'Paper';
         return (
           <div
-            className="pointer-events-auto fixed z-50 w-[216px] rounded-lg py-1 text-[12.5px]"
+            className="pointer-events-auto fixed z-50 w-[236px] rounded-lg py-1 text-[12.5px]"
             style={{
               left: `${posContextMenu.x}px`,
               top: `${posContextMenu.y}px`,
@@ -2002,28 +2043,52 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
           >
             <button
               type="button"
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-medium hover:bg-[var(--tv-bg-hover)]"
+              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left font-medium hover:bg-[var(--tv-bg-hover)]"
               onClick={() => {
                 setPosContextMenu(null);
                 void executePositionDrawingOrder(ctxDrawing, 'limit');
               }}
             >
-              <Send size={13} style={{ color: sideColor }} />
-              <span>
-                Send Limit <strong style={{ color: sideColor }}>{sideLabel}</strong>
+              <span className="flex items-center gap-2">
+                <Send size={13} style={{ color: sideColor }} />
+                <span>
+                  Send Limit <strong style={{ color: sideColor }}>{sideLabel}</strong>
+                </span>
+              </span>
+              <span
+                className="rounded px-1.5 py-[1px] text-[9px] font-semibold uppercase"
+                style={{
+                  backgroundColor: 'var(--tv-bg-panel)',
+                  color: 'var(--tv-text-secondary)',
+                  border: '1px solid var(--tv-border)',
+                }}
+              >
+                {brokerBadge}
               </span>
             </button>
             <button
               type="button"
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left font-medium hover:bg-[var(--tv-bg-hover)]"
+              className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left font-medium hover:bg-[var(--tv-bg-hover)]"
               onClick={() => {
                 setPosContextMenu(null);
                 void executePositionDrawingOrder(ctxDrawing, 'market');
               }}
             >
-              <Zap size={13} style={{ color: sideColor }} />
-              <span>
-                Send Market <strong style={{ color: sideColor }}>{sideLabel}</strong>
+              <span className="flex items-center gap-2">
+                <Zap size={13} style={{ color: sideColor }} />
+                <span>
+                  Send Market <strong style={{ color: sideColor }}>{sideLabel}</strong>
+                </span>
+              </span>
+              <span
+                className="rounded px-1.5 py-[1px] text-[9px] font-semibold uppercase"
+                style={{
+                  backgroundColor: 'var(--tv-bg-panel)',
+                  color: 'var(--tv-text-secondary)',
+                  border: '1px solid var(--tv-border)',
+                }}
+              >
+                {brokerBadge}
               </span>
             </button>
             <button

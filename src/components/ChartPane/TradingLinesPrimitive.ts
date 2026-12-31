@@ -23,11 +23,12 @@ export type TradingLineKind = 'position' | 'limit' | 'tp' | 'sl';
 export interface TradingLineItem {
   id: string;
   kind: TradingLineKind;
-  broker: 'paper' | 'binance';
+  broker: 'paper' | 'binance' | 'mt5';
   symbol: string;
   side: OrderSide;
   price: number;
   qty: number;
+  ticket?: number;
   entryPrice?: number; // for position tp/sl pnl calculation
   leverage?: number;
   positionSide?: string;

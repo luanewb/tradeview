@@ -48,6 +48,11 @@ import {
 import { getSymbolInfo } from '../../constants/markets';
 import { evaluateAndExecuteAutoTradeBots } from '../../services/autoTradeEngine';
 import { placeBinanceOrder, resolveBinanceTradingSymbol } from '../../services/binanceTrade';
+import {
+  placeMt5Order,
+  resolveEffectiveBrokerForSymbol,
+  resolveMt5TradingSymbol,
+} from '../../services/mt5Trade';
 import { playChime } from '../../utils/sound';
 import { SymbolLogo } from '../Common/SymbolLogo';
 import { BUILTIN_24H_VOLUME_PINE_CODE } from '../../constants/pineTemplates';
@@ -813,6 +818,9 @@ export const ChartPane = React.memo(
       positionOrderSettings,
       binanceConfig,
       refreshBinanceAccount,
+      mt5TradingEnabled,
+      mt5Account,
+      refreshMt5Account,
       setApiSettingsModalOpen,
       pushNotification,
       setDemoMode,
@@ -845,6 +853,9 @@ export const ChartPane = React.memo(
         positionOrderSettings: s.positionOrderSettings,
         binanceConfig: s.binanceConfig,
         refreshBinanceAccount: s.refreshBinanceAccount,
+        mt5TradingEnabled: s.mt5TradingEnabled,
+        mt5Account: s.mt5Account,
+        refreshMt5Account: s.refreshMt5Account,
         setApiSettingsModalOpen: s.setApiSettingsModalOpen,
         pushNotification: s.pushNotification,
         setDemoMode: s.setDemoMode,
@@ -7218,9 +7229,48 @@ export const ChartPane = React.memo(
 
             {/* Instant Buy/Sell Buttons (TradingView outlined style) */}
             {showBuySellButtons && livePrice > 0 && (() => {
-              const isBinanceBroker = isAdmin && tradingBroker === 'binance';
+              const effBroker = resolveEffectiveBrokerForSymbol({
+                symbol: pane.symbol,
+                preferredBroker: tradingBroker,
+                isAdmin,
+                mt5TradingEnabled,
+              });
+              const isBinanceBroker = effBroker === 'binance';
+              const isMt5Broker = effBroker === 'mt5';
               const runQuickMarket = (side: 'buy' | 'sell') => {
                 const qty = Number(quickQty) || 0.01;
+                if (isMt5Broker) {
+                  const mt5Res = resolveMt5TradingSymbol(pane.symbol);
+                  if (!mt5Res.supported) {
+                    pushNotification('Symbol not supported on MT5', mt5Res.reason, 'info');
+                    return;
+                  }
+                  void placeMt5Order({
+                    symbol: pane.symbol,
+                    side,
+                    type: 'market',
+                    volume: qty,
+                    comment: 'TV-Quick',
+                  })
+                    .then((res) => {
+                      playChime('order');
+                      const modeTag = mt5Account?.tradeMode === 'real' ? 'LIVE' : 'DEMO';
+                      pushNotification(
+                        `MT5 ${modeTag} ${side.toUpperCase()} · ${res.mt5Symbol}`,
+                        `${res.volume} lot @ ${formatPrice(res.price, pane.symbol)}`,
+                        'order'
+                      );
+                      void refreshMt5Account({ force: true });
+                    })
+                    .catch((err) => {
+                      pushNotification(
+                        'MT5 order failed',
+                        err instanceof Error ? err.message : 'Request failed',
+                        'info'
+                      );
+                    });
+                  return;
+                }
                 if (!isBinanceBroker) {
                   placeOrder({
                     symbol: pane.symbol,
@@ -7287,7 +7337,13 @@ export const ChartPane = React.memo(
                     e.stopPropagation();
                     runQuickMarket('sell');
                   }}
-                  title={isBinanceBroker ? 'Quick Binance Market Sell' : 'Quick Market Sell'}
+                  title={
+                    isMt5Broker
+                      ? 'Quick MT5 Market Sell (lot)'
+                      : isBinanceBroker
+                      ? 'Quick Binance Market Sell'
+                      : 'Quick Market Sell'
+                  }
                   data-testid="quick-sell-btn"
                 >
                   <span
@@ -7329,7 +7385,13 @@ export const ChartPane = React.memo(
                     e.stopPropagation();
                     runQuickMarket('buy');
                   }}
-                  title={isBinanceBroker ? 'Quick Binance Market Buy' : 'Quick Market Buy'}
+                  title={
+                    isMt5Broker
+                      ? 'Quick MT5 Market Buy (lot)'
+                      : isBinanceBroker
+                      ? 'Quick Binance Market Buy'
+                      : 'Quick Market Buy'
+                  }
                   data-testid="quick-buy-btn"
                 >
                   <span

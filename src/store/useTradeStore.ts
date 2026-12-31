@@ -35,6 +35,11 @@ import {
   fetchBinanceConfig,
   isSlOnLossSide,
 } from '../services/binanceTrade';
+import {
+  fetchMt5Account,
+  isMt5TradingEnabled,
+  setMt5TradingEnabled as persistMt5TradingEnabled,
+} from '../services/mt5Trade';
 import type {
   AlertLogEntry,
   AlertLogSortKey,
@@ -48,6 +53,7 @@ import type {
   AutoTradeModalDefaults,
   BinanceAccountSnapshot,
   BinanceConfigStatus,
+  Mt5AccountSnapshot,
   BottomPanelTab,
   Candle,
   ChartPaneConfig,
@@ -1060,7 +1066,7 @@ interface TradeStore {
   pineDraftName: string;
   pineDraftCode: string;
 
-  // Paper & Binance Trading
+  // Paper, Binance & MT5 Trading
   isAdminSession: boolean;
   tradingBroker: TradingBroker;
   positionOrderSettings: PositionOrderSettings;
@@ -1069,6 +1075,10 @@ interface TradeStore {
   binanceLoading: boolean;
   binanceError: string | null;
   binanceRateLimitedUntil: number | null;
+  mt5TradingEnabled: boolean;
+  mt5Account: Mt5AccountSnapshot | null;
+  mt5Loading: boolean;
+  mt5Error: string | null;
   balance: number;
   realizedPnl: number;
   positions: PaperPosition[];
@@ -1310,6 +1320,13 @@ interface TradeStore {
     symbol?: string,
     options?: { includeTrades?: boolean; force?: boolean }
   ) => Promise<BinanceAccountSnapshot | null>;
+  setMt5TradingEnabled: (enabled: boolean) => void;
+  refreshMt5Account: (options?: {
+    includeHistory?: boolean;
+    days?: number;
+    force?: boolean;
+  }) => Promise<Mt5AccountSnapshot | null>;
+  unlinkClosedMt5PositionDrawings: (symbol: string, activePositionKeys: string[]) => void;
   placeOrder: (params: {
     symbol: string;
     side: OrderSide;
@@ -1825,7 +1842,10 @@ function normalizePersistedSnapshot(
     : [];
   merged.highlightedAlertLogIds = [];
   merged.editingDrawingInitialTab = null;
-  merged.tradingBroker = persisted.tradingBroker === 'binance' ? 'binance' : 'paper';
+  merged.tradingBroker =
+    persisted.tradingBroker === 'binance' || persisted.tradingBroker === 'mt5'
+      ? persisted.tradingBroker
+      : 'paper';
   merged.positionOrderSettings =
     persisted.positionOrderSettings &&
     typeof persisted.positionOrderSettings === 'object' &&
@@ -2017,6 +2037,10 @@ export const useTradeStore = create<TradeStore>()(
       binanceLoading: false,
       binanceError: null,
       binanceRateLimitedUntil: null,
+      mt5TradingEnabled: isMt5TradingEnabled(),
+      mt5Account: null,
+      mt5Loading: false,
+      mt5Error: null,
       balance: INITIAL_BALANCE,
       realizedPnl: 0,
       positions: [],
@@ -4806,7 +4830,7 @@ export const useTradeStore = create<TradeStore>()(
           isAdminSession: false,
           tradingBroker: 'paper',
           positionOrderSettings:
-            s.positionOrderSettings.broker === 'binance'
+            s.positionOrderSettings.broker === 'binance' || s.positionOrderSettings.broker === 'mt5'
               ? { ...s.positionOrderSettings, broker: 'paper' }
               : s.positionOrderSettings,
           binanceConfig: null,
@@ -4814,11 +4838,14 @@ export const useTradeStore = create<TradeStore>()(
           binanceLoading: false,
           binanceError: null,
           binanceRateLimitedUntil: null,
+          mt5Account: null,
+          mt5Loading: false,
+          mt5Error: null,
         }));
       },
       setTradingBroker: (tradingBroker) =>
         set((s) => ({
-          tradingBroker: !s.isAdminSession && tradingBroker === 'binance' ? 'paper' : tradingBroker,
+          tradingBroker: !s.isAdminSession && tradingBroker !== 'paper' ? 'paper' : tradingBroker,
         })),
       setPositionOrderSettings: (patch) =>
         set((s) => {
@@ -4828,11 +4855,47 @@ export const useTradeStore = create<TradeStore>()(
           } else if (patch.workingType !== undefined && patch.slWorkingType === undefined) {
             next.slWorkingType = patch.workingType;
           }
-          if (!s.isAdminSession && next.broker === 'binance') {
+          if (!s.isAdminSession && next.broker !== 'paper') {
             next.broker = 'paper';
           }
           return { positionOrderSettings: next };
         }),
+      setMt5TradingEnabled: (enabled) => {
+        persistMt5TradingEnabled(enabled);
+        set({
+          mt5TradingEnabled: enabled,
+          ...(enabled ? {} : { mt5Error: null }),
+        });
+      },
+      refreshMt5Account: async (options) => {
+        const state = get();
+        if (!state.isAdminSession) return null;
+        if (state.mt5Loading && !options?.force) return state.mt5Account;
+        set({ mt5Loading: true });
+        try {
+          const snap = await fetchMt5Account({
+            includeHistory: options?.includeHistory,
+            days: options?.days,
+          });
+          const prevDeals = get().mt5Account?.deals ?? [];
+          set({
+            mt5Account: {
+              ...snap,
+              deals: options?.includeHistory ? snap.deals : snap.deals.length > 0 ? snap.deals : prevDeals,
+            },
+            mt5Loading: false,
+            mt5Error: null,
+          });
+          return snap;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Unable to reach MT5 bridge';
+          set({
+            mt5Loading: false,
+            mt5Error: msg,
+          });
+          return null;
+        }
+      },
       setBinanceConfig: (binanceConfig) => set({ binanceConfig }),
       loadBinanceConfig: async () => {
         if (!get().isAdminSession) return null;
@@ -5469,7 +5532,9 @@ export const useTradeStore = create<TradeStore>()(
             : pane?.interval
             ? INTERVAL_SECONDS[pane.interval]
             : 3600;
-        const paperPos = linkedPositionId.startsWith('binance:')
+        const isExternalPos =
+          linkedPositionId.startsWith('binance:') || linkedPositionId.startsWith('mt5:');
+        const paperPos = isExternalPos
           ? undefined
           : state.positions.find((p) => p.id === linkedPositionId);
         const paperFillTime = paperPos
@@ -5519,7 +5584,7 @@ export const useTradeStore = create<TradeStore>()(
                 };
               });
               let paperLinkedChanged = false;
-              const nextPositions = linkedPositionId.startsWith('binance:')
+              const nextPositions = isExternalPos
                 ? s.positions
                 : s.positions.map((p) => {
                     if (p.id === linkedPositionId && p.linkedDrawingId !== existing.id) {
@@ -5559,6 +5624,12 @@ export const useTradeStore = create<TradeStore>()(
           if (!state.drawings.some((d) => d.id === deterministicId)) {
             newId = deterministicId;
           }
+        } else if (linkedPositionId.startsWith('mt5:')) {
+          const safeKey = linkedPositionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const deterministicId = `drw-pos-mt5-${safeKey}`;
+          if (!state.drawings.some((d) => d.id === deterministicId)) {
+            newId = deterministicId;
+          }
         }
         const drawing: DrawingObject = {
           id: newId,
@@ -5578,7 +5649,7 @@ export const useTradeStore = create<TradeStore>()(
         };
         set((s) => {
           let paperLinkedChanged = false;
-          const nextPositions = linkedPositionId.startsWith('binance:')
+          const nextPositions = isExternalPos
             ? s.positions
             : s.positions.map((p) => {
                 if (p.id === linkedPositionId && p.linkedDrawingId !== newId) {
@@ -5631,6 +5702,40 @@ export const useTradeStore = create<TradeStore>()(
           return withLayoutSync(s, { drawings: nextDrawings });
         });
       },
+      unlinkClosedMt5PositionDrawings: (symbol, activePositionKeys) => {
+        const activeSet = new Set(activePositionKeys);
+        set((s) => {
+          let changed = false;
+          const nextDrawings: DrawingObject[] = [];
+          for (const d of s.drawings) {
+            if (
+              d.symbol === symbol &&
+              d.linkedPositionId &&
+              d.linkedPositionId.startsWith('mt5:') &&
+              !activeSet.has(d.linkedPositionId)
+            ) {
+              changed = true;
+              const entryP = d.points[0]?.price ?? 0;
+              const tpP = d.points[1]?.price ?? entryP;
+              const slP = d.points[2]?.price ?? entryP;
+              const hasTp = Math.abs(tpP - entryP) > 1e-12;
+              const hasSl = Math.abs(slP - entryP) > 1e-12;
+              if (!hasTp && !hasSl) {
+                continue;
+              }
+              nextDrawings.push({
+                ...d,
+                linkedPositionId: undefined,
+                fromFilledOrder: true,
+              });
+            } else {
+              nextDrawings.push(d);
+            }
+          }
+          if (!changed) return s;
+          return withLayoutSync(s, { drawings: nextDrawings });
+        });
+      },
       resetPaperAccount: () => {
         set({
           tradingBroker: 'paper',
@@ -5642,6 +5747,10 @@ export const useTradeStore = create<TradeStore>()(
       binanceLoading: false,
       binanceError: null,
       binanceRateLimitedUntil: null,
+      mt5TradingEnabled: isMt5TradingEnabled(),
+      mt5Account: null,
+      mt5Loading: false,
+      mt5Error: null,
       balance: INITIAL_BALANCE,
           realizedPnl: 0,
           positions: [],
@@ -6107,7 +6216,7 @@ export const useTradeStore = create<TradeStore>()(
         });
         if (!current.isAdminSession) {
           next.tradingBroker = 'paper';
-          if (next.positionOrderSettings.broker === 'binance') {
+          if (next.positionOrderSettings.broker !== 'paper') {
             next.positionOrderSettings = { ...next.positionOrderSettings, broker: 'paper' };
           }
         }
@@ -6434,6 +6543,10 @@ export const useTradeStore = create<TradeStore>()(
       binanceLoading: false,
       binanceError: null,
       binanceRateLimitedUntil: null,
+      mt5TradingEnabled: isMt5TradingEnabled(),
+      mt5Account: null,
+      mt5Loading: false,
+      mt5Error: null,
       balance: INITIAL_BALANCE,
           realizedPnl: 0,
           positions: [],

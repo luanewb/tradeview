@@ -45,6 +45,9 @@ export const ApiSettingsModal: React.FC = () => {
   const refreshBinanceAccount = useTradeStore((s) => s.refreshBinanceAccount);
   const positionOrderSettings = useTradeStore((s) => s.positionOrderSettings);
   const setPositionOrderSettings = useTradeStore((s) => s.setPositionOrderSettings);
+  const mt5TradingEnabledStore = useTradeStore((s) => s.mt5TradingEnabled);
+  const setMt5TradingEnabledStore = useTradeStore((s) => s.setMt5TradingEnabled);
+  const refreshMt5Account = useTradeStore((s) => s.refreshMt5Account);
 
   // Binance Trading API form state
   const [bnMode, setBnMode] = useState<BinanceEnvMode>('testnet');
@@ -75,10 +78,14 @@ export const ApiSettingsModal: React.FC = () => {
   } | null>(null);
 
   const [mt5Enabled, setMt5Enabled] = useState(true);
+  const [mt5TradeEnabled, setMt5TradeEnabled] = useState(true);
   const [mt5Testing, setMt5Testing] = useState(false);
   const [mt5Status, setMt5Status] = useState<{
     ok: boolean;
     message: string;
+    tradeMode?: string | null;
+    tradeAllowed?: boolean;
+    login?: number | null;
   } | null>(null);
 
   const checkMt5 = async () => {
@@ -88,9 +95,14 @@ export const ApiSettingsModal: React.FC = () => {
       if (res.ok) {
         const srv = res.server || 'MT5';
         const cnt = res.symbolCount ?? 0;
+        const modeTxt = res.tradeMode ? ` • ${res.tradeMode.toUpperCase()}` : '';
+        const loginTxt = res.login ? ` #${res.login}` : '';
         setMt5Status({
           ok: true,
-          message: `Connected • ${srv} (${cnt} symbols)`,
+          message: `Connected • ${srv}${loginTxt}${modeTxt} (${cnt} symbols)`,
+          tradeMode: res.tradeMode,
+          tradeAllowed: res.tradeAllowed,
+          login: res.login,
         });
       } else {
         setMt5Status({
@@ -111,6 +123,7 @@ export const ApiSettingsModal: React.FC = () => {
     setTestResult(null);
     setUsingCustom(isAdmin ? hasCustomTwelveDataKey() : false);
     setMt5Enabled(isMt5BridgeEnabled());
+    setMt5TradeEnabled(mt5TradingEnabledStore);
     setMt5Status(null);
     setTgToken(telegramConfig.botToken);
     setTgChatId(telegramConfig.chatId);
@@ -250,8 +263,12 @@ export const ApiSettingsModal: React.FC = () => {
       }
 
       setMt5BridgeEnabled(mt5Enabled);
+      setMt5TradingEnabledStore(mt5Enabled && mt5TradeEnabled);
       if (mt5Enabled) {
         void ensureMt5CatalogLoaded(true);
+        if (mt5TradeEnabled) {
+          void refreshMt5Account({ force: true });
+        }
       }
       setTwelveDataApiKey(apiKey);
     }
@@ -644,6 +661,33 @@ export const ApiSettingsModal: React.FC = () => {
                 Binance.
               </span>
             </label>
+
+            <label className="flex cursor-pointer items-start gap-2 text-[12px]" style={{ color: 'var(--tv-text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={mt5TradeEnabled}
+                disabled={!mt5Enabled}
+                onChange={(e) => setMt5TradeEnabled(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-[#0EA5E9]"
+                data-testid="mt5-trading-enabled-checkbox"
+              />
+              <span>
+                Allow <strong style={{ color: 'var(--tv-text-bright)' }}>MT5 Order Execution</strong>{' '}
+                from Chart, Long/Short Position &amp; Auto-Trade (strict Limit direction; runs alongside Binance Live).
+              </span>
+            </label>
+
+            {mt5Status?.ok && mt5Status.tradeAllowed === false && (
+              <div
+                className="flex items-center gap-2 rounded px-2.5 py-1.5 text-[11.5px]"
+                style={{ backgroundColor: 'rgba(245, 158, 11, 0.14)', color: '#F59E0B' }}
+              >
+                <AlertTriangle size={13} className="shrink-0" />
+                <span>
+                  MT5 <strong>Algo Trading</strong> is OFF. Turn it on in MetaTrader 5 terminal to allow sending orders.
+                </span>
+              </div>
+            )}
           </div>
 
           <p className="text-[12.5px] leading-relaxed" style={{ color: 'var(--tv-text-secondary)' }}>
