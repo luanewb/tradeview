@@ -40,6 +40,8 @@ import {
   computeDrawingAlertBadges,
   computeVolumeProfile,
   extendLine,
+  findFirstCandleAtOrAfter,
+  findLastCandleAtOrBefore,
   formatDuration,
   getContrastTextColor,
   getHandlePositions,
@@ -443,7 +445,7 @@ class DrawingPriceAxisView implements ISeriesPrimitiveAxisView {
     this._getChart = getChart;
   }
 
-  update(): void {
+  update(paneHeight?: number): void {
     const series = this._getSeries();
     const chart = this._getChart();
     if (!series || !chart) {
@@ -453,11 +455,11 @@ class DrawingPriceAxisView implements ISeriesPrimitiveAxisView {
     }
     try {
       const y = series.priceToCoordinate(this._item.price);
-      const paneHeight = chart.paneSize(0).height;
+      const h = paneHeight !== undefined ? paneHeight : chart.paneSize(0).height;
       if (
         y === null ||
         !Number.isFinite(y) ||
-        (paneHeight > 0 && (y < -20 || y > paneHeight + 20))
+        (h > 0 && (y < -20 || y > h + 20))
       ) {
         this._visible = false;
         this._coordinate = -10000;
@@ -696,6 +698,9 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   private readonly _crosshairTimeView: CrosshairTimeAxisView;
   private readonly _timeAxisViewsArray: readonly ISeriesPrimitiveAxisView[];
   private _axisSig = '';
+  private _hasVolumeProfileAxis = false;
+  private _lastVpCandleSig = '';
+  private _crosshairWasVisible = false;
   private _hoveredDrawingId: string | null = null;
   private _hoveredAlertId: string | null = null;
   private _draggingDrawingId: string | null = null;
@@ -814,17 +819,65 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     this._requestUpdate?.();
   }
 
+  setDrawHoverState(
+    cursorPt: DrawingPoint | null,
+    snapPt: DrawingPoint | null,
+    draft?: DrawingObject | null
+  ): void {
+    const prevCursor = this._state.drawingCursorPoint;
+    const prevSnap = this._state.magnetSnapPoint;
+    const sameCursor =
+      prevCursor === cursorPt ||
+      Boolean(prevCursor && cursorPt && prevCursor.time === cursorPt.time && prevCursor.price === cursorPt.price);
+    const sameSnap =
+      prevSnap === snapPt ||
+      Boolean(prevSnap && snapPt && prevSnap.time === snapPt.time && prevSnap.price === snapPt.price);
+    const updateDraft = draft !== undefined;
+    if (sameCursor && sameSnap && !updateDraft) return;
+    this._state = {
+      ...this._state,
+      drawingCursorPoint: cursorPt,
+      magnetSnapPoint: snapPt,
+      ...(updateDraft ? { draft } : {}),
+    };
+    this._crosshairPriceView.update();
+    this._crosshairTimeView.update();
+    this._crosshairWasVisible = this._crosshairPriceView.visible() || this._crosshairTimeView.visible();
+    this._requestUpdate?.();
+  }
+
   requestUpdate(): void {
     this._requestUpdate?.();
   }
 
   updateAllViews(): void {
-    this._syncAxisViews(false);
-    for (const view of this._axisViews) {
-      view.update();
+    if (this._hasVolumeProfileAxis) {
+      const candles = this._state.getCandles();
+      const n = candles.length;
+      const last = n > 0 ? candles[n - 1] : null;
+      const sig = last ? `${n}:${last.time}:${last.high}:${last.low}:${last.volume}` : '0';
+      if (sig !== this._lastVpCandleSig) {
+        this._lastVpCandleSig = sig;
+        this._syncAxisViews(false);
+      }
     }
-    this._crosshairPriceView.update();
-    this._crosshairTimeView.update();
+    if (this._axisViews.length > 0 && this._chart) {
+      let paneHeight = 0;
+      try {
+        paneHeight = this._chart.paneSize(0).height;
+      } catch {
+        paneHeight = 0;
+      }
+      for (const view of this._axisViews) {
+        view.update(paneHeight);
+      }
+    }
+    if (this._state.activeTool !== 'cursor' || this._crosshairWasVisible) {
+      this._crosshairPriceView.update();
+      this._crosshairTimeView.update();
+      this._crosshairWasVisible =
+        this._crosshairPriceView.visible() || this._crosshairTimeView.visible();
+    }
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
@@ -905,6 +958,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   private _syncAxisViews(force: boolean): void {
     const st = this._state;
     const items: DrawingPriceLabelItem[] = [];
+    let hasVp = false;
     if (!st.hideDrawings) {
       const candles = st.getCandles();
       for (const rawD of st.drawings) {
@@ -957,6 +1011,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
           d.vpShowPoc !== false &&
           d.points.length >= 2
         ) {
+          hasVp = true;
           const vp = computeVolumeProfile(
             candles,
             d.points[0].time,
@@ -974,7 +1029,14 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
           }
         }
       }
+      if (hasVp) {
+        const last = candles.length > 0 ? candles[candles.length - 1] : null;
+        this._lastVpCandleSig = last
+          ? `${candles.length}:${last.time}:${last.high}:${last.low}:${last.volume}`
+          : '0';
+      }
     }
+    this._hasVolumeProfileAxis = hasVp;
 
     const sig = items.map((i) => `${i.id}|${i.price}|${i.color}|${i.opacity}`).join(';');
     if (!force && sig === this._axisSig) return;
@@ -1306,6 +1368,14 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
         drawOnLineText,
         getOnLineTextCutout: (c, drw, xs, xe, yl) =>
           computeOnLineTextLayout(c, drw, xs, xe, yl)?.cutoutRect ?? null,
+        prepareOnLineText: (c, drw, xs, xe, yl) => {
+          const layout = computeOnLineTextLayout(c, drw, xs, xe, yl);
+          if (!layout) return null;
+          return {
+            cutoutRect: layout.cutoutRect,
+            render: () => renderOnLineTextLayout(c, drw, layout),
+          };
+        },
       });
       return;
     }
@@ -1887,11 +1957,11 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
         const tLo = Math.min(d.points[0].time, d.points[1].time);
         const tHi = Math.max(d.points[0].time, d.points[1].time);
         let totalVol = 0;
-        for (let i = 0; i < candles.length; i++) {
-          const c = candles[i];
-          if (c.time >= tLo && c.time <= tHi) {
-            totalVol += c.volume > 0 ? c.volume : 0;
-          }
+        const firstIdx = findFirstCandleAtOrAfter(candles, tLo);
+        const lastIdx = findLastCandleAtOrBefore(candles, tHi);
+        for (let i = firstIdx; i <= lastIdx; i++) {
+          const vol = candles[i].volume;
+          if (vol > 0) totalVol += vol;
         }
         const barCount = Math.round((tHi - tLo) / stepSec);
         const dur = formatDuration(tHi - tLo);

@@ -1157,6 +1157,9 @@ const klineRamCache = new Map<string, CachedKlinesEntry>();
 const diskReadInflight = new Map<string, Promise<CachedKlinesEntry | null>>();
 const diskWriteTimers = new Map<string, number>();
 const diskWriteReplaceFlags = new Map<string, boolean>();
+const diskWriteFullFlags = new Map<string, boolean>();
+const diskWritePendingBars = new Map<string, Map<number, Candle>>();
+const knownOnDiskKeys = new Set<string>();
 const inflightKlines = new Map<string, Promise<FetchKlinesResult>>();
 const inflightDeltaSync = new Map<string, Promise<FetchKlinesResult | null>>();
 
@@ -1469,6 +1472,9 @@ function clearNonBinanceKlineCache(): void {
   for (const key of keysToDelete) {
     klineRamCache.delete(key);
     diskWriteReplaceFlags.delete(key);
+    diskWriteFullFlags.delete(key);
+    diskWritePendingBars.delete(key);
+    knownOnDiskKeys.delete(key);
     const t = diskWriteTimers.get(key);
     if (t !== undefined) {
       window.clearTimeout(t);
@@ -1493,7 +1499,8 @@ export function getCachedKlines(symbol: string, interval: Interval): CachedKline
 function scheduleDiskCacheWrite(
   entry: CachedKlinesEntry,
   immediate = false,
-  replace = false
+  replace = false,
+  deltaBar?: Candle
 ): void {
   if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
   if (!entry.candles || entry.candles.length === 0) return;
@@ -1502,6 +1509,16 @@ function scheduleDiskCacheWrite(
 
   if (replace) {
     diskWriteReplaceFlags.set(key, true);
+    diskWriteFullFlags.set(key, true);
+  } else if (deltaBar) {
+    let pending = diskWritePendingBars.get(key);
+    if (!pending) {
+      pending = new Map<number, Candle>();
+      diskWritePendingBars.set(key, pending);
+    }
+    pending.set(deltaBar.time, deltaBar);
+  } else {
+    diskWriteFullFlags.set(key, true);
   }
 
   const prevTimer = diskWriteTimers.get(key);
@@ -1514,8 +1531,19 @@ function scheduleDiskCacheWrite(
     diskWriteTimers.delete(key);
     const shouldReplace = Boolean(diskWriteReplaceFlags.get(key));
     diskWriteReplaceFlags.delete(key);
+    const shouldSendFull =
+      shouldReplace || Boolean(diskWriteFullFlags.get(key)) || !knownOnDiskKeys.has(key);
+    diskWriteFullFlags.delete(key);
+    const pendingBars = diskWritePendingBars.get(key);
+    diskWritePendingBars.delete(key);
+
     const latest = klineRamCache.get(key) ?? entry;
     if (!latest.candles || latest.candles.length === 0) return;
+    const candlesToSend =
+      shouldSendFull || !pendingBars || pendingBars.size === 0
+        ? latest.candles
+        : Array.from(pendingBars.values()).sort((a, b) => a.time - b.time);
+
     void fetch(PRICE_CACHE_API, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1525,11 +1553,30 @@ function scheduleDiskCacheWrite(
         fetchedAt: latest.fetchedAt,
         activeExchange: latest.activeExchange,
         replace: shouldReplace || undefined,
-        candles: latest.candles,
+        candles: candlesToSend,
       }),
-    }).catch(() => {
-      // Ignore disk cache write errors
-    });
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        knownOnDiskKeys.add(key);
+        if (!shouldSendFull) {
+          try {
+            const payload = (await res.json()) as { count?: number };
+            if (
+              typeof payload?.count === 'number' &&
+              payload.count < latest.candles.length
+            ) {
+              knownOnDiskKeys.delete(key);
+              scheduleDiskCacheWrite(latest, false, false);
+            }
+          } catch {
+            // ignore JSON parse issues
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore disk cache write errors
+      });
   }, delayMs);
 
   diskWriteTimers.set(key, timer);
@@ -1564,6 +1611,7 @@ export async function readDiskCachedKlines(
       if (filtered.candles.length === 0) {
         return null;
       }
+      knownOnDiskKeys.add(key);
       const { stored } = setRamCachedKlines(
         {
           symbol: upper,
@@ -1620,7 +1668,7 @@ export function updateCachedKlineBar(
   // Refresh LRU position
   klineRamCache.delete(key);
   klineRamCache.set(key, entry);
-  scheduleDiskCacheWrite(entry, isClosed);
+  scheduleDiskCacheWrite(entry, isClosed, false, candle);
 }
 
 export function mergeHistoricalKlinesToCache(

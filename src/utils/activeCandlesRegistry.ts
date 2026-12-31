@@ -9,9 +9,24 @@ interface SymbolCandleEntry {
 
 type CandleListener = (symbol: string, interval: Interval) => void;
 
+const MAX_REGISTRY_SYMBOLS = 48;
+const MAX_SYMBOL_INTERVAL_ENTRIES = 96;
+
 const registry = new Map<string, SymbolCandleEntry>();
 const bySymbolInterval = new Map<string, SymbolCandleEntry>();
 const listeners = new Set<CandleListener>();
+
+function lruSet<T>(map: Map<string, T>, key: string, value: T, maxSize: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
 
 export function estimateLastBarConfirmed(
   candles: Candle[],
@@ -67,16 +82,27 @@ export function setSymbolCandles(
   }
   const entry: SymbolCandleEntry = { candles, interval, lastBarConfirmed: resolvedConfirmed };
   if (!options?.background || !registry.has(upper)) {
-    registry.set(upper, entry);
+    lruSet(registry, upper, entry, MAX_REGISTRY_SYMBOLS);
   }
-  bySymbolInterval.set(key, entry);
+  lruSet(bySymbolInterval, key, entry, MAX_SYMBOL_INTERVAL_ENTRIES);
   listeners.forEach((fn) => fn(upper, interval));
 }
 
 export function getSymbolCandles(symbol: string, interval?: Interval): SymbolCandleEntry | undefined {
   const upper = symbol.toUpperCase();
   if (interval) {
-    return bySymbolInterval.get(`${upper}:${interval}`);
+    const key = `${upper}:${interval}`;
+    const entry = bySymbolInterval.get(key);
+    if (entry) {
+      bySymbolInterval.delete(key);
+      bySymbolInterval.set(key, entry);
+    }
+    return entry;
   }
-  return registry.get(upper);
+  const entry = registry.get(upper);
+  if (entry) {
+    registry.delete(upper);
+    registry.set(upper, entry);
+  }
+  return entry;
 }

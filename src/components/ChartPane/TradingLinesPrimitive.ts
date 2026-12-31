@@ -130,7 +130,7 @@ class TradingLineAxisView implements ISeriesPrimitiveAxisView {
     this._getChart = getChart;
   }
 
-  update(): void {
+  update(paneHeight?: number): void {
     const series = this._getSeries();
     const chart = this._getChart();
     if (!series || !chart) {
@@ -140,11 +140,11 @@ class TradingLineAxisView implements ISeriesPrimitiveAxisView {
     }
     try {
       const y = series.priceToCoordinate(this._entry.price);
-      const paneHeight = chart.paneSize(0).height;
+      const h = paneHeight !== undefined ? paneHeight : chart.paneSize(0).height;
       if (
         y === null ||
         !Number.isFinite(y) ||
-        (paneHeight > 0 && (y < -20 || y > paneHeight + 20))
+        (h > 0 && (y < -20 || y > h + 20))
       ) {
         this._visible = false;
         this._coordinate = -10000;
@@ -206,6 +206,8 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
   private _axisViews: TradingLineAxisView[] = [];
   private _axisSig = '';
   private _layouts: LineLayout[] = [];
+  private _layoutsDirty = true;
+  private _textWidthCache = new Map<string, number>();
   private readonly _paneView: IPrimitivePaneView;
   private readonly _paneViewsArray: readonly IPrimitivePaneView[];
   private readonly _renderer: IPrimitivePaneRenderer;
@@ -235,6 +237,16 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
     this._requestUpdate = null;
   }
 
+  private _measureCached(ctx: CanvasRenderingContext2D, font: string, text: string): number {
+    const key = `${font}\0${text}`;
+    const cached = this._textWidthCache.get(key);
+    if (cached !== undefined) return cached;
+    const w = ctx.measureText(text).width;
+    if (this._textWidthCache.size >= 256) this._textWidthCache.clear();
+    this._textWidthCache.set(key, w);
+    return w;
+  }
+
   setState(
     lines: TradingLineItem[],
     theme: ThemeMode,
@@ -242,17 +254,29 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
     interval?: Interval,
     getCandles?: () => Candle[]
   ): void {
+    if (getCandles !== undefined) this._getCandles = getCandles;
+    if (
+      this._lines.length === 0 &&
+      lines.length === 0 &&
+      !this._dragPreview &&
+      this._theme === theme &&
+      this._symbol === symbol &&
+      (interval === undefined || this._interval === interval)
+    ) {
+      return;
+    }
     this._lines = lines;
     this._theme = theme;
     this._symbol = symbol;
     if (interval !== undefined) this._interval = interval;
-    if (getCandles !== undefined) this._getCandles = getCandles;
+    this._layoutsDirty = true;
     this._syncAxisViews(false);
     this._requestUpdate?.();
   }
 
   setDragPreview(preview: TradingLineDragPreview | null): void {
     this._dragPreview = preview;
+    this._layoutsDirty = true;
     this._syncAxisViews(false);
     this._requestUpdate?.();
   }
@@ -265,9 +289,16 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
   }
 
   updateAllViews(): void {
-    this._syncAxisViews(false);
-    for (const v of this._axisViews) v.update();
-    this._computeLayouts();
+    this._layoutsDirty = true;
+    if (this._axisViews.length > 0 && this._chart) {
+      let paneHeight = 0;
+      try {
+        paneHeight = this._chart.paneSize(0).height;
+      } catch {
+        paneHeight = 0;
+      }
+      for (const v of this._axisViews) v.update(paneHeight);
+    }
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
@@ -321,6 +352,7 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
   }
 
   private _computeLayouts(): void {
+    this._layoutsDirty = false;
     const chart = this._chart;
     const series = this._series;
     if (!chart || !series) {
@@ -379,6 +411,9 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
     const chart = this._chart;
     const series = this._series;
     if (!chart || !series || this._lines.length === 0) return null;
+    if (this._layoutsDirty) {
+      this._computeLayouts();
+    }
 
     // Check close buttons first on last computed exact layouts
     for (let i = this._layouts.length - 1; i >= 0; i--) {
@@ -501,13 +536,10 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
         ctx.restore();
 
         // Measure exact pill
-        ctx.font = `600 10.5px ${CHART_FONT}`;
-        const labelW = ctx.measureText(item.label).width;
-        let pnlW = 0;
-        if (item.pnlText) {
-          ctx.font = `600 10.5px ${CHART_FONT}`;
-          pnlW = ctx.measureText(item.pnlText).width + 8;
-        }
+        const pillFont = `600 10.5px ${CHART_FONT}`;
+        ctx.font = pillFont;
+        const labelW = this._measureCached(ctx, pillFont, item.label);
+        const pnlW = item.pnlText ? this._measureCached(ctx, pillFont, item.pnlText) + 8 : 0;
         const hasClose = Boolean(item.closeable);
         const closeBoxW = hasClose ? 20 : 0;
         const pillW = Math.ceil(labelW + pnlW + 14 + closeBoxW);
@@ -624,6 +656,7 @@ export class TradingLinesPrimitive implements ISeriesPrimitive<Time> {
       }
 
       this._layouts = nextLayouts;
+      this._layoutsDirty = false;
 
       // Active Drag Preview (MT5 TP/SL drag or Move Limit Order)
       if (preview && Number.isFinite(preview.price) && preview.price > 0) {

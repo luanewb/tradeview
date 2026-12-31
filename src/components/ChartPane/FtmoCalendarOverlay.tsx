@@ -1,9 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { IChartApi } from 'lightweight-charts';
 import { INTERVAL_SECONDS } from '../../constants/defaults';
 import type { FtmoEventItem } from '../../services/marketIntel';
 import type { Candle, Interval, ThemeMode } from '../../types/trading';
-import { timeToXCoord } from './drawingGeometry';
+import { findFirstCandleAtOrAfter, findLastCandleAtOrBefore, timeToXCoord } from './drawingGeometry';
 
 interface FtmoCalendarOverlayProps {
   chart: IChartApi | null;
@@ -25,12 +25,13 @@ interface EventCluster {
   currencies: string[];
 }
 
-export const CurrencyFlagIcon: React.FC<{ currency: string; size?: number }> = ({
+export const CurrencyFlagIcon: React.FC<{ currency: string; size?: number }> = React.memo(({
   currency,
   size = 18,
 }) => {
   const cur = currency.toUpperCase();
-  const id = `flag-${cur}-${size}`;
+  const rawId = useId();
+  const id = `flag-${cur}-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
   return (
     <svg
       width={size}
@@ -136,12 +137,16 @@ export const CurrencyFlagIcon: React.FC<{ currency: string; size?: number }> = (
       </g>
     </svg>
   );
-};
+});
 
-export function formatEventTimeInTz(unixSec: number, timezone: string): string {
-  try {
-    return new Intl.DateTimeFormat('vi-VN', {
-      timeZone: timezone === 'exchange' ? 'UTC' : timezone,
+const eventTimeFmtCache = new Map<string, Intl.DateTimeFormat>();
+const clockFmtCache = new Map<string, Intl.DateTimeFormat>();
+
+function getEventTimeFormatter(tz: string): Intl.DateTimeFormat {
+  let fmt = eventTimeFmtCache.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('vi-VN', {
+      timeZone: tz,
       weekday: 'short',
       day: '2-digit',
       month: '2-digit',
@@ -149,7 +154,32 @@ export function formatEventTimeInTz(unixSec: number, timezone: string): string {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
-    }).format(new Date(unixSec * 1000));
+    });
+    if (eventTimeFmtCache.size >= 32) eventTimeFmtCache.clear();
+    eventTimeFmtCache.set(tz, fmt);
+  }
+  return fmt;
+}
+
+function getClockFormatter(tz: string): Intl.DateTimeFormat {
+  let fmt = clockFmtCache.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    if (clockFmtCache.size >= 32) clockFmtCache.clear();
+    clockFmtCache.set(tz, fmt);
+  }
+  return fmt;
+}
+
+export function formatEventTimeInTz(unixSec: number, timezone: string): string {
+  try {
+    const tz = timezone === 'exchange' ? 'UTC' : timezone;
+    return getEventTimeFormatter(tz).format(new Date(unixSec * 1000));
   } catch {
     return new Date(unixSec * 1000).toISOString().slice(0, 16).replace('T', ' ');
   }
@@ -157,12 +187,8 @@ export function formatEventTimeInTz(unixSec: number, timezone: string): string {
 
 export function formatClockInTz(unixSec: number, timezone: string): string {
   try {
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: timezone === 'exchange' ? 'UTC' : timezone,
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(new Date(unixSec * 1000));
+    const tz = timezone === 'exchange' ? 'UTC' : timezone;
+    return getClockFormatter(tz).format(new Date(unixSec * 1000));
   } catch {
     return new Date(unixSec * 1000).toISOString().slice(11, 16);
   }
@@ -243,26 +269,54 @@ export const FtmoCalendarOverlay = React.memo<FtmoCalendarOverlayProps>(({
     return () => document.removeEventListener('mousedown', onDown);
   }, [pinnedKey]);
 
+  const sortedEvents = useMemo<FtmoEventItem[]>(() => {
+    if (events.length <= 1) return events;
+    let sorted = true;
+    for (let i = 1; i < events.length; i++) {
+      if (events[i].time < events[i - 1].time) {
+        sorted = false;
+        break;
+      }
+    }
+    return sorted ? events : [...events].sort((a, b) => a.time - b.time);
+  }, [events]);
+
   const clusters = useMemo<EventCluster[]>(() => {
     void renderTick;
-    if (!chart || !enabled || events.length === 0) return [];
+    if (!chart || !enabled || sortedEvents.length === 0) return [];
     const candles = candlesRef.current;
     if (!candles || candles.length === 0) return [];
 
     const stepSec = INTERVAL_SECONDS[interval] || 3600;
     const maxRight = Math.max(40, paneWidth - (chartInsets.right || 56) - 14);
-    const placed: EventCluster[] = [];
+    const visRange = chart.timeScale().getVisibleRange();
+    let startIdx = 0;
+    let endIdx = sortedEvents.length - 1;
+    if (
+      visRange &&
+      typeof visRange.from === 'number' &&
+      typeof visRange.to === 'number' &&
+      Number.isFinite(visRange.from) &&
+      Number.isFinite(visRange.to)
+    ) {
+      const pad = stepSec * 4;
+      startIdx = findFirstCandleAtOrAfter(sortedEvents as unknown as Candle[], visRange.from - pad);
+      endIdx = findLastCandleAtOrBefore(sortedEvents as unknown as Candle[], visRange.to + pad);
+      if (endIdx < startIdx) return [];
+    }
 
-    for (const ev of events) {
+    const placed: EventCluster[] = [];
+    for (let i = startIdx; i <= endIdx; i++) {
+      const ev = sortedEvents[i];
       const x = timeToXCoord(ev.time, chart, candles, stepSec, false);
       if (x === null || !Number.isFinite(x)) continue;
       if (x < 14 || x > maxRight) continue;
 
-      const nearby = placed.find((c) => Math.abs(c.x - x) <= 22);
-      if (nearby) {
-        nearby.events.push(ev);
-        if (!nearby.currencies.includes(ev.currency)) {
-          nearby.currencies.push(ev.currency);
+      const prev = placed.length > 0 ? placed[placed.length - 1] : null;
+      if (prev && Math.abs(prev.x - x) <= 22) {
+        prev.events.push(ev);
+        if (!prev.currencies.includes(ev.currency)) {
+          prev.currencies.push(ev.currency);
         }
       } else {
         placed.push({
@@ -275,7 +329,7 @@ export const FtmoCalendarOverlay = React.memo<FtmoCalendarOverlayProps>(({
       }
     }
     return placed;
-  }, [chart, candlesRef, events, interval, enabled, paneWidth, chartInsets.right, renderTick]);
+  }, [chart, candlesRef, sortedEvents, interval, enabled, paneWidth, chartInsets.right, renderTick]);
 
   if (!enabled || events.length === 0) return null;
 
@@ -294,9 +348,9 @@ export const FtmoCalendarOverlay = React.memo<FtmoCalendarOverlayProps>(({
       {/* Vertical dashed guide line on hover/pin */}
       {activeCluster && (
         <div
-          className="pointer-events-none absolute top-0 w-px"
+          className="pointer-events-none absolute left-0 top-0 w-px"
           style={{
-            left: `${Math.round(activeCluster.x)}px`,
+            transform: `translate3d(${Math.round(activeCluster.x)}px, 0, 0)`,
             bottom: `${chartInsets.bottom || 26}px`,
             borderLeft: '1px dashed rgba(242, 54, 69, 0.72)',
           }}
@@ -309,53 +363,59 @@ export const FtmoCalendarOverlay = React.memo<FtmoCalendarOverlayProps>(({
         const primaryCur = cluster.currencies[0];
         const secondaryCur = cluster.currencies[1];
         const isUpcoming = cluster.events.some((e) => e.time >= nowSec - 120);
+        const badgeW = secondaryCur ? 32 : 22;
         return (
-          <button
+          <div
             key={cluster.key}
-            type="button"
-            className="pointer-events-auto absolute flex items-center justify-center rounded-full transition-transform duration-100 hover:scale-110"
+            className="pointer-events-none absolute left-0"
             style={{
-              left: `${Math.round(cluster.x)}px`,
               bottom: `${bottomOffset}px`,
-              transform: 'translateX(-50%)',
-              width: secondaryCur ? '32px' : '22px',
-              height: '22px',
-              backgroundColor: theme === 'dark' ? '#131722' : '#FFFFFF',
-              border: `2px solid ${isActive ? '#FF5263' : '#F23645'}`,
-              boxShadow: isActive
-                ? '0 0 0 3px rgba(242, 54, 69, 0.28)'
-                : isUpcoming
-                  ? '0 1px 6px rgba(0, 0, 0, 0.45)'
-                  : 'none',
-              opacity: isUpcoming || isActive ? 1 : 0.78,
+              transform: `translate3d(${Math.round(cluster.x - badgeW / 2)}px, 0, 0)`,
               zIndex: isActive ? 25 : 12,
             }}
-            onMouseEnter={() => setHoveredKey(cluster.key)}
-            onMouseLeave={() => setHoveredKey((k) => (k === cluster.key ? null : k))}
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              setPinnedKey((prev) => (prev === cluster.key ? null : cluster.key));
-            }}
-            title={`FTMO Restricted Event (${cluster.currencies.join('/')}) — Nhấn để xem chi tiết`}
-            data-testid="ftmo-event-badge"
           >
-            <span className="flex items-center -space-x-1.5">
-              <CurrencyFlagIcon currency={primaryCur} size={18} />
-              {secondaryCur && <CurrencyFlagIcon currency={secondaryCur} size={18} />}
-            </span>
-            {cluster.events.length > 1 && (
-              <span
-                className="pointer-events-none absolute -right-1.5 -top-1.5 flex h-[13px] min-w-[13px] items-center justify-center rounded-full px-[2px] text-[8.5px] font-bold leading-none text-white"
-                style={{
-                  backgroundColor: '#F23645',
-                  border: `1px solid ${theme === 'dark' ? '#131722' : '#FFFFFF'}`,
-                }}
-              >
-                {cluster.events.length}
+            <button
+              type="button"
+              className="pointer-events-auto relative flex items-center justify-center rounded-full transition-transform duration-100 hover:scale-110"
+              style={{
+                width: `${badgeW}px`,
+                height: '22px',
+                backgroundColor: theme === 'dark' ? '#131722' : '#FFFFFF',
+                border: `2px solid ${isActive ? '#FF5263' : '#F23645'}`,
+                boxShadow: isActive
+                  ? '0 0 0 3px rgba(242, 54, 69, 0.28)'
+                  : isUpcoming
+                    ? '0 1px 6px rgba(0, 0, 0, 0.45)'
+                    : 'none',
+                opacity: isUpcoming || isActive ? 1 : 0.78,
+              }}
+              onMouseEnter={() => setHoveredKey(cluster.key)}
+              onMouseLeave={() => setHoveredKey((k) => (k === cluster.key ? null : k))}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPinnedKey((prev) => (prev === cluster.key ? null : cluster.key));
+              }}
+              title={`FTMO Restricted Event (${cluster.currencies.join('/')}) — Nhấn để xem chi tiết`}
+              data-testid="ftmo-event-badge"
+            >
+              <span className="flex items-center -space-x-1.5">
+                <CurrencyFlagIcon currency={primaryCur} size={18} />
+                {secondaryCur && <CurrencyFlagIcon currency={secondaryCur} size={18} />}
               </span>
-            )}
-          </button>
+              {cluster.events.length > 1 && (
+                <span
+                  className="pointer-events-none absolute -right-1.5 -top-1.5 flex h-[13px] min-w-[13px] items-center justify-center rounded-full px-[2px] text-[8.5px] font-bold leading-none text-white"
+                  style={{
+                    backgroundColor: '#F23645',
+                    border: `1px solid ${theme === 'dark' ? '#131722' : '#FFFFFF'}`,
+                  }}
+                >
+                  {cluster.events.length}
+                </span>
+              )}
+            </button>
+          </div>
         );
       })}
 

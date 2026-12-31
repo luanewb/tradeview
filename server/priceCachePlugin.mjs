@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 const CACHE_DIR = path.resolve(process.cwd(), 'data', 'price-cache');
@@ -33,10 +33,36 @@ const INTRADAY_INTERVALS = new Set(['1m', '3m', '5m', '15m', '30m', '1h', '2h', 
 const MAX_INTRADAY_FUTURE_SEC = 300;
 
 const ramCache = new Map();
+const fileWriteQueues = new Map();
+let dirReadyPromise = null;
 let lastPruneAt = 0;
+let isPruning = false;
 
 function ensureDir() {
-  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  if (!dirReadyPromise) {
+    dirReadyPromise = fsp.mkdir(CACHE_DIR, { recursive: true }).catch((err) => {
+      dirReadyPromise = null;
+      throw err;
+    });
+  }
+  return dirReadyPromise;
+}
+
+function enqueueKeyWrite(key, task) {
+  const prev = fileWriteQueues.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  fileWriteQueues.set(key, next);
+  const cleanup = () => {
+    if (fileWriteQueues.get(key) === next) {
+      fileWriteQueues.delete(key);
+    }
+  };
+  next.then(cleanup, cleanup);
+  return next;
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function sanitizeSymbol(raw) {
@@ -70,7 +96,6 @@ function buildCacheKeyInfo(rawSymbol, rawInterval) {
 function getRamEntry(key) {
   const entry = ramCache.get(key);
   if (!entry) return null;
-  // Refresh LRU order
   ramCache.delete(key);
   ramCache.set(key, entry);
   return entry;
@@ -122,6 +147,33 @@ function sanitizeCandles(raw, interval) {
 }
 
 function mergeCandles(existing, incoming) {
+  // O(1) tail fast path for small ascending delta updates
+  if (Array.isArray(existing) && existing.length > 0 && incoming.length > 0 && incoming.length <= 8) {
+    let ascending = true;
+    for (let i = 1; i < incoming.length; i += 1) {
+      if (incoming[i].time < incoming[i - 1].time) {
+        ascending = false;
+        break;
+      }
+    }
+    if (ascending && incoming[0].time >= existing[existing.length - 1].time) {
+      const out = existing.slice();
+      for (let i = 0; i < incoming.length; i += 1) {
+        const c = incoming[i];
+        const lastIdx = out.length - 1;
+        if (c.time === out[lastIdx].time) {
+          out[lastIdx] = c;
+        } else {
+          out.push(c);
+        }
+      }
+      if (out.length > MAX_CANDLES_PER_ENTRY) {
+        return out.slice(out.length - MAX_CANDLES_PER_ENTRY);
+      }
+      return out;
+    }
+  }
+
   const byTime = new Map();
   if (Array.isArray(existing)) {
     for (let i = 0; i < existing.length; i += 1) {
@@ -140,7 +192,33 @@ function mergeCandles(existing, incoming) {
   return merged;
 }
 
-function readDiskEntry(keyInfo) {
+async function writeDiskEntryAtomic(keyInfo, entry) {
+  await ensureDir();
+  const tmpPath = `${keyInfo.filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const json = JSON.stringify(entry);
+  try {
+    await fsp.writeFile(tmpPath, json, 'utf8');
+    try {
+      await fsp.rename(tmpPath, keyInfo.filePath);
+    } catch (renameErr) {
+      if (renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EACCES')) {
+        await delay(20);
+        await fsp.rename(tmpPath, keyInfo.filePath);
+      } else {
+        throw renameErr;
+      }
+    }
+  } catch (err) {
+    try {
+      await fsp.unlink(tmpPath);
+    } catch {
+      // ignore cleanup errors
+    }
+    throw err;
+  }
+}
+
+async function readDiskEntry(keyInfo) {
   const fromRam = getRamEntry(keyInfo.key);
   if (fromRam) {
     const sanitized = sanitizeCandles(fromRam.candles, keyInfo.interval);
@@ -151,19 +229,16 @@ function readDiskEntry(keyInfo) {
       }
       const cleaned = { ...fromRam, candles: sanitized };
       setRamEntry(keyInfo.key, cleaned);
-      try {
-        writeDiskEntryAtomic(keyInfo, cleaned);
-      } catch {
+      void enqueueKeyWrite(keyInfo.key, () => writeDiskEntryAtomic(keyInfo, cleaned)).catch(() => {
         // best-effort self-heal
-      }
+      });
       return cleaned;
     }
     return fromRam;
   }
 
   try {
-    if (!fs.existsSync(keyInfo.filePath)) return null;
-    const raw = fs.readFileSync(keyInfo.filePath, 'utf8');
+    const raw = await fsp.readFile(keyInfo.filePath, 'utf8');
     if (!raw.trim()) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
@@ -181,11 +256,9 @@ function readDiskEntry(keyInfo) {
       candles,
     };
     if (candles.length < rawCandles.length) {
-      try {
-        writeDiskEntryAtomic(keyInfo, entry);
-      } catch {
+      void enqueueKeyWrite(keyInfo.key, () => writeDiskEntryAtomic(keyInfo, entry)).catch(() => {
         // best-effort self-heal
-      }
+      });
     }
     setRamEntry(keyInfo.key, entry);
     return entry;
@@ -194,37 +267,25 @@ function readDiskEntry(keyInfo) {
   }
 }
 
-function writeDiskEntryAtomic(keyInfo, entry) {
-  ensureDir();
-  const tmpPath = `${keyInfo.filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  try {
-    fs.writeFileSync(tmpPath, JSON.stringify(entry), 'utf8');
-    fs.renameSync(tmpPath, keyInfo.filePath);
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {
-      // ignore cleanup errors
-    }
-    throw err;
-  }
-}
-
-function maybePruneDiskCache() {
+async function maybePruneDiskCache() {
   const now = Date.now();
-  if (now - lastPruneAt < PRUNE_INTERVAL_MS) return;
+  if (isPruning || now - lastPruneAt < PRUNE_INTERVAL_MS) return;
   lastPruneAt = now;
+  isPruning = true;
   try {
-    if (!fs.existsSync(CACHE_DIR)) return;
-    const files = fs
-      .readdirSync(CACHE_DIR)
-      .filter((name) => name.endsWith('.json'));
+    let entries;
+    try {
+      entries = await fsp.readdir(CACHE_DIR);
+    } catch {
+      return;
+    }
+    const files = entries.filter((name) => name.endsWith('.json'));
     if (files.length <= MAX_DISK_FILES) return;
     const stats = [];
     for (const name of files) {
       const fullPath = path.join(CACHE_DIR, name);
       try {
-        const st = fs.statSync(fullPath);
+        const st = await fsp.stat(fullPath);
         if (st.isFile()) {
           stats.push({ name, fullPath, mtimeMs: st.mtimeMs });
         }
@@ -237,13 +298,15 @@ function maybePruneDiskCache() {
     const removeCount = stats.length - PRUNE_TARGET_FILES;
     for (let i = 0; i < removeCount; i += 1) {
       try {
-        fs.unlinkSync(stats[i].fullPath);
+        await fsp.unlink(stats[i].fullPath);
       } catch {
         // ignore
       }
     }
   } catch {
     // best-effort pruning only
+  } finally {
+    isPruning = false;
   }
 }
 
@@ -313,7 +376,7 @@ export function createPriceCacheMiddleware() {
         sendJson(res, 400, { error: 'Invalid symbol or interval parameter' });
         return;
       }
-      const entry = readDiskEntry(keyInfo);
+      const entry = await readDiskEntry(keyInfo);
       if (!entry || entry.candles.length === 0) {
         sendJson(res, 200, { hit: false });
         return;
@@ -350,52 +413,56 @@ export function createPriceCacheMiddleware() {
         return;
       }
 
-      const existing = readDiskEntry(keyInfo);
-      const incomingExchange =
-        typeof body?.activeExchange === 'string' && body.activeExchange.trim()
-          ? body.activeExchange.trim()
-          : undefined;
-      const replace = body?.replace === true;
-      const exchangeChanged = Boolean(
-        existing?.activeExchange &&
-          incomingExchange &&
-          existing.activeExchange.toUpperCase() !== incomingExchange.toUpperCase()
-      );
-      const existingFiltered =
-        replace || exchangeChanged
-          ? undefined
-          : sanitizeCandles(existing?.candles, keyInfo.interval);
-      const merged =
-        replace || exchangeChanged
-          ? mergeCandles(undefined, incoming)
-          : mergeCandles(existingFiltered, incoming);
-      const incomingFetchedAt = Number(body?.fetchedAt);
-      const fetchedAt =
-        replace || exchangeChanged
-          ? Number.isFinite(incomingFetchedAt) && incomingFetchedAt > 0
-            ? incomingFetchedAt
-            : Date.now()
-          : Math.max(
-              existing?.fetchedAt ?? 0,
-              Number.isFinite(incomingFetchedAt) && incomingFetchedAt > 0
+      try {
+        const result = await enqueueKeyWrite(keyInfo.key, async () => {
+          const existing = await readDiskEntry(keyInfo);
+          const incomingExchange =
+            typeof body?.activeExchange === 'string' && body.activeExchange.trim()
+              ? body.activeExchange.trim()
+              : undefined;
+          const replace = body?.replace === true;
+          const exchangeChanged = Boolean(
+            existing?.activeExchange &&
+              incomingExchange &&
+              existing.activeExchange.toUpperCase() !== incomingExchange.toUpperCase()
+          );
+          const existingFiltered =
+            replace || exchangeChanged
+              ? undefined
+              : sanitizeCandles(existing?.candles, keyInfo.interval);
+          const merged =
+            replace || exchangeChanged
+              ? mergeCandles(undefined, incoming)
+              : mergeCandles(existingFiltered, incoming);
+          const incomingFetchedAt = Number(body?.fetchedAt);
+          const fetchedAt =
+            replace || exchangeChanged
+              ? Number.isFinite(incomingFetchedAt) && incomingFetchedAt > 0
                 ? incomingFetchedAt
                 : Date.now()
-            );
-      const activeExchange = incomingExchange ?? existing?.activeExchange;
+              : Math.max(
+                  existing?.fetchedAt ?? 0,
+                  Number.isFinite(incomingFetchedAt) && incomingFetchedAt > 0
+                    ? incomingFetchedAt
+                    : Date.now()
+                );
+          const activeExchange = incomingExchange ?? existing?.activeExchange;
 
-      const nextEntry = {
-        symbol: keyInfo.symbol,
-        interval: keyInfo.interval,
-        fetchedAt,
-        activeExchange,
-        candles: merged,
-      };
+          const nextEntry = {
+            symbol: keyInfo.symbol,
+            interval: keyInfo.interval,
+            fetchedAt,
+            activeExchange,
+            candles: merged,
+          };
 
-      try {
-        writeDiskEntryAtomic(keyInfo, nextEntry);
-        setRamEntry(keyInfo.key, nextEntry);
-        maybePruneDiskCache();
-        sendJson(res, 200, { ok: true, count: merged.length, fetchedAt });
+          setRamEntry(keyInfo.key, nextEntry);
+          await writeDiskEntryAtomic(keyInfo, nextEntry);
+          return { count: merged.length, fetchedAt };
+        });
+
+        void maybePruneDiskCache();
+        sendJson(res, 200, { ok: true, count: result.count, fetchedAt: result.fetchedAt });
       } catch (err) {
         sendJson(res, 500, { error: `Failed to persist price cache: ${String(err?.message || err)}` });
       }
@@ -413,9 +480,13 @@ export function createPriceCacheMiddleware() {
         }
         ramCache.delete(keyInfo.key);
         try {
-          if (fs.existsSync(keyInfo.filePath)) {
-            fs.unlinkSync(keyInfo.filePath);
-          }
+          await enqueueKeyWrite(keyInfo.key, async () => {
+            try {
+              await fsp.unlink(keyInfo.filePath);
+            } catch (err) {
+              if (!err || err.code !== 'ENOENT') throw err;
+            }
+          });
           sendJson(res, 200, { ok: true, cleared: 1 });
         } catch (err) {
           sendJson(res, 500, { error: `Failed to delete price cache entry: ${String(err?.message || err)}` });
@@ -426,15 +497,19 @@ export function createPriceCacheMiddleware() {
       ramCache.clear();
       let cleared = 0;
       try {
-        if (fs.existsSync(CACHE_DIR)) {
-          const files = fs.readdirSync(CACHE_DIR).filter((name) => name.endsWith('.json'));
-          for (const name of files) {
-            try {
-              fs.unlinkSync(path.join(CACHE_DIR, name));
-              cleared += 1;
-            } catch {
-              // ignore individual delete error
-            }
+        let names = [];
+        try {
+          names = await fsp.readdir(CACHE_DIR);
+        } catch (err) {
+          if (!err || err.code !== 'ENOENT') throw err;
+        }
+        const files = names.filter((name) => name.endsWith('.json'));
+        for (const name of files) {
+          try {
+            await fsp.unlink(path.join(CACHE_DIR, name));
+            cleared += 1;
+          } catch {
+            // ignore individual delete error
           }
         }
         sendJson(res, 200, { ok: true, cleared });

@@ -18,6 +18,10 @@ export interface LineBreakPoint {
   color?: string;
 }
 
+const DASH_SOLID: number[] = [];
+const DASH_DASHED: number[] = [6, 4];
+const DASH_DOTTED: number[] = [2, 3];
+
 export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
   private chart: IChartApi | null = null;
   private series: ISeriesApi<SeriesType> | null = null;
@@ -27,7 +31,9 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
   private lineWidth: number;
   private lineStyle: 'solid' | 'dashed' | 'dotted';
   private stepLine: boolean;
-  private paneView: IPrimitivePaneView;
+  private readonly renderer: IPrimitivePaneRenderer;
+  private readonly paneView: IPrimitivePaneView;
+  private readonly paneViewsArray: readonly IPrimitivePaneView[];
 
   constructor(
     segments: LineBreakPoint[][],
@@ -41,12 +47,14 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
     this.lineWidth = lineWidth;
     this.lineStyle = lineStyle;
     this.stepLine = stepLine;
+    this.renderer = {
+      draw: (target: CanvasRenderTarget) => this.draw(target),
+    };
     this.paneView = {
       zOrder: (): PrimitivePaneViewZOrder => 'normal',
-      renderer: (): IPrimitivePaneRenderer => ({
-        draw: (target: CanvasRenderTarget) => this.draw(target),
-      }),
+      renderer: () => this.renderer,
     };
+    this.paneViewsArray = [this.paneView];
   }
 
   attached(param: SeriesAttachedParameter<Time>): void {
@@ -127,7 +135,7 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
-    return [this.paneView];
+    return this.paneViewsArray;
   }
 
   private draw(target: CanvasRenderTarget): void {
@@ -135,6 +143,9 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
     const chart = this.chart;
     const series = this.series;
     const timeScale = chart.timeScale();
+    const segments = this.segments;
+    const defaultColor = this.defaultColor;
+    const stepLine = this.stepLine;
 
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       const w = mediaSize.width;
@@ -157,20 +168,24 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
 
       ctx.save();
       ctx.lineWidth = this.lineWidth;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      if (this.lineStyle === 'dashed') ctx.setLineDash([6, 4]);
-      else if (this.lineStyle === 'dotted') ctx.setLineDash([2, 3]);
-      else ctx.setLineDash([]);
+      ctx.lineCap = this.lineWidth > 2 ? 'round' : 'butt';
+      ctx.lineJoin = this.lineWidth > 2 ? 'round' : 'miter';
+      ctx.setLineDash(
+        this.lineStyle === 'dashed'
+          ? DASH_DASHED
+          : this.lineStyle === 'dotted'
+          ? DASH_DOTTED
+          : DASH_SOLID
+      );
 
       let segStart = 0;
       if (hasVis) {
         let lo = 0;
-        let hi = this.segments.length - 1;
-        segStart = this.segments.length;
+        let hi = segments.length - 1;
+        segStart = segments.length;
         while (lo <= hi) {
           const mid = (lo + hi) >> 1;
-          const s = this.segments[mid];
+          const s = segments[mid];
           if (s.length > 0 && s[s.length - 1].time >= visFrom) {
             segStart = mid;
             hi = mid - 1;
@@ -180,17 +195,18 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
         }
       }
 
-      for (let si = segStart; si < this.segments.length; si++) {
-        const seg = this.segments[si];
-        if (seg.length === 0) continue;
+      for (let si = segStart; si < segments.length; si++) {
+        const seg = segments[si];
+        const segLen = seg.length;
+        if (segLen === 0) continue;
         if (hasVis && seg[0].time > visTo) break;
 
         let pStart = 0;
-        let pEnd = seg.length - 1;
+        let pEnd = segLen - 1;
         if (hasVis) {
           let lo = 0;
-          let hi = seg.length - 1;
-          let first = seg.length - 1;
+          let hi = segLen - 1;
+          let first = segLen - 1;
           while (lo <= hi) {
             const mid = (lo + hi) >> 1;
             if (seg[mid].time >= visFrom) {
@@ -201,7 +217,7 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
             }
           }
           lo = first;
-          hi = seg.length - 1;
+          hi = segLen - 1;
           let last = first;
           while (lo <= hi) {
             const mid = (lo + hi) >> 1;
@@ -213,61 +229,73 @@ export class LineBreakPrimitive implements ISeriesPrimitive<Time> {
             }
           }
           pStart = Math.max(0, first - 1);
-          pEnd = Math.min(seg.length - 1, last + 1);
+          pEnd = Math.min(segLen - 1, last + 1);
         }
 
-        const pts: { x: number; y: number; color: string }[] = [];
-        let minX = Infinity;
-        let maxX = -Infinity;
+        let count = 0;
+        let firstX = 0;
+        let firstY = 0;
+        let firstColor = defaultColor;
+        let prevX = 0;
+        let prevY = 0;
+        let currentColor = defaultColor;
+
         for (let pi = pStart; pi <= pEnd; pi++) {
           const p = seg[pi];
           const xRaw = timeScale.timeToCoordinate(p.time as Time);
-          const yRaw = series.priceToCoordinate(p.value);
-          if (xRaw === null || yRaw === null) continue;
+          if (xRaw === null) continue;
           const x = Number(xRaw);
+          if (!Number.isFinite(x)) continue;
+          const yRaw = series.priceToCoordinate(p.value);
+          if (yRaw === null) continue;
           const y = Number(yRaw);
-          if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-          if (x < minX) minX = x;
-          if (x > maxX) maxX = x;
-          pts.push({ x, y, color: p.color || this.defaultColor });
-        }
+          if (!Number.isFinite(y)) continue;
 
-        if (pts.length === 0) continue;
-        if (maxX < -halfBar - 10 || minX > w + halfBar + 10) continue;
-
-        if (pts.length === 1) {
-          const pt = pts[0];
-          ctx.beginPath();
-          ctx.strokeStyle = pt.color;
-          ctx.moveTo(pt.x - halfBar, pt.y);
-          ctx.lineTo(pt.x + halfBar, pt.y);
-          ctx.stroke();
-          continue;
-        }
-
-        let currentColor = pts[0].color;
-        ctx.beginPath();
-        ctx.strokeStyle = currentColor;
-        ctx.moveTo(pts[0].x, pts[0].y);
-
-        for (let i = 1; i < pts.length; i++) {
-          const prev = pts[i - 1];
-          const cur = pts[i];
-          if (cur.color !== currentColor) {
-            ctx.stroke();
-            currentColor = cur.color;
-            ctx.beginPath();
-            ctx.strokeStyle = currentColor;
-            ctx.moveTo(prev.x, prev.y);
-          }
-          if (this.stepLine) {
-            ctx.lineTo(cur.x, prev.y);
-            ctx.lineTo(cur.x, cur.y);
+          const col = p.color || defaultColor;
+          if (count === 0) {
+            firstX = x;
+            firstY = y;
+            firstColor = col;
+            prevX = x;
+            prevY = y;
+            count = 1;
           } else {
-            ctx.lineTo(cur.x, cur.y);
+            if (count === 1) {
+              currentColor = firstColor;
+              ctx.beginPath();
+              ctx.strokeStyle = currentColor;
+              ctx.moveTo(firstX, firstY);
+            }
+            if (col !== currentColor) {
+              ctx.stroke();
+              currentColor = col;
+              ctx.beginPath();
+              ctx.strokeStyle = currentColor;
+              ctx.moveTo(prevX, prevY);
+            }
+            if (stepLine) {
+              ctx.lineTo(x, prevY);
+              ctx.lineTo(x, y);
+            } else {
+              ctx.lineTo(x, y);
+            }
+            prevX = x;
+            prevY = y;
+            count++;
           }
         }
-        ctx.stroke();
+
+        if (count === 1) {
+          if (firstX >= -halfBar - 10 && firstX <= w + halfBar + 10) {
+            ctx.beginPath();
+            ctx.strokeStyle = firstColor;
+            ctx.moveTo(firstX - halfBar, firstY);
+            ctx.lineTo(firstX + halfBar, firstY);
+            ctx.stroke();
+          }
+        } else if (count >= 2) {
+          ctx.stroke();
+        }
       }
 
       ctx.restore();

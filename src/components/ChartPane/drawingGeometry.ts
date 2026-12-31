@@ -60,6 +60,60 @@ export interface VolumeProfileResult {
   rows: VolumeProfileRow[];
 }
 
+const vpCacheByCandles = new WeakMap<
+  Candle[],
+  Map<
+    string,
+    {
+      len: number;
+      lastTime: number;
+      lastHigh: number;
+      lastLow: number;
+      lastVol: number;
+      result: VolumeProfileResult | null;
+    }
+  >
+>();
+
+const posTradeCacheByCandles = new WeakMap<
+  Candle[],
+  Map<
+    string,
+    {
+      len: number;
+      lastTime: number;
+      lastHigh: number;
+      lastLow: number;
+      lastClose: number;
+      result: PositionTradeState;
+    }
+  >
+>();
+
+const MAX_GEOM_CACHE_ENTRIES = 64;
+
+export function findFirstCandleAtOrAfter(candles: Candle[], targetTime: number): number {
+  let lo = 0;
+  let hi = candles.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (candles[mid].time < targetTime) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+export function findLastCandleAtOrBefore(candles: Candle[], targetTime: number): number {
+  let lo = -1;
+  let hi = candles.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (candles[mid].time <= targetTime) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
 export function computeVolumeProfile(
   candles: Candle[],
   tStart: number,
@@ -67,22 +121,66 @@ export function computeVolumeProfile(
   rowCount = 24,
   vaPct = 70
 ): VolumeProfileResult | null {
-  if (candles.length === 0) return null;
+  const n = candles.length;
+  if (n === 0) return null;
   const loT = Math.min(tStart, tEnd);
   const hiT = Math.max(tStart, tEnd);
+  const count = Math.max(6, Math.min(120, Math.round(rowCount)));
+  const last = candles[n - 1];
+  const touchesLive = hiT >= last.time;
+  const cacheKey = `${loT}:${hiT}:${count}:${vaPct}`;
+
+  let inner = vpCacheByCandles.get(candles);
+  if (inner) {
+    const cached = inner.get(cacheKey);
+    if (
+      cached &&
+      cached.len === n &&
+      (!touchesLive ||
+        (cached.lastTime === last.time &&
+          cached.lastHigh === last.high &&
+          cached.lastLow === last.low &&
+          cached.lastVol === last.volume))
+    ) {
+      return cached.result;
+    }
+  } else {
+    inner = new Map();
+    vpCacheByCandles.set(candles, inner);
+  }
+
+  const firstIdx = findFirstCandleAtOrAfter(candles, loT);
+  const lastIdx = findLastCandleAtOrBefore(candles, hiT);
+  if (firstIdx >= n || lastIdx < firstIdx) {
+    if (inner.size >= MAX_GEOM_CACHE_ENTRIES) inner.clear();
+    inner.set(cacheKey, {
+      len: n,
+      lastTime: last.time,
+      lastHigh: last.high,
+      lastLow: last.low,
+      lastVol: last.volume,
+      result: null,
+    });
+    return null;
+  }
 
   let minPrice = Infinity;
   let maxPrice = -Infinity;
-  const rangeCandles: Candle[] = [];
-  for (let i = 0; i < candles.length; i++) {
+  for (let i = firstIdx; i <= lastIdx; i++) {
     const c = candles[i];
-    if (c.time >= loT && c.time <= hiT) {
-      rangeCandles.push(c);
-      if (c.low < minPrice) minPrice = c.low;
-      if (c.high > maxPrice) maxPrice = c.high;
-    }
+    if (c.low < minPrice) minPrice = c.low;
+    if (c.high > maxPrice) maxPrice = c.high;
   }
-  if (rangeCandles.length === 0 || !Number.isFinite(minPrice) || !Number.isFinite(maxPrice)) {
+  if (!Number.isFinite(minPrice) || !Number.isFinite(maxPrice)) {
+    if (inner.size >= MAX_GEOM_CACHE_ENTRIES) inner.clear();
+    inner.set(cacheKey, {
+      len: n,
+      lastTime: last.time,
+      lastHigh: last.high,
+      lastLow: last.low,
+      lastVol: last.volume,
+      result: null,
+    });
     return null;
   }
   if (maxPrice <= minPrice) {
@@ -90,22 +188,21 @@ export function computeVolumeProfile(
     maxPrice = minPrice + eps;
   }
 
-  const count = Math.max(6, Math.min(120, Math.round(rowCount)));
   const step = (maxPrice - minPrice) / count;
-  const rows: VolumeProfileRow[] = [];
+  const rows: VolumeProfileRow[] = new Array(count);
   for (let i = 0; i < count; i++) {
-    rows.push({
+    rows[i] = {
       priceLow: minPrice + i * step,
       priceHigh: minPrice + (i + 1) * step,
       upVol: 0,
       downVol: 0,
       totalVol: 0,
-    });
+    };
   }
 
   let totalVol = 0;
-  for (let i = 0; i < rangeCandles.length; i++) {
-    const c = rangeCandles[i];
+  for (let i = firstIdx; i <= lastIdx; i++) {
+    const c = candles[i];
     const vol = c.volume > 0 ? c.volume : 0;
     if (vol === 0) continue;
     totalVol += vol;
@@ -176,7 +273,7 @@ export function computeVolumeProfile(
     }
   }
 
-  return {
+  const result: VolumeProfileResult = {
     minPrice,
     maxPrice,
     totalVol,
@@ -189,6 +286,16 @@ export function computeVolumeProfile(
     valPrice: rows[vaLowIdx].priceLow,
     rows,
   };
+  if (inner.size >= MAX_GEOM_CACHE_ENTRIES) inner.clear();
+  inner.set(cacheKey, {
+    len: n,
+    lastTime: last.time,
+    lastHigh: last.high,
+    lastLow: last.low,
+    lastVol: last.volume,
+    result,
+  });
+  return result;
 }
 
 export function getVolumeProfileMidY(
@@ -369,16 +476,14 @@ export interface XYToPointResult {
 }
 
 function findNearestCandleIndex(candles: Candle[], targetTime: number): number {
-  let bestIdx = 0;
-  let bestDiff = Infinity;
-  for (let i = 0; i < candles.length; i++) {
-    const diff = Math.abs(candles[i].time - targetTime);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      bestIdx = i;
-    }
-  }
-  return bestIdx;
+  const n = candles.length;
+  if (n <= 1) return 0;
+  const idx = findFirstCandleAtOrAfter(candles, targetTime);
+  if (idx <= 0) return 0;
+  if (idx >= n) return n - 1;
+  return Math.abs(candles[idx].time - targetTime) < Math.abs(candles[idx - 1].time - targetTime)
+    ? idx
+    : idx - 1;
 }
 
 export function xyToPointWithSnap(
@@ -1925,28 +2030,6 @@ function containsPrice(a: number, b: number, target: number): boolean {
   return (a <= target && target <= b) || (b <= target && target <= a);
 }
 
-function findFirstCandleAtOrAfter(candles: Candle[], targetTime: number): number {
-  let lo = 0;
-  let hi = candles.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (candles[mid].time < targetTime) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-function findLastCandleAtOrBefore(candles: Candle[], targetTime: number): number {
-  let lo = -1;
-  let hi = candles.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (candles[mid].time <= targetTime) lo = mid;
-    else hi = mid - 1;
-  }
-  return lo;
-}
-
 export function simulatePositionTrade(
   d: DrawingObject,
   candles: Candle[],
@@ -1965,103 +2048,148 @@ export function simulatePositionTrade(
     pnlPct: 0,
   };
 
-  if (d.points.length < 3 || candles.length === 0) return pending;
+  const n = candles.length;
+  if (d.points.length < 3 || n === 0) return pending;
 
   const tpPrice = d.points[1].price;
   const slPrice = d.points[2].price;
   const isLong = d.tool === 'long_position';
   const tStart = Math.min(d.points[0].time, d.points[1].time);
   const tEnd = Math.max(d.points[0].time, d.points[1].time);
+  const last = candles[n - 1];
+  const touchesLive = Boolean(d.linkedPositionId) || tEnd + stepSec * 0.5 >= last.time;
+  const cacheKey = `${d.id}:${d.tool}:${d.linkedPositionId ?? ''}:${tStart}:${tEnd}:${entryPrice}:${tpPrice}:${slPrice}:${stepSec}`;
+
+  let inner = posTradeCacheByCandles.get(candles);
+  if (inner) {
+    const cached = inner.get(cacheKey);
+    if (
+      cached &&
+      cached.len === n &&
+      (!touchesLive ||
+        (cached.lastTime === last.time &&
+          cached.lastHigh === last.high &&
+          cached.lastLow === last.low &&
+          cached.lastClose === last.close))
+    ) {
+      return cached.result;
+    }
+  } else {
+    inner = new Map();
+    posTradeCacheByCandles.set(candles, inner);
+  }
+
+  const saveAndReturn = (result: PositionTradeState): PositionTradeState => {
+    if (inner!.size >= MAX_GEOM_CACHE_ENTRIES) inner!.clear();
+    inner!.set(cacheKey, {
+      len: n,
+      lastTime: last.time,
+      lastHigh: last.high,
+      lastLow: last.low,
+      lastClose: last.close,
+      result,
+    });
+    return result;
+  };
 
   if (d.linkedPositionId) {
     const rawStartIdx = findFirstCandleAtOrAfter(candles, tStart - stepSec * 0.5);
-    const startIdx = Math.max(0, Math.min(candles.length - 1, rawStartIdx));
-    const exitCandle = candles[candles.length - 1];
-    const exitPrice = exitCandle.close;
+    const startIdx = Math.max(0, Math.min(n - 1, rawStartIdx));
+    const exitPrice = last.close;
     const pnl = isLong ? exitPrice - entryPrice : entryPrice - exitPrice;
     const pnlPct = entryPrice !== 0 ? (pnl / entryPrice) * 100 : 0;
-    return {
+    return saveAndReturn({
       status: 'open',
       startIdx,
       fillIdx: startIdx,
       fillTime: candles[startIdx]?.time ?? d.points[0].time,
       fillPrice: entryPrice,
-      exitTime: exitCandle.time,
+      exitTime: last.time,
       exitPrice,
       pnl,
       pnlPct,
-    };
+    });
   }
 
   const startIdx = findFirstCandleAtOrAfter(candles, tStart - stepSec * 0.5);
   const endIdx = findLastCandleAtOrBefore(candles, tEnd + stepSec * 0.5);
-  if (startIdx >= candles.length || endIdx < startIdx) return pending;
+  if (startIdx >= n || endIdx < startIdx) return saveAndReturn(pending);
 
+  const hasTp = Math.abs(tpPrice - entryPrice) > 1e-12;
+  const hasSl = Math.abs(slPrice - entryPrice) > 1e-12;
   let filled = false;
   let fillIdx = -1;
   let fillTime: number | null = null;
 
+  const testSeg = (a: number, b: number, barIdx: number, barTime: number): PositionTradeState | null => {
+    let segStart = a;
+    if (!filled) {
+      if (containsPrice(a, b, entryPrice)) {
+        filled = true;
+        fillIdx = barIdx;
+        fillTime = barTime;
+        segStart = entryPrice;
+      } else {
+        return null;
+      }
+    }
+    const hitTp = hasTp && containsPrice(segStart, b, tpPrice);
+    const hitSl = hasSl && containsPrice(segStart, b, slPrice);
+    if (hitTp || hitSl) {
+      const winnerIsTp =
+        hitTp && hitSl
+          ? Math.abs(tpPrice - segStart) < Math.abs(slPrice - segStart)
+          : hitTp;
+      const exitPrice = winnerIsTp ? tpPrice : slPrice;
+      const pnl = isLong ? exitPrice - entryPrice : entryPrice - exitPrice;
+      const pnlPct = entryPrice !== 0 ? (pnl / entryPrice) * 100 : 0;
+      return {
+        status: winnerIsTp ? 'closed_tp' : 'closed_sl',
+        startIdx,
+        fillIdx,
+        fillTime,
+        fillPrice: entryPrice,
+        exitTime: barTime,
+        exitPrice,
+        pnl,
+        pnlPct,
+      };
+    }
+    return null;
+  };
+
   for (let i = startIdx; i <= endIdx; i++) {
     const c = candles[i];
-    const segs: Array<[number, number]> = [];
+    const t = c.time;
     if (i > startIdx) {
-      segs.push([candles[i - 1].close, c.open]);
+      const hit = testSeg(candles[i - 1].close, c.open, i, t);
+      if (hit) return saveAndReturn(hit);
     }
     if (c.close >= c.open) {
-      segs.push([c.open, c.low], [c.low, c.high], [c.high, c.close]);
+      let hit = testSeg(c.open, c.low, i, t);
+      if (hit) return saveAndReturn(hit);
+      hit = testSeg(c.low, c.high, i, t);
+      if (hit) return saveAndReturn(hit);
+      hit = testSeg(c.high, c.close, i, t);
+      if (hit) return saveAndReturn(hit);
     } else {
-      segs.push([c.open, c.high], [c.high, c.low], [c.low, c.close]);
-    }
-
-    for (let s = 0; s < segs.length; s++) {
-      const [a, b] = segs[s];
-      let segStart = a;
-      if (!filled) {
-        if (containsPrice(a, b, entryPrice)) {
-          filled = true;
-          fillIdx = i;
-          fillTime = c.time;
-          segStart = entryPrice;
-        } else {
-          continue;
-        }
-      }
-
-      const hasTp = Math.abs(tpPrice - entryPrice) > 1e-12;
-      const hasSl = Math.abs(slPrice - entryPrice) > 1e-12;
-      const hitTp = hasTp && containsPrice(segStart, b, tpPrice);
-      const hitSl = hasSl && containsPrice(segStart, b, slPrice);
-      if (hitTp || hitSl) {
-        const winnerIsTp =
-          hitTp && hitSl
-            ? Math.abs(tpPrice - segStart) < Math.abs(slPrice - segStart)
-            : hitTp;
-        const exitPrice = winnerIsTp ? tpPrice : slPrice;
-        const pnl = isLong ? exitPrice - entryPrice : entryPrice - exitPrice;
-        const pnlPct = entryPrice !== 0 ? (pnl / entryPrice) * 100 : 0;
-        return {
-          status: winnerIsTp ? 'closed_tp' : 'closed_sl',
-          startIdx,
-          fillIdx,
-          fillTime,
-          fillPrice: entryPrice,
-          exitTime: c.time,
-          exitPrice,
-          pnl,
-          pnlPct,
-        };
-      }
+      let hit = testSeg(c.open, c.high, i, t);
+      if (hit) return saveAndReturn(hit);
+      hit = testSeg(c.high, c.low, i, t);
+      if (hit) return saveAndReturn(hit);
+      hit = testSeg(c.low, c.close, i, t);
+      if (hit) return saveAndReturn(hit);
     }
   }
 
-  if (!filled) return pending;
+  if (!filled) return saveAndReturn(pending);
 
   const exitCandle = candles[endIdx];
   const exitPrice = exitCandle.close;
   const pnl = isLong ? exitPrice - entryPrice : entryPrice - exitPrice;
   const pnlPct = entryPrice !== 0 ? (pnl / entryPrice) * 100 : 0;
-  const isLiveOpen = endIdx === candles.length - 1;
-  return {
+  const isLiveOpen = endIdx === n - 1;
+  return saveAndReturn({
     status: isLiveOpen ? 'open' : 'closed_end',
     startIdx,
     fillIdx,
@@ -2071,7 +2199,7 @@ export function simulatePositionTrade(
     exitPrice,
     pnl,
     pnlPct,
-  };
+  });
 }
 
 export interface AlertBadgeLayout {

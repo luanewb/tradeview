@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data', 'accounts');
@@ -14,8 +15,27 @@ const MAX_BODY_BYTES = 15 * 1024 * 1024;
 const USERNAME_RE = /^[a-zA-Z0-9._-]+$/;
 const SAFE_USER_ID_RE = /^[a-zA-Z0-9-]+$/;
 
-function ensureDirs() {
-  fs.mkdirSync(PROFILES_DIR, { recursive: true });
+const MAX_PROFILE_CACHE_ENTRIES = 64;
+const fileWriteQueues = new Map();
+let usersCache = null;
+let sessionsCache = null;
+const profileCache = new Map();
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function enqueueFileWrite(filePath, task) {
+  const prev = fileWriteQueues.get(filePath) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  fileWriteQueues.set(filePath, next);
+  const cleanup = () => {
+    if (fileWriteQueues.get(filePath) === next) {
+      fileWriteQueues.delete(filePath);
+    }
+  };
+  next.then(cleanup, cleanup);
+  return next;
 }
 
 function readJsonFile(filePath, fallback) {
@@ -29,22 +49,46 @@ function readJsonFile(filePath, fallback) {
   }
 }
 
-function writeJsonAtomic(filePath, value) {
-  ensureDirs();
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  fs.writeFileSync(tmpPath, JSON.stringify(value, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
+function writeJsonAtomicAsync(filePath, value) {
+  return enqueueFileWrite(filePath, async () => {
+    const dir = path.dirname(filePath);
+    await fsp.mkdir(dir, { recursive: true });
+    const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    const json = JSON.stringify(value);
+    try {
+      await fsp.writeFile(tmpPath, json, 'utf8');
+      try {
+        await fsp.rename(tmpPath, filePath);
+      } catch (renameErr) {
+        if (renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EACCES')) {
+          await delay(20);
+          await fsp.rename(tmpPath, filePath);
+        } else {
+          throw renameErr;
+        }
+      }
+    } catch (err) {
+      try {
+        await fsp.unlink(tmpPath);
+      } catch {
+        // ignore cleanup errors
+      }
+      throw err;
+    }
+  });
 }
 
 function loadUsers() {
-  const data = readJsonFile(USERS_FILE, { users: [] });
-  return Array.isArray(data?.users) ? data.users : [];
+  if (usersCache === null) {
+    const data = readJsonFile(USERS_FILE, { users: [] });
+    usersCache = Array.isArray(data?.users) ? data.users : [];
+  }
+  return usersCache;
 }
 
 function saveUsers(users) {
-  writeJsonAtomic(USERS_FILE, { users });
+  usersCache = users;
+  return writeJsonAtomicAsync(USERS_FILE, { users });
 }
 
 function hashToken(rawToken) {
@@ -52,16 +96,21 @@ function hashToken(rawToken) {
 }
 
 function loadSessions() {
-  const data = readJsonFile(SESSIONS_FILE, { sessions: [] });
-  const list = Array.isArray(data?.sessions) ? data.sessions : [];
+  if (sessionsCache === null) {
+    const data = readJsonFile(SESSIONS_FILE, { sessions: [] });
+    sessionsCache = Array.isArray(data?.sessions) ? data.sessions : [];
+  }
   const now = Date.now();
-  return list.filter((s) => s && typeof s.tokenHash === 'string' && typeof s.userId === 'string' && s.expiresAt > now);
+  return sessionsCache.filter(
+    (s) => s && typeof s.tokenHash === 'string' && typeof s.userId === 'string' && s.expiresAt > now
+  );
 }
 
 function saveSessions(sessions) {
   const now = Date.now();
   const active = sessions.filter((s) => s && s.expiresAt > now);
-  writeJsonAtomic(SESSIONS_FILE, { sessions: active });
+  sessionsCache = active;
+  return writeJsonAtomicAsync(SESSIONS_FILE, { sessions: active });
 }
 
 function hashPassword(password, salt) {
@@ -106,28 +155,61 @@ function getProfileFilePath(userId) {
   return path.join(PROFILES_DIR, `${userId}.json`);
 }
 
-function loadProfileMeta(userId) {
+function setProfileCache(userId, meta) {
+  if (profileCache.has(userId)) {
+    profileCache.delete(userId);
+  }
+  profileCache.set(userId, meta);
+  while (profileCache.size > MAX_PROFILE_CACHE_ENTRIES) {
+    const oldestKey = profileCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    profileCache.delete(oldestKey);
+  }
+}
+
+async function loadProfileMeta(userId) {
+  const cached = profileCache.get(userId);
+  if (cached) {
+    profileCache.delete(userId);
+    profileCache.set(userId, cached);
+    return cached;
+  }
   try {
     const filePath = getProfileFilePath(userId);
-    if (!fs.existsSync(filePath)) return { exists: false, updatedAt: null, data: null };
-    const parsed = readJsonFile(filePath, null);
-    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object') {
-      return { exists: false, updatedAt: null, data: null };
+    const raw = await fsp.readFile(filePath, 'utf8');
+    if (!raw.trim()) {
+      const empty = { exists: false, updatedAt: null, data: null };
+      setProfileCache(userId, empty);
+      return empty;
     }
-    return {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object') {
+      const empty = { exists: false, updatedAt: null, data: null };
+      setProfileCache(userId, empty);
+      return empty;
+    }
+    const meta = {
       exists: true,
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : null,
       data: parsed.data,
     };
-  } catch {
+    setProfileCache(userId, meta);
+    return meta;
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      const empty = { exists: false, updatedAt: null, data: null };
+      setProfileCache(userId, empty);
+      return empty;
+    }
     return { exists: false, updatedAt: null, data: null };
   }
 }
 
-function saveProfileData(userId, profileData) {
+async function saveProfileData(userId, profileData) {
   const filePath = getProfileFilePath(userId);
   const updatedAt = Date.now();
-  writeJsonAtomic(filePath, {
+  setProfileCache(userId, { exists: true, updatedAt, data: profileData });
+  await writeJsonAtomicAsync(filePath, {
     version: 1,
     updatedAt,
     data: profileData,
@@ -209,7 +291,7 @@ function clearSessionCookie(res, req) {
   );
 }
 
-function createSessionForUser(res, userId, req) {
+async function createSessionForUser(res, userId, req) {
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashToken(rawToken);
   const now = Date.now();
@@ -220,7 +302,7 @@ function createSessionForUser(res, userId, req) {
     createdAt: now,
     expiresAt: now + SESSION_TTL_MS,
   });
-  saveSessions(sessions);
+  await saveSessions(sessions);
   setSessionCookie(res, rawToken, req);
 }
 
@@ -927,7 +1009,7 @@ export function createAccountMiddleware() {
           sendJson(res, 200, { user: null, hasProfile: false, profileUpdatedAt: null });
           return;
         }
-        const meta = loadProfileMeta(auth.user.id);
+        const meta = await loadProfileMeta(auth.user.id);
         sendJson(res, 200, {
           user: toPublicUser(auth.user),
           hasProfile: meta.exists,
@@ -988,16 +1070,16 @@ export function createAccountMiddleware() {
         };
 
         users.push(user);
-        saveUsers(users);
+        await saveUsers(users);
 
         let hasProfile = false;
         let profileUpdatedAt = null;
         if (isPlainObject(body.initialProfile)) {
-          profileUpdatedAt = saveProfileData(user.id, body.initialProfile);
+          profileUpdatedAt = await saveProfileData(user.id, body.initialProfile);
           hasProfile = true;
         }
 
-        createSessionForUser(res, user.id, req);
+        await createSessionForUser(res, user.id, req);
         sendJson(res, 201, {
           user: toPublicUser(user),
           hasProfile,
@@ -1024,8 +1106,8 @@ export function createAccountMiddleware() {
           return;
         }
 
-        createSessionForUser(res, user.id, req);
-        const meta = loadProfileMeta(user.id);
+        await createSessionForUser(res, user.id, req);
+        const meta = await loadProfileMeta(user.id);
         sendJson(res, 200, {
           user: toPublicUser(user),
           hasProfile: meta.exists,
@@ -1040,7 +1122,7 @@ export function createAccountMiddleware() {
         if (rawToken) {
           const tokenHash = hashToken(rawToken);
           const sessions = loadSessions().filter((s) => s.tokenHash !== tokenHash);
-          saveSessions(sessions);
+          await saveSessions(sessions);
         }
         clearSessionCookie(res, req);
         sendJson(res, 200, { ok: true });
@@ -1077,7 +1159,7 @@ export function createAccountMiddleware() {
         target.passwordSalt = nextSalt;
         target.passwordHash = hashPassword(newPassword, nextSalt);
         target.updatedAt = Date.now();
-        saveUsers(users);
+        await saveUsers(users);
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -1102,7 +1184,7 @@ export function createAccountMiddleware() {
         res.flushHeaders?.();
 
         const userId = auth.user.id;
-        const meta = loadProfileMeta(userId);
+        const meta = await loadProfileMeta(userId);
         const watchlistSync = extractWatchlistSyncFromProfile(meta.data);
         const alertSync = extractAlertSyncFromProfile(meta.data);
         const indicatorSync = extractIndicatorSyncFromProfile(meta.data);
@@ -1171,7 +1253,7 @@ export function createAccountMiddleware() {
         const clientId = typeof body.clientId === 'string' ? body.clientId : '';
 
         const userId = auth.user.id;
-        const meta = loadProfileMeta(userId);
+        const meta = await loadProfileMeta(userId);
         const existingWatchlist = extractWatchlistSyncFromProfile(meta.data);
         if (existingWatchlist && existingWatchlist.watchlistsUpdatedAt > incomingTs) {
           sendJson(res, 200, {
@@ -1233,7 +1315,7 @@ export function createAccountMiddleware() {
           customSymbols: nextCustomSymbols,
         };
 
-        const updatedAt = saveProfileData(userId, nextProfile);
+        const updatedAt = await saveProfileData(userId, nextProfile);
         broadcastWatchlistEvent(
           userId,
           {
@@ -1306,7 +1388,7 @@ export function createAccountMiddleware() {
         const clientId = typeof body.clientId === 'string' ? body.clientId : '';
 
         const userId = auth.user.id;
-        const meta = loadProfileMeta(userId);
+        const meta = await loadProfileMeta(userId);
         const existingAlert = extractAlertSyncFromProfile(meta.data);
         if (existingAlert && existingAlert.alertsUpdatedAt > incomingTs) {
           sendJson(res, 200, {
@@ -1370,7 +1452,7 @@ export function createAccountMiddleware() {
           },
         };
 
-        const updatedAt = saveProfileData(userId, nextProfile);
+        const updatedAt = await saveProfileData(userId, nextProfile);
         broadcastAlertEvent(
           userId,
           {
@@ -1413,7 +1495,7 @@ export function createAccountMiddleware() {
         const clientId = typeof body.clientId === 'string' ? body.clientId : '';
 
         const userId = auth.user.id;
-        const meta = loadProfileMeta(userId);
+        const meta = await loadProfileMeta(userId);
         const existingIndicator = extractIndicatorSyncFromProfile(meta.data);
         if (existingIndicator && existingIndicator.indicatorsUpdatedAt > incomingTs) {
           sendJson(res, 200, {
@@ -1445,7 +1527,7 @@ export function createAccountMiddleware() {
           },
         };
 
-        const updatedAt = saveProfileData(userId, nextProfile);
+        const updatedAt = await saveProfileData(userId, nextProfile);
         broadcastIndicatorEvent(
           userId,
           {
@@ -1488,7 +1570,7 @@ export function createAccountMiddleware() {
         const clientId = typeof body.clientId === 'string' ? body.clientId : '';
 
         const userId = auth.user.id;
-        const meta = loadProfileMeta(userId);
+        const meta = await loadProfileMeta(userId);
         const existingRightPanel = extractRightPanelSyncFromProfile(meta.data);
         if (existingRightPanel && existingRightPanel.rightPanelUpdatedAt > incomingTs) {
           sendJson(res, 200, {
@@ -1521,7 +1603,7 @@ export function createAccountMiddleware() {
           },
         };
 
-        const updatedAt = saveProfileData(userId, nextProfile);
+        const updatedAt = await saveProfileData(userId, nextProfile);
         broadcastRightPanelEvent(
           userId,
           {
@@ -1564,7 +1646,7 @@ export function createAccountMiddleware() {
         const clientId = typeof body.clientId === 'string' ? body.clientId : '';
 
         const userId = auth.user.id;
-        const meta = loadProfileMeta(userId);
+        const meta = await loadProfileMeta(userId);
         const existingPos = extractPositionDrawingSyncFromProfile(meta.data);
         if (existingPos && existingPos.positionDrawingsUpdatedAt > incomingTs) {
           sendJson(res, 200, {
@@ -1609,7 +1691,7 @@ export function createAccountMiddleware() {
           },
         };
 
-        const updatedAt = saveProfileData(userId, nextProfile);
+        const updatedAt = await saveProfileData(userId, nextProfile);
         broadcastPositionDrawingsEvent(
           userId,
           {
@@ -1663,7 +1745,7 @@ export function createAccountMiddleware() {
         const clientId = typeof body.clientId === 'string' ? body.clientId : '';
 
         const userId = auth.user.id;
-        const meta = loadProfileMeta(userId);
+        const meta = await loadProfileMeta(userId);
         const existingPaper = extractPaperTradingSyncFromProfile(meta.data);
         if (existingPaper && existingPaper.paperTradingUpdatedAt > incomingTs) {
           sendJson(res, 200, {
@@ -1696,7 +1778,7 @@ export function createAccountMiddleware() {
           },
         };
 
-        const updatedAt = saveProfileData(userId, nextProfile);
+        const updatedAt = await saveProfileData(userId, nextProfile);
         broadcastPaperTradingEvent(
           userId,
           {
@@ -1722,7 +1804,7 @@ export function createAccountMiddleware() {
           sendJson(res, 401, { error: 'Authentication required.' });
           return;
         }
-        const meta = loadProfileMeta(auth.user.id);
+        const meta = await loadProfileMeta(auth.user.id);
         sendJson(res, 200, {
           profile: meta.exists ? meta.data : null,
           updatedAt: meta.updatedAt,
@@ -1744,7 +1826,7 @@ export function createAccountMiddleware() {
         }
 
         const userId = auth.user.id;
-        const existingMeta = loadProfileMeta(userId);
+        const existingMeta = await loadProfileMeta(userId);
         const existingWl = extractWatchlistSyncFromProfile(existingMeta.data);
         const existingAlert = extractAlertSyncFromProfile(existingMeta.data);
         const existingInd = extractIndicatorSyncFromProfile(existingMeta.data);
@@ -1944,7 +2026,7 @@ export function createAccountMiddleware() {
           shouldBroadcastPaperTrading = true;
         }
 
-        const updatedAt = saveProfileData(userId, nextProfile);
+        const updatedAt = await saveProfileData(userId, nextProfile);
 
         if (shouldBroadcastWatchlist) {
           const broadcastWl = extractWatchlistSyncFromProfile(nextProfile);

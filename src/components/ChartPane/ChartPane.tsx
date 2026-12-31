@@ -5209,8 +5209,21 @@ export const ChartPane = React.memo(
             isLoadingMoreRef.current = false;
             return;
           }
-          fetchKlines(curPane.symbol, curPane.interval, 300, oldest.time * 1000 - 1)
+          const reqSymbol = curPane.symbol;
+          const reqInterval = curPane.interval;
+          fetchKlines(reqSymbol, reqInterval, 300, oldest.time * 1000 - 1)
             .then(({ candles: older }) => {
+              const latestPane = useTradeStore
+                .getState()
+                .panes.find((p) => p.id === pane.id);
+              if (
+                !latestPane ||
+                latestPane.symbol !== reqSymbol ||
+                latestPane.interval !== reqInterval ||
+                chartRef.current !== chart
+              ) {
+                return;
+              }
               if (older.length < 10) {
                 hasMoreHistoryRef.current = false;
                 return;
@@ -5231,20 +5244,20 @@ export const ChartPane = React.memo(
                 candleIndexByTimeRef.current.set(merged[ci].time, ci);
               }
               setSymbolCandles(
-                curPane.symbol,
+                latestPane.symbol,
                 merged,
-                curPane.interval,
-                resolveLastBarConfirmed(merged, curPane.interval, activeExchangeRef.current)
+                latestPane.interval,
+                resolveLastBarConfirmed(merged, latestPane.interval, activeExchangeRef.current)
               );
               mergeHistoricalKlinesToCache(
-                curPane.symbol,
-                curPane.interval,
+                latestPane.symbol,
+                latestPane.interval,
                 merged,
                 activeExchangeRef.current
               );
               const prevRange = chart.timeScale().getVisibleLogicalRange();
-              mainSeriesRef.current?.setData(mapCandlesForStyle(merged, curPane.style) as never);
-              syncIndicatorsAsync(chart, merged, curPane.indicators);
+              mainSeriesRef.current?.setData(mapCandlesForStyle(merged, latestPane.style) as never);
+              syncIndicatorsAsync(chart, merged, latestPane.indicators);
               if (prevRange) {
                 chart.timeScale().setVisibleLogicalRange({
                   from: prevRange.from + addedCount,
@@ -5845,7 +5858,13 @@ export const ChartPane = React.memo(
             candles[prevLen - 1]?.time === prevLastTime;
 
           candlesRef.current = candles;
-          candleByTimeRef.current = new Map(candles.map((c) => [c.time, c]));
+          if (!canFastUpdate || candleByTimeRef.current.size !== prevLen) {
+            candleByTimeRef.current = new Map(candles.map((c) => [c.time, c]));
+          } else {
+            for (let ci = Math.max(0, prevLen - 1); ci < candles.length; ci += 1) {
+              candleByTimeRef.current.set(candles[ci].time, candles[ci]);
+            }
+          }
           if (!canFastUpdate || candleIndexByTimeRef.current.size !== prevLen) {
             candleIndexByTimeRef.current.clear();
             for (let ci = 0; ci < candles.length; ci += 1) {
@@ -5876,7 +5895,13 @@ export const ChartPane = React.memo(
               for (let i = tailStart; i < candles.length; i += 1) {
                 const bar = candles[i];
                 mainSeriesRef.current.update(
-                  mapSingleBarForStyle(candles.slice(0, i + 1), bar, curStyle) as never
+                  mapSingleBarForStyle(
+                    curStyle === 'heikinAshi'
+                      ? candles.slice(Math.max(0, i - 2), i + 1)
+                      : candles,
+                    bar,
+                    curStyle
+                  ) as never
                 );
                 const volInd = curPane.indicators.find((ind) => ind.type === 'VOLUME' && ind.visible);
                 if (volInd) {
@@ -5982,13 +6007,62 @@ export const ChartPane = React.memo(
           mainSeriesRef.current.setData(mapCandlesForStyle(candles, curStyle) as never);
         } else {
           if (mainSeriesRef.current) {
+            const oldSeries = mainSeriesRef.current;
             try {
-              activeChart.removeSeries(mainSeriesRef.current);
+              markersPluginRef.current?.detach();
             } catch {
               // ignore
             }
-            indicatorPriceLinesRef.current = [];
             markersPluginRef.current = null;
+            for (const fp of fillPrimitivesRef.current) {
+              if (fp.series === oldSeries) {
+                try {
+                  oldSeries.detachPrimitive(fp.primitive);
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            fillPrimitivesRef.current = fillPrimitivesRef.current.filter((fp) => fp.series !== oldSeries);
+            for (const lbp of lineBreakPrimitivesRef.current) {
+              if (lbp.series === oldSeries) {
+                try {
+                  oldSeries.detachPrimitive(lbp.primitive);
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            lineBreakPrimitivesRef.current = lineBreakPrimitivesRef.current.filter((lbp) => lbp.series !== oldSeries);
+            if (strategyOverlayRef.current?.series === oldSeries) {
+              try {
+                oldSeries.detachPrimitive(strategyOverlayRef.current.primitive);
+              } catch {
+                // ignore
+              }
+              strategyOverlayRef.current = null;
+            }
+            if (pineDrawingsRef.current?.series === oldSeries) {
+              try {
+                oldSeries.detachPrimitive(pineDrawingsRef.current.primitive);
+              } catch {
+                // ignore
+              }
+              pineDrawingsRef.current = null;
+            }
+            for (const pl of indicatorPriceLinesRef.current) {
+              try {
+                oldSeries.removePriceLine(pl);
+              } catch {
+                // ignore
+              }
+            }
+            indicatorPriceLinesRef.current = [];
+            try {
+              activeChart.removeSeries(oldSeries);
+            } catch {
+              // ignore
+            }
           }
           const series = createMainSeries(activeChart, curStyle, sample);
           mainSeriesRef.current = series;
@@ -6332,13 +6406,62 @@ export const ChartPane = React.memo(
           ? chart.priceScale('right').getVisibleRange()
           : null;
       if (mainSeriesRef.current) {
+        const oldSeries = mainSeriesRef.current;
         try {
-          chart.removeSeries(mainSeriesRef.current);
+          markersPluginRef.current?.detach();
         } catch {
           // ignore
         }
-        indicatorPriceLinesRef.current = [];
         markersPluginRef.current = null;
+        for (const fp of fillPrimitivesRef.current) {
+          if (fp.series === oldSeries) {
+            try {
+              oldSeries.detachPrimitive(fp.primitive);
+            } catch {
+              // ignore
+            }
+          }
+        }
+        fillPrimitivesRef.current = fillPrimitivesRef.current.filter((fp) => fp.series !== oldSeries);
+        for (const lbp of lineBreakPrimitivesRef.current) {
+          if (lbp.series === oldSeries) {
+            try {
+              oldSeries.detachPrimitive(lbp.primitive);
+            } catch {
+              // ignore
+            }
+          }
+        }
+        lineBreakPrimitivesRef.current = lineBreakPrimitivesRef.current.filter((lbp) => lbp.series !== oldSeries);
+        if (strategyOverlayRef.current?.series === oldSeries) {
+          try {
+            oldSeries.detachPrimitive(strategyOverlayRef.current.primitive);
+          } catch {
+            // ignore
+          }
+          strategyOverlayRef.current = null;
+        }
+        if (pineDrawingsRef.current?.series === oldSeries) {
+          try {
+            oldSeries.detachPrimitive(pineDrawingsRef.current.primitive);
+          } catch {
+            // ignore
+          }
+          pineDrawingsRef.current = null;
+        }
+        for (const pl of indicatorPriceLinesRef.current) {
+          try {
+            oldSeries.removePriceLine(pl);
+          } catch {
+            // ignore
+          }
+        }
+        indicatorPriceLinesRef.current = [];
+        try {
+          chart.removeSeries(oldSeries);
+        } catch {
+          // ignore
+        }
       }
       const series = createMainSeries(chart, pane.style, candles[candles.length - 1].close);
       mainSeriesRef.current = series;

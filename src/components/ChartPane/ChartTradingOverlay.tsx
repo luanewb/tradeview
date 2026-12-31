@@ -30,7 +30,7 @@ import type {
 } from '../../types/trading';
 import { calculateHeikinAshi, formatPrice, getPricePrecision } from '../../utils/indicators';
 import { playChime } from '../../utils/sound';
-import { getHandlePositions, pointToXY, xyToPointWithSnap } from './drawingGeometry';
+import { findLastCandleAtOrBefore, getHandlePositions, pointToXY, xyToPointWithSnap } from './drawingGeometry';
 import {
   TradingLinesPrimitive,
   type TradingLineDragPreview,
@@ -81,9 +81,8 @@ function resolveCandleTimeForMs(
   if (candles.length > 0) {
     if (tsSec >= candles[candles.length - 1].time) return candles[candles.length - 1].time;
     if (tsSec < candles[0].time) return Math.floor(tsSec / stepSec) * stepSec;
-    for (let i = candles.length - 1; i >= 0; i--) {
-      if (candles[i].time <= tsSec) return candles[i].time;
-    }
+    const idx = findLastCandleAtOrBefore(candles, tsSec);
+    if (idx >= 0) return candles[idx].time;
   }
   return Math.floor(tsSec / stepSec) * stepSec;
 }
@@ -114,8 +113,6 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     openOrders,
     showChartOrders,
     toggleShowChartOrders,
-    drawings,
-    selectedDrawingId,
     hideDrawings,
     magnetMode,
     magnetStrength,
@@ -146,8 +143,6 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
       openOrders: s.openOrders,
       showChartOrders: s.showChartOrders,
       toggleShowChartOrders: s.toggleShowChartOrders,
-      drawings: s.drawings,
-      selectedDrawingId: s.selectedDrawingId,
       hideDrawings: s.hideDrawings,
       magnetMode: s.magnetMode,
       magnetStrength: s.magnetStrength,
@@ -702,8 +697,6 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     magnetStrength,
     livePrice,
     positions,
-    drawings,
-    selectedDrawingId,
     hideDrawings,
     onActivatePane,
     bnResolved,
@@ -721,8 +714,6 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     magnetStrength,
     livePrice,
     positions,
-    drawings,
-    selectedDrawingId,
     hideDrawings,
     onActivatePane,
     bnResolved,
@@ -759,9 +750,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     const isOverPositionHandle = (x: number, y: number, paneSize: { width: number; height: number }) => {
       const cur = latestRef.current;
       if (cur.hideDrawings) return false;
+      const storeDrawings = useTradeStore.getState().drawings;
       const stepSec = INTERVAL_SECONDS[cur.interval];
-      for (let i = cur.drawings.length - 1; i >= 0; i--) {
-        const d = cur.drawings[i];
+      for (let i = storeDrawings.length - 1; i >= 0; i--) {
+        const d = storeDrawings[i];
         if (!d.visible || d.symbol !== cur.symbol || !isPositionTool(d.tool)) continue;
         const coords = d.points
           .map((pt) => pointToXY(pt, chart, mainSeries, candlesRef.current, stepSec))
@@ -774,28 +766,56 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
       return false;
     };
 
+    let hoverRafId: number | null = null;
+    let pendingHoverClient: { x: number; y: number } | null = null;
+
     const onMouseMove = (e: MouseEvent) => {
       if (isDraggingRef.current) return;
       const cur = latestRef.current;
-      if (cur.activeTool !== 'cursor') {
+      if (cur.activeTool !== 'cursor' || cur.tradingLines.length === 0) {
+        if (hoverRafId !== null) {
+          window.cancelAnimationFrame(hoverRafId);
+          hoverRafId = null;
+          pendingHoverClient = null;
+        }
         primitiveRef.current?.setHoveredLine(null, null);
         return;
       }
-      const paneSize = getPane0Bounds();
-      const { x, y } = getLocalXY(e);
-      if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) {
-        primitiveRef.current?.setHoveredLine(null, null);
-        return;
-      }
-      if (isOverPositionHandle(x, y, paneSize)) {
-        primitiveRef.current?.setHoveredLine(null, null);
-        return;
-      }
-      const hit = primitiveRef.current?.hitTestLines(x, y);
-      primitiveRef.current?.setHoveredLine(hit?.item.id ?? null, hit?.target ?? null);
+      pendingHoverClient = { x: e.clientX, y: e.clientY };
+      if (hoverRafId !== null) return;
+      hoverRafId = window.requestAnimationFrame(() => {
+        hoverRafId = null;
+        const pt = pendingHoverClient;
+        pendingHoverClient = null;
+        if (!pt || isDraggingRef.current) return;
+        const latest = latestRef.current;
+        if (latest.activeTool !== 'cursor' || latest.tradingLines.length === 0) {
+          primitiveRef.current?.setHoveredLine(null, null);
+          return;
+        }
+        const paneSize = getPane0Bounds();
+        const rect = container.getBoundingClientRect();
+        const x = pt.x - rect.left;
+        const y = pt.y - rect.top;
+        if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) {
+          primitiveRef.current?.setHoveredLine(null, null);
+          return;
+        }
+        if (isOverPositionHandle(x, y, paneSize)) {
+          primitiveRef.current?.setHoveredLine(null, null);
+          return;
+        }
+        const hit = primitiveRef.current?.hitTestLines(x, y);
+        primitiveRef.current?.setHoveredLine(hit?.item.id ?? null, hit?.target ?? null);
+      });
     };
 
     const onMouseLeave = () => {
+      if (hoverRafId !== null) {
+        window.cancelAnimationFrame(hoverRafId);
+        hoverRafId = null;
+        pendingHoverClient = null;
+      }
       if (!isDraggingRef.current) {
         primitiveRef.current?.setHoveredLine(null, null);
       }
@@ -850,6 +870,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
 
       dragCleanupRef.current?.();
       isDraggingRef.current = true;
+      const dragHaCandles =
+        cur.chartStyle === 'heikinAshi' && candlesRef.current.length > 0
+          ? calculateHeikinAshi(candlesRef.current)
+          : null;
 
       const restoreDrawing = () => {
         if (activeDrawingId && origDrawingPoints) {
@@ -872,7 +896,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
         if (latest.magnetMode && candlesRef.current.length > 0) {
           const snapCandles =
             latest.chartStyle === 'heikinAshi'
-              ? calculateHeikinAshi(candlesRef.current)
+              ? (dragHaCandles ?? calculateHeikinAshi(candlesRef.current))
               : candlesRef.current;
           const snapRes = xyToPointWithSnap(
             mxy.x,
@@ -1310,6 +1334,11 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
     container.addEventListener('contextmenu', onContextMenu, { capture: false });
 
     return () => {
+      if (hoverRafId !== null) {
+        window.cancelAnimationFrame(hoverRafId);
+        hoverRafId = null;
+        pendingHoverClient = null;
+      }
       container.removeEventListener('mousedown', onMouseDownCapture, { capture: true });
       container.removeEventListener('mousemove', onMouseMove);
       container.removeEventListener('mouseleave', onMouseLeave);

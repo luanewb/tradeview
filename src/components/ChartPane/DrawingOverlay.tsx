@@ -373,9 +373,48 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
     onTouchDrawingSelect,
   };
 
+  const haSnapCacheRef = useRef<{
+    raw: Candle[];
+    len: number;
+    lastTime: number;
+    lastOpen: number;
+    lastHigh: number;
+    lastLow: number;
+    lastClose: number;
+    ha: Candle[];
+  } | null>(null);
+
   const getSnapCandles = useCallback(() => {
     const raw = candlesRef.current;
-    return latestRef.current.chartStyle === 'heikinAshi' ? calculateHeikinAshi(raw) : raw;
+    if (latestRef.current.chartStyle !== 'heikinAshi') return raw;
+    const len = raw.length;
+    if (len === 0) return raw;
+    const last = raw[len - 1];
+    const cached = haSnapCacheRef.current;
+    if (
+      cached &&
+      cached.raw === raw &&
+      cached.len === len &&
+      cached.lastTime === last.time &&
+      cached.lastOpen === last.open &&
+      cached.lastHigh === last.high &&
+      cached.lastLow === last.low &&
+      cached.lastClose === last.close
+    ) {
+      return cached.ha;
+    }
+    const ha = calculateHeikinAshi(raw);
+    haSnapCacheRef.current = {
+      raw,
+      len,
+      lastTime: last.time,
+      lastOpen: last.open,
+      lastHigh: last.high,
+      lastLow: last.low,
+      lastClose: last.close,
+      ha,
+    };
+    return ha;
   }, [candlesRef]);
 
   const resolveDrawPoint = useCallback(
@@ -415,27 +454,29 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
     (x: number, y: number, shiftKey: boolean) => {
       const res = resolveDrawPoint(x, y, shiftKey);
       if (!res) {
-        setDrawingCursor(null);
-        setSnapIndicator(null);
+        drawingCursorPointRef.current = null;
+        magnetSnapPointRef.current = null;
+        primitiveRef.current?.setDrawHoverState(null, null);
         return;
       }
-      setDrawingCursor(res.point);
-      setSnapIndicator(res.snapped ? res.point : null);
+      const snapPt = res.snapped ? res.point : null;
+      drawingCursorPointRef.current = res.point;
+      magnetSnapPointRef.current = snapPt;
+      let nextDraft: DrawingObject | null | undefined;
       if (draftPointsRef.current.length > 0) {
         const cur = latestRef.current;
         hoverPointRef.current = res.point;
-        primitiveRef.current?.setDraft(
-          buildDraftObject(
-            cur.activeTool,
-            cur.symbol,
-            draftPointsRef.current,
-            res.point,
-            cur.drawingToolDefaults
-          )
+        nextDraft = buildDraftObject(
+          cur.activeTool,
+          cur.symbol,
+          draftPointsRef.current,
+          res.point,
+          cur.drawingToolDefaults
         );
       }
+      primitiveRef.current?.setDrawHoverState(res.point, snapPt, nextDraft);
     },
-    [resolveDrawPoint, setDrawingCursor, setSnapIndicator]
+    [resolveDrawPoint]
   );
 
   // Attach/detach native Canvas2D primitive when mainSeries or PrimitiveCtor changes (ensures Vite HMR updates render immediately)
@@ -668,9 +709,13 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
       return hitTestAlertBadges(x, y, badges, extraRadius);
     };
 
-    const updateHoverFromMouse = (e: MouseEvent) => {
+    const updateHoverAtClientXY = (clientX: number, clientY: number) => {
       const cur = latestRef.current;
-      if (cur.activeTool !== 'cursor' || cur.hideDrawings) {
+      if (
+        cur.activeTool !== 'cursor' ||
+        cur.hideDrawings ||
+        (cur.symbolDrawings.length === 0 && cur.symbolDrawingAlerts.length === 0)
+      ) {
         primitiveRef.current?.setHoveredAlertId(null);
         primitiveRef.current?.setHoveredDrawingId(null);
         return;
@@ -681,7 +726,7 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
         primitiveRef.current?.setHoveredDrawingId(null);
         return;
       }
-      const { x, y } = getLocalXY(e);
+      const { x, y } = getLocalXYFromClient(clientX, clientY);
       if (x < 0 || y < 0 || x > paneSize.width || y > paneSize.height) {
         primitiveRef.current?.setHoveredAlertId(null);
         primitiveRef.current?.setHoveredDrawingId(null);
@@ -707,11 +752,45 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
       primitiveRef.current?.setHoveredDrawingId(hit?.drawing.id ?? null);
     };
 
+    const updateHoverFromMouse = (e: MouseEvent) => {
+      updateHoverAtClientXY(e.clientX, e.clientY);
+    };
+
+    let hoverRafId: number | null = null;
+    let pendingHoverClient: { x: number; y: number } | null = null;
+
     const onMouseMove = (e: MouseEvent) => {
-      updateHoverFromMouse(e);
+      const cur = latestRef.current;
+      if (
+        cur.activeTool !== 'cursor' ||
+        cur.hideDrawings ||
+        (cur.symbolDrawings.length === 0 && cur.symbolDrawingAlerts.length === 0)
+      ) {
+        if (hoverRafId !== null) {
+          window.cancelAnimationFrame(hoverRafId);
+          hoverRafId = null;
+          pendingHoverClient = null;
+        }
+        primitiveRef.current?.setHoveredAlertId(null);
+        primitiveRef.current?.setHoveredDrawingId(null);
+        return;
+      }
+      pendingHoverClient = { x: e.clientX, y: e.clientY };
+      if (hoverRafId !== null) return;
+      hoverRafId = window.requestAnimationFrame(() => {
+        hoverRafId = null;
+        const pt = pendingHoverClient;
+        pendingHoverClient = null;
+        if (pt) updateHoverAtClientXY(pt.x, pt.y);
+      });
     };
 
     const onMouseLeave = () => {
+      if (hoverRafId !== null) {
+        window.cancelAnimationFrame(hoverRafId);
+        hoverRafId = null;
+        pendingHoverClient = null;
+      }
       primitiveRef.current?.setHoveredAlertId(null);
       primitiveRef.current?.setHoveredDrawingId(null);
     };
@@ -1326,6 +1405,11 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
     container.addEventListener('mouseleave', onMouseLeave);
 
     return () => {
+      if (hoverRafId !== null) {
+        window.cancelAnimationFrame(hoverRafId);
+        hoverRafId = null;
+        pendingHoverClient = null;
+      }
       container.removeEventListener('mousedown', onMouseDownCapture, { capture: true });
       container.removeEventListener('touchstart', onTouchStartCapture, { capture: true });
       container.removeEventListener('dblclick', onDblClickCapture, { capture: true });
@@ -1560,7 +1644,12 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
       hoverPointRef.current = null;
       setSnapIndicator(null);
 
+      let freehandDraftRafId: number | null = null;
       const cleanup = () => {
+        if (freehandDraftRafId !== null) {
+          window.cancelAnimationFrame(freehandDraftRafId);
+          freehandDraftRafId = null;
+        }
         activePointerIdRef.current = null;
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
@@ -1587,16 +1676,20 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
         );
         if (!pt) return;
         lastRecXY = { x: mx, y: my };
-        setDraftPoints([...draftPointsRef.current, pt]);
-        const cur = latestRef.current;
-        primitiveRef.current?.setDraft(
-          buildDraftObject(tool, cur.symbol, draftPointsRef.current, null, cur.drawingToolDefaults)
-        );
+        draftPointsRef.current.push(pt);
+        if (freehandDraftRafId !== null) return;
+        freehandDraftRafId = window.requestAnimationFrame(() => {
+          freehandDraftRafId = null;
+          const cur = latestRef.current;
+          primitiveRef.current?.setDraft(
+            buildDraftObject(tool, cur.symbol, draftPointsRef.current, null, cur.drawingToolDefaults)
+          );
+        });
       };
 
       const onUp = (ev: PointerEvent) => {
         if (ev.pointerId !== e.pointerId) return;
-        const pts = draftPointsRef.current;
+        const pts = draftPointsRef.current.slice();
         const cur = latestRef.current;
         setDraftPoints([]);
         primitiveRef.current?.setDraft(null);

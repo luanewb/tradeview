@@ -36,6 +36,13 @@ export interface GeometricCanvasDrawParams {
     xEnd: number,
     yLine: number
   ) => { x: number; y: number; w: number; h: number } | null;
+  prepareOnLineText?: (
+    ctx: CanvasRenderingContext2D,
+    d: DrawingObject,
+    xStart: number,
+    xEnd: number,
+    yLine: number
+  ) => { cutoutRect: { x: number; y: number; w: number; h: number } | null; render: () => void } | null;
 }
 
 function clipExcludingRect(
@@ -111,6 +118,7 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
     drawHandles,
     drawOnLineText,
     getOnLineTextCutout,
+    prepareOnLineText,
   } = params;
 
   if (coords.length === 0) return;
@@ -202,9 +210,13 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
 
   if (d.tool === 'arrow') {
     const ext = extendLine(p1, p2, width, height, Boolean(d.extendLeft), Boolean(d.extendRight));
-    const cutout =
-      getOnLineTextCutout?.(ctx, d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2) ??
-      null;
+    const txStart = Math.min(p1.x, p2.x);
+    const txEnd = Math.max(p1.x, p2.x);
+    const tyLine = (p1.y + p2.y) / 2;
+    const preparedText = prepareOnLineText?.(ctx, d, txStart, txEnd, tyLine) ?? null;
+    const cutout = preparedText
+      ? preparedText.cutoutRect
+      : (getOnLineTextCutout?.(ctx, d, txStart, txEnd, tyLine) ?? null);
     ctx.save();
     ctx.save();
     clipExcludingRect(ctx, width, height, cutout);
@@ -224,7 +236,8 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
     drawArrowHead(ctx, p1, p2, headLen, Math.PI / 6.5, true, d.color);
     ctx.restore();
 
-    drawOnLineText(ctx, d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2);
+    if (preparedText) preparedText.render();
+    else if (!prepareOnLineText) drawOnLineText(ctx, d, txStart, txEnd, tyLine);
     drawHandles();
     return;
   }
@@ -238,9 +251,13 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
       len > headLen * 0.7
         ? { x: p2.x - Math.cos(angle) * headLen * 0.65, y: p2.y - Math.sin(angle) * headLen * 0.65 }
         : p1;
-    const cutout =
-      getOnLineTextCutout?.(ctx, d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2) ??
-      null;
+    const txStart = Math.min(p1.x, p2.x);
+    const txEnd = Math.max(p1.x, p2.x);
+    const tyLine = (p1.y + p2.y) / 2;
+    const preparedText = prepareOnLineText?.(ctx, d, txStart, txEnd, tyLine) ?? null;
+    const cutout = preparedText
+      ? preparedText.cutoutRect
+      : (getOnLineTextCutout?.(ctx, d, txStart, txEnd, tyLine) ?? null);
 
     ctx.save();
     ctx.save();
@@ -260,7 +277,8 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
     drawArrowHead(ctx, p1, p2, headLen, Math.PI / 5.2, true, d.color);
     ctx.restore();
 
-    drawOnLineText(ctx, d, Math.min(p1.x, p2.x), Math.max(p1.x, p2.x), (p1.y + p2.y) / 2);
+    if (preparedText) preparedText.render();
+    else if (!prepareOnLineText) drawOnLineText(ctx, d, txStart, txEnd, tyLine);
     drawHandles();
     return;
   }
@@ -275,6 +293,8 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
     const rw = Math.max(2, drawX2 - drawX1);
     const rh = Math.max(2, yBottom - yTop);
     const snap = (v: number) => (d.lineWidth <= 1.5 ? Math.floor(v) + 0.5 : v);
+    const tyLine = (yTop + yBottom) / 2;
+    const preparedText = prepareOnLineText?.(ctx, d, drawX1, drawX2, tyLine) ?? null;
 
     ctx.save();
     const fillColor = d.bgColor ?? d.color;
@@ -289,8 +309,10 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
       const midWidth = d.midlineWidth ?? 1;
       const midAlpha = Math.max(0, Math.min(1, (d.midlineOpacity ?? 100) / 100));
       if (midAlpha > 0 && midWidth > 0) {
-        const midY = midWidth <= 1.5 ? Math.floor((yTop + yBottom) / 2) + 0.5 : (yTop + yBottom) / 2;
-        const cutout = getOnLineTextCutout?.(ctx, d, drawX1, drawX2, (yTop + yBottom) / 2) ?? null;
+        const midY = midWidth <= 1.5 ? Math.floor(tyLine) + 0.5 : tyLine;
+        const cutout = preparedText
+          ? preparedText.cutoutRect
+          : (getOnLineTextCutout?.(ctx, d, drawX1, drawX2, tyLine) ?? null);
         ctx.save();
         clipExcludingRect(ctx, width, height, cutout);
         ctx.globalAlpha = midAlpha;
@@ -331,7 +353,8 @@ export function drawGeometricCanvas(params: GeometricCanvasDrawParams): void {
     }
     ctx.restore();
 
-    drawOnLineText(ctx, d, drawX1, drawX2, (yTop + yBottom) / 2);
+    if (preparedText) preparedText.render();
+    else if (!prepareOnLineText) drawOnLineText(ctx, d, drawX1, drawX2, tyLine);
     drawHandles();
     return;
   }

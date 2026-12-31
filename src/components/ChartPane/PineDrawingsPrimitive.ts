@@ -28,6 +28,47 @@ export interface PineDrawingsData {
   linefills: PineLineFillOutput[];
 }
 
+interface PreparedLine {
+  raw: PineLineOutput;
+  transparent: boolean;
+  dash: number[];
+  x1Norm: number;
+  x2Norm: number;
+}
+
+interface PreparedBox {
+  raw: PineBoxOutput;
+  bgTransparent: boolean;
+  borderTransparent: boolean;
+  borderDash: number[];
+  fontStr: string | null;
+  xLNorm: number;
+  xRNorm: number;
+}
+
+interface PreparedLabel {
+  raw: PineLabelOutput;
+  textLines: string[];
+  hasBg: boolean;
+  styleNorm: string;
+  fontStr: string;
+  lineH: number;
+  xNorm: number;
+}
+
+interface PreparedLineFill {
+  color: string;
+  l1: PreparedLine;
+  l2: PreparedLine;
+}
+
+const FONT_FAMILY =
+  '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif';
+const DASH_SOLID: number[] = [];
+const DASH_DASHED: number[] = [5, 3];
+const DASH_DOTTED: number[] = [2, 2];
+const MAX_TEXT_WIDTH_CACHE = 2048;
+
 function isTransparent(c: string | undefined): boolean {
   if (!c) return true;
   const trim = c.trim();
@@ -39,9 +80,9 @@ function isTransparent(c: string | undefined): boolean {
 }
 
 function lineDashFor(style: 'solid' | 'dashed' | 'dotted'): number[] {
-  if (style === 'dashed') return [5, 3];
-  if (style === 'dotted') return [2, 2];
-  return [];
+  if (style === 'dashed') return DASH_DASHED;
+  if (style === 'dotted') return DASH_DOTTED;
+  return DASH_SOLID;
 }
 
 function labelFontSize(sz: string): number {
@@ -59,6 +100,13 @@ function labelFontSize(sz: string): number {
     default:
       return 11;
   }
+}
+
+function normalizeX(x: number, xloc: 'bar_index' | 'bar_time'): number {
+  if (xloc === 'bar_time' && Number.isFinite(x) && x > 1e12) {
+    return x / 1000;
+  }
+  return x;
 }
 
 function drawRoundedRect(
@@ -89,22 +137,31 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
   private requestUpdate: (() => void) | null = null;
   private data: PineDrawingsData;
   private medianStepSec = 60;
-  private lineMap = new Map<string, PineLineOutput>();
-  private paneView: IPrimitivePaneView;
+  private preparedLines: PreparedLine[] = [];
+  private preparedBoxes: PreparedBox[] = [];
+  private preparedLabels: PreparedLabel[] = [];
+  private preparedLineFills: PreparedLineFill[] = [];
+  private textWidthCache = new Map<string, number>();
+  private lineCoordsCache = new Map<string, { x1: number; y1: number; x2: number; y2: number } | null>();
+  private readonly renderer: IPrimitivePaneRenderer;
+  private readonly paneView: IPrimitivePaneView;
+  private readonly paneViewsArray: readonly IPrimitivePaneView[];
 
   constructor(data: PineDrawingsData) {
     this.data = data;
     this.rebuildCache(data);
+    this.renderer = {
+      draw: (target: CanvasRenderTarget) => this.draw(target),
+    };
     this.paneView = {
       zOrder: (): PrimitivePaneViewZOrder => 'normal',
-      renderer: (): IPrimitivePaneRenderer => ({
-        draw: (target: CanvasRenderTarget) => this.draw(target),
-      }),
+      renderer: () => this.renderer,
     };
+    this.paneViewsArray = [this.paneView];
   }
 
   private rebuildCache(data: PineDrawingsData): void {
-    const { candles, lines } = data;
+    const { candles, lines, boxes, labels, linefills } = data;
     let step = 60;
     const n = candles.length;
     if (n >= 2) {
@@ -120,11 +177,79 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
       }
     }
     this.medianStepSec = step;
-    const map = new Map<string, PineLineOutput>();
+
+    const lineMap = new Map<string, PreparedLine>();
+    const preparedLines: PreparedLine[] = new Array(lines.length);
     for (let i = 0; i < lines.length; i++) {
-      map.set(lines[i].id, lines[i]);
+      const raw = lines[i];
+      const prep: PreparedLine = {
+        raw,
+        transparent: isTransparent(raw.color),
+        dash: lineDashFor(raw.style),
+        x1Norm: normalizeX(raw.x1, raw.xloc),
+        x2Norm: normalizeX(raw.x2, raw.xloc),
+      };
+      preparedLines[i] = prep;
+      lineMap.set(raw.id, prep);
     }
-    this.lineMap = map;
+
+    const preparedLineFills: PreparedLineFill[] = [];
+    for (let i = 0; i < linefills.length; i++) {
+      const lf = linefills[i];
+      if (isTransparent(lf.color)) continue;
+      const l1 = lineMap.get(lf.line1);
+      const l2 = lineMap.get(lf.line2);
+      if (!l1 || !l2) continue;
+      preparedLineFills.push({ color: lf.color, l1, l2 });
+    }
+
+    const preparedBoxes: PreparedBox[] = new Array(boxes.length);
+    for (let i = 0; i < boxes.length; i++) {
+      const raw = boxes[i];
+      const fs = raw.text ? labelFontSize(raw.textSize || 'size.tiny') : 0;
+      preparedBoxes[i] = {
+        raw,
+        bgTransparent: isTransparent(raw.bgcolor),
+        borderTransparent: raw.borderWidth <= 0 || isTransparent(raw.borderColor),
+        borderDash: lineDashFor(raw.borderStyle),
+        fontStr: raw.text ? `500 ${fs}px ${FONT_FAMILY}` : null,
+        xLNorm: normalizeX(raw.left, raw.xloc),
+        xRNorm: normalizeX(raw.right, raw.xloc),
+      };
+    }
+
+    const preparedLabels: PreparedLabel[] = [];
+    for (let i = 0; i < labels.length; i++) {
+      const raw = labels[i];
+      if (!raw.text) continue;
+      const fs = labelFontSize(raw.size);
+      preparedLabels.push({
+        raw,
+        textLines: raw.text.split('\n'),
+        hasBg: !isTransparent(raw.color),
+        styleNorm: raw.style.replace(/^label\./, ''),
+        fontStr: `600 ${fs}px ${FONT_FAMILY}`,
+        lineH: fs + 3,
+        xNorm: normalizeX(raw.x, raw.xloc),
+      });
+    }
+
+    this.preparedLines = preparedLines;
+    this.preparedBoxes = preparedBoxes;
+    this.preparedLabels = preparedLabels;
+    this.preparedLineFills = preparedLineFills;
+  }
+
+  private measureCached(ctx: CanvasRenderingContext2D, fontStr: string, text: string): number {
+    const key = `${fontStr}\0${text}`;
+    const cached = this.textWidthCache.get(key);
+    if (cached !== undefined) return cached;
+    const w = ctx.measureText(text).width;
+    if (this.textWidthCache.size >= MAX_TEXT_WIDTH_CACHE) {
+      this.textWidthCache.clear();
+    }
+    this.textWidthCache.set(key, w);
+    return w;
   }
 
   attached(param: SeriesAttachedParameter<Time>): void {
@@ -146,15 +271,22 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
-    return [this.paneView];
+    return this.paneViewsArray;
   }
 
   private draw(target: CanvasRenderTarget): void {
     if (!this.chart || !this.series) return;
-    const { candles, lines, labels, boxes, linefills } = this.data;
+    const { candles } = this.data;
+    const preparedLines = this.preparedLines;
+    const preparedBoxes = this.preparedBoxes;
+    const preparedLabels = this.preparedLabels;
+    const preparedLineFills = this.preparedLineFills;
     if (
       candles.length === 0 ||
-      (lines.length === 0 && labels.length === 0 && boxes.length === 0 && linefills.length === 0)
+      (preparedLines.length === 0 &&
+        preparedLabels.length === 0 &&
+        preparedBoxes.length === 0 &&
+        preparedLineFills.length === 0)
     ) {
       return;
     }
@@ -167,19 +299,66 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
     const firstTime = candles[0].time;
     const lastTime = candles[lastIdx].time;
     const medianStepSec = this.medianStepSec;
-    const lineMap = this.lineMap;
+    const lineCoordsCache = this.lineCoordsCache;
+    const hasLineFills = preparedLineFills.length > 0;
 
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       const w = mediaSize.width;
       const h = mediaSize.height;
       if (w <= 0 || h <= 0) return;
 
-      const c0 = timeScale.logicalToCoordinate(0 as Logical);
-      const c1 = timeScale.logicalToCoordinate(1 as Logical);
+      const c0Raw = timeScale.logicalToCoordinate(0 as Logical);
+      const c1Raw = timeScale.logicalToCoordinate(1 as Logical);
+      const c0 = c0Raw !== null ? Number(c0Raw) : null;
+      const c1 = c1Raw !== null ? Number(c1Raw) : null;
       const barSpacing =
-        c0 !== null && c1 !== null && Math.abs(Number(c1) - Number(c0)) > 0
-          ? Math.abs(Number(c1) - Number(c0))
+        c0 !== null && c1 !== null && Math.abs(c1 - c0) > 0
+          ? Math.abs(c1 - c0)
           : Number(timeScale.options().barSpacing) || 7;
+      const hasC0 = c0 !== null && Number.isFinite(c0);
+
+      const visLogical = timeScale.getVisibleLogicalRange();
+      const hasVisLog =
+        visLogical !== null &&
+        Number.isFinite(Number(visLogical.from)) &&
+        Number.isFinite(Number(visLogical.to));
+      const visFromLog = hasVisLog ? Number(visLogical.from) : -Infinity;
+      const visToLog = hasVisLog ? Number(visLogical.to) : Infinity;
+
+      const visRange = timeScale.getVisibleRange();
+      const visFromTime =
+        visRange && typeof visRange.from === 'number' && Number.isFinite(visRange.from)
+          ? visRange.from
+          : null;
+      const visToTime =
+        visRange && typeof visRange.to === 'number' && Number.isFinite(visRange.to)
+          ? visRange.to
+          : null;
+      const hasVisTime = visFromTime !== null && visToTime !== null;
+      const timePad = medianStepSec * 4;
+
+      let firstCoordInit = false;
+      let firstCoordVal: number | null = null;
+      let lastCoordInit = false;
+      let lastCoordVal: number | null = null;
+
+      const getFirstCoord = (): number | null => {
+        if (!firstCoordInit) {
+          firstCoordInit = true;
+          const v = timeScale.timeToCoordinate(firstTime as Time);
+          firstCoordVal = v !== null ? Number(v) : null;
+        }
+        return firstCoordVal;
+      };
+
+      const getLastCoord = (): number | null => {
+        if (!lastCoordInit) {
+          lastCoordInit = true;
+          const v = timeScale.timeToCoordinate(lastTime as Time);
+          lastCoordVal = v !== null ? Number(v) : null;
+        }
+        return lastCoordVal;
+      };
 
       const findCandleIndexBySec = (sec: number): number => {
         let lo = 0;
@@ -194,40 +373,38 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
         return Math.max(0, Math.min(lastIdx, hi));
       };
 
-      const xToCoord = (x: number, xloc: 'bar_index' | 'bar_time'): number | null => {
-        if (!Number.isFinite(x)) return null;
+      const xToCoord = (xNorm: number, xloc: 'bar_index' | 'bar_time'): number | null => {
+        if (!Number.isFinite(xNorm)) return null;
         if (xloc === 'bar_time') {
-          const sec = x > 1e12 ? x / 1000 : x;
-          if (sec < firstTime) {
-            const firstCoord = timeScale.timeToCoordinate(firstTime as Time);
-            if (firstCoord === null) return null;
-            return Number(firstCoord) + ((sec - firstTime) / medianStepSec) * barSpacing;
+          if (xNorm < firstTime) {
+            const fc = getFirstCoord();
+            if (fc === null) return null;
+            return fc + ((xNorm - firstTime) / medianStepSec) * barSpacing;
           }
-          if (sec > lastTime) {
-            const lastCoord = timeScale.timeToCoordinate(lastTime as Time);
-            if (lastCoord === null) return null;
-            return Number(lastCoord) + ((sec - lastTime) / medianStepSec) * barSpacing;
+          if (xNorm > lastTime) {
+            const lc = getLastCoord();
+            if (lc === null) return null;
+            return lc + ((xNorm - lastTime) / medianStepSec) * barSpacing;
           }
-          const direct = timeScale.timeToCoordinate(sec as Time);
+          const direct = timeScale.timeToCoordinate(xNorm as Time);
           if (direct !== null) return Number(direct);
-          const idx = findCandleIndexBySec(sec);
+          const idx = findCandleIndexBySec(xNorm);
+          if (hasC0) return c0 + idx * barSpacing;
           const coord = timeScale.logicalToCoordinate(idx as Logical);
           return coord !== null ? Number(coord) : null;
         }
-        // bar_index
-        const idx = Math.round(x);
-        if (idx >= 0 && idx < n) {
-          const direct = timeScale.timeToCoordinate(candles[idx].time as Time);
-          if (direct !== null) return Number(direct);
+        // bar_index fast path
+        if (hasC0) {
+          return c0 + xNorm * barSpacing;
         }
-        const logical = timeScale.logicalToCoordinate(x as Logical);
+        const logical = timeScale.logicalToCoordinate(xNorm as Logical);
         if (logical !== null) return Number(logical);
-        if (x > lastIdx) {
-          const lastCoord = timeScale.logicalToCoordinate(lastIdx as Logical);
-          if (lastCoord !== null) return Number(lastCoord) + (x - lastIdx) * barSpacing;
+        if (xNorm > lastIdx) {
+          const lc = timeScale.logicalToCoordinate(lastIdx as Logical);
+          if (lc !== null) return Number(lc) + (xNorm - lastIdx) * barSpacing;
         }
-        const firstCoord = timeScale.logicalToCoordinate(0 as Logical);
-        if (firstCoord !== null) return Number(firstCoord) + x * barSpacing;
+        const fc = timeScale.logicalToCoordinate(0 as Logical);
+        if (fc !== null) return Number(fc) + xNorm * barSpacing;
         return null;
       };
 
@@ -237,59 +414,96 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
         return c !== null && Number.isFinite(Number(c)) ? Number(c) : null;
       };
 
-      const computeLineCoords = (ln: PineLineOutput): { x1: number; y1: number; x2: number; y2: number } | null => {
-        let x1 = xToCoord(ln.x1, ln.xloc);
-        let y1 = yToCoord(ln.y1);
-        let x2 = xToCoord(ln.x2, ln.xloc);
-        let y2 = yToCoord(ln.y2);
-        if (x1 === null || y1 === null || x2 === null || y2 === null) return null;
+      const isSpanVisible = (
+        x1Norm: number,
+        x2Norm: number,
+        xloc: 'bar_index' | 'bar_time',
+        extend: PineLineOutput['extend']
+      ): boolean => {
+        if (extend === 'both') return true;
+        const lo = x1Norm <= x2Norm ? x1Norm : x2Norm;
+        const hi = x1Norm <= x2Norm ? x2Norm : x1Norm;
+        if (xloc === 'bar_index') {
+          if (!hasVisLog) return true;
+          if (extend === 'right') return lo <= visToLog + 4;
+          if (extend === 'left') return hi >= visFromLog - 4;
+          return hi >= visFromLog - 4 && lo <= visToLog + 4;
+        }
+        if (!hasVisTime) return true;
+        if (extend === 'right') return lo <= visToTime + timePad;
+        if (extend === 'left') return hi >= visFromTime - timePad;
+        return hi >= visFromTime - timePad && lo <= visToTime + timePad;
+      };
 
-        const dx = x2 - x1;
-        const dy = y2 - y1;
-        if (ln.extend === 'right' || ln.extend === 'both') {
-          const targetX = Math.max(w, x1, x2);
-          if (Math.abs(dx) > 0.001) {
-            const slope = dy / dx;
-            if (x2 >= x1) {
-              y2 = y1 + slope * (targetX - x1);
-              x2 = targetX;
+      const computeLineCoords = (
+        pl: PreparedLine
+      ): { x1: number; y1: number; x2: number; y2: number } | null => {
+        const ln = pl.raw;
+        if (hasLineFills) {
+          const cached = lineCoordsCache.get(ln.id);
+          if (cached !== undefined) return cached;
+        }
+        let x1 = xToCoord(pl.x1Norm, ln.xloc);
+        let y1 = yToCoord(ln.y1);
+        let x2 = xToCoord(pl.x2Norm, ln.xloc);
+        let y2 = yToCoord(ln.y2);
+        let res: { x1: number; y1: number; x2: number; y2: number } | null = null;
+        if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          if (ln.extend === 'right' || ln.extend === 'both') {
+            const targetX = Math.max(w, x1, x2);
+            if (Math.abs(dx) > 0.001) {
+              const slope = dy / dx;
+              if (x2 >= x1) {
+                y2 = y1 + slope * (targetX - x1);
+                x2 = targetX;
+              } else {
+                y1 = y2 + slope * (targetX - x2);
+                x1 = targetX;
+              }
             } else {
-              y1 = y2 + slope * (targetX - x2);
+              x2 = targetX;
+            }
+          }
+          if (ln.extend === 'left' || ln.extend === 'both') {
+            const targetX = Math.min(0, x1, x2);
+            if (Math.abs(dx) > 0.001) {
+              const slope = dy / dx;
+              if (x1 <= x2) {
+                y1 = y2 + slope * (targetX - x2);
+                x1 = targetX;
+              } else {
+                y2 = y1 + slope * (targetX - x1);
+                x2 = targetX;
+              }
+            } else {
               x1 = targetX;
             }
-          } else {
-            x2 = targetX;
           }
+          res = { x1, y1, x2, y2 };
         }
-        if (ln.extend === 'left' || ln.extend === 'both') {
-          const targetX = Math.min(0, x1, x2);
-          if (Math.abs(dx) > 0.001) {
-            const slope = dy / dx;
-            if (x1 <= x2) {
-              y1 = y2 + slope * (targetX - x2);
-              x1 = targetX;
-            } else {
-              y2 = y1 + slope * (targetX - x1);
-              x2 = targetX;
-            }
-          } else {
-            x1 = targetX;
-          }
+        if (hasLineFills) {
+          lineCoordsCache.set(ln.id, res);
         }
-        return { x1, y1, x2, y2 };
+        return res;
       };
 
       // 1) Linefills
-      if (linefills.length > 0) {
-        for (const lf of linefills) {
-          if (isTransparent(lf.color)) continue;
-          const l1 = lineMap.get(lf.line1);
-          const l2 = lineMap.get(lf.line2);
-          if (!l1 || !l2) continue;
-          const cA = computeLineCoords(l1);
-          const cB = computeLineCoords(l2);
+      if (hasLineFills) {
+        lineCoordsCache.clear();
+        ctx.save();
+        for (let i = 0; i < preparedLineFills.length; i++) {
+          const lf = preparedLineFills[i];
+          if (
+            !isSpanVisible(lf.l1.x1Norm, lf.l1.x2Norm, lf.l1.raw.xloc, lf.l1.raw.extend) &&
+            !isSpanVisible(lf.l2.x1Norm, lf.l2.x2Norm, lf.l2.raw.xloc, lf.l2.raw.extend)
+          ) {
+            continue;
+          }
+          const cA = computeLineCoords(lf.l1);
+          const cB = computeLineCoords(lf.l2);
           if (!cA || !cB) continue;
-          ctx.save();
           ctx.beginPath();
           ctx.moveTo(cA.x1, cA.y1);
           ctx.lineTo(cA.x2, cA.y2);
@@ -298,159 +512,200 @@ export class PineDrawingsPrimitive implements ISeriesPrimitive<Time> {
           ctx.closePath();
           ctx.fillStyle = lf.color;
           ctx.fill();
-          ctx.restore();
         }
+        ctx.restore();
       }
 
       // 2) Boxes (Order Blocks, FVG, Premium/Discount/Equilibrium)
-      for (const bx of boxes) {
-        let xL = xToCoord(bx.left, bx.xloc);
-        let xR = xToCoord(bx.right, bx.xloc);
-        const yT = yToCoord(bx.top);
-        const yB = yToCoord(bx.bottom);
-        if (xL === null || xR === null || yT === null || yB === null) continue;
-
-        if (bx.extend === 'right' || bx.extend === 'both') xR = w;
-        if (bx.extend === 'left' || bx.extend === 'both') xL = 0;
-
-        const left = Math.min(xL, xR);
-        const right = Math.max(xL, xR);
-        const top = Math.min(yT, yB);
-        const bottom = Math.max(yT, yB);
-        if (right < -20 || left > w + 20 || bottom < -20 || top > h + 20) continue;
-
-        const rw = Math.max(1, right - left);
-        const rh = Math.max(1, bottom - top);
-
+      if (preparedBoxes.length > 0) {
         ctx.save();
-        if (!isTransparent(bx.bgcolor)) {
-          ctx.fillStyle = bx.bgcolor;
-          ctx.fillRect(left, top, rw, rh);
-        }
-        if (bx.borderWidth > 0 && !isTransparent(bx.borderColor)) {
-          ctx.strokeStyle = bx.borderColor;
-          ctx.lineWidth = bx.borderWidth;
-          ctx.setLineDash(lineDashFor(bx.borderStyle));
-          ctx.strokeRect(left, top, rw, rh);
-        }
-        if (bx.text) {
-          const fs = labelFontSize(bx.textSize || 'size.tiny');
-          ctx.font = `500 ${fs}px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif`;
-          ctx.fillStyle = bx.textColor || '#D1D4DC';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(bx.text, left + rw / 2, top + rh / 2);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        let lastDash: number[] | null = null;
+        let lastFont: string | null = null;
+        for (let i = 0; i < preparedBoxes.length; i++) {
+          const pb = preparedBoxes[i];
+          const bx = pb.raw;
+          if (!isSpanVisible(pb.xLNorm, pb.xRNorm, bx.xloc, bx.extend)) continue;
+          let xL = xToCoord(pb.xLNorm, bx.xloc);
+          let xR = xToCoord(pb.xRNorm, bx.xloc);
+          const yT = yToCoord(bx.top);
+          const yB = yToCoord(bx.bottom);
+          if (xL === null || xR === null || yT === null || yB === null) continue;
+
+          if (bx.extend === 'right' || bx.extend === 'both') xR = w;
+          if (bx.extend === 'left' || bx.extend === 'both') xL = 0;
+
+          const left = Math.min(xL, xR);
+          const right = Math.max(xL, xR);
+          const top = Math.min(yT, yB);
+          const bottom = Math.max(yT, yB);
+          if (right < -20 || left > w + 20 || bottom < -20 || top > h + 20) continue;
+
+          const rw = Math.max(1, right - left);
+          const rh = Math.max(1, bottom - top);
+
+          if (!pb.bgTransparent) {
+            ctx.fillStyle = bx.bgcolor;
+            ctx.fillRect(left, top, rw, rh);
+          }
+          if (!pb.borderTransparent) {
+            ctx.strokeStyle = bx.borderColor;
+            ctx.lineWidth = bx.borderWidth;
+            if (lastDash !== pb.borderDash) {
+              ctx.setLineDash(pb.borderDash);
+              lastDash = pb.borderDash;
+            }
+            ctx.strokeRect(left, top, rw, rh);
+          }
+          if (pb.fontStr) {
+            if (lastFont !== pb.fontStr) {
+              ctx.font = pb.fontStr;
+              lastFont = pb.fontStr;
+            }
+            ctx.fillStyle = bx.textColor || '#D1D4DC';
+            ctx.fillText(bx.text!, left + rw / 2, top + rh / 2);
+          }
         }
         ctx.restore();
       }
 
       // 3) Lines (BOS/CHoCH, TP/SL, EQH/EQL, Strong/Weak H/L, PDH/PDL)
-      for (const ln of lines) {
-        if (isTransparent(ln.color)) continue;
-        const coords = computeLineCoords(ln);
-        if (!coords) continue;
-        const { x1, y1, x2, y2 } = coords;
-        if (
-          Math.max(x1, x2) < -20 ||
-          Math.min(x1, x2) > w + 20 ||
-          Math.max(y1, y2) < -20 ||
-          Math.min(y1, y2) > h + 20
-        ) {
-          continue;
-        }
+      if (preparedLines.length > 0) {
         ctx.save();
-        ctx.strokeStyle = ln.color;
-        ctx.lineWidth = ln.width;
-        ctx.setLineDash(lineDashFor(ln.style));
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
+        let lastDash: number[] | null = null;
+        for (let i = 0; i < preparedLines.length; i++) {
+          const pl = preparedLines[i];
+          if (pl.transparent) continue;
+          const ln = pl.raw;
+          if (!isSpanVisible(pl.x1Norm, pl.x2Norm, ln.xloc, ln.extend)) continue;
+          const coords = computeLineCoords(pl);
+          if (!coords) continue;
+          const { x1, y1, x2, y2 } = coords;
+          if (
+            Math.max(x1, x2) < -20 ||
+            Math.min(x1, x2) > w + 20 ||
+            Math.max(y1, y2) < -20 ||
+            Math.min(y1, y2) > h + 20
+          ) {
+            continue;
+          }
+          ctx.strokeStyle = ln.color;
+          ctx.lineWidth = ln.width;
+          if (lastDash !== pl.dash) {
+            ctx.setLineDash(pl.dash);
+            lastDash = pl.dash;
+          }
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        }
         ctx.restore();
       }
 
       // 4) Labels (BOS/CHoCH, HH/LH/HL/LL, EQH/EQL, Strong/Weak H/L, etc.)
-      for (const lb of labels) {
-        if (!lb.text) continue;
-        const x = xToCoord(lb.x, lb.xloc);
-        const y = yToCoord(lb.y);
-        if (x === null || y === null) continue;
-        if (x < -120 || x > w + 120 || y < -80 || y > h + 80) continue;
-
-        const fs = labelFontSize(lb.size);
-        const lineH = fs + 3;
-        const textLines = lb.text.split('\n');
-        const hasBg = !isTransparent(lb.color);
-
+      if (preparedLabels.length > 0) {
         ctx.save();
-        ctx.font = `600 ${fs}px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif`;
-        let maxW = 0;
-        for (const tl of textLines) {
-          const mw = ctx.measureText(tl).width;
-          if (mw > maxW) maxW = mw;
-        }
-        const padX = hasBg ? 5 : 2;
-        const padY = hasBg ? 3 : 1;
-        const boxW = maxW + padX * 2;
-        const boxH = textLines.length * lineH + padY * 2 - 2;
-        const gap = hasBg ? 5 : 2;
-
-        const st = lb.style.replace(/^label\./, '');
-        let boxX = x - boxW / 2;
-        let boxY = y - boxH / 2;
-        if (st === 'style_label_down') {
-          boxY = y - boxH - gap;
-        } else if (st === 'style_label_up') {
-          boxY = y + gap;
-        } else if (st === 'style_label_left') {
-          boxX = x + gap;
-        } else if (st === 'style_label_right') {
-          boxX = x - boxW - gap;
-        }
-
-        if (hasBg) {
-          ctx.fillStyle = lb.color;
-          drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 3);
-          ctx.fill();
-          if (st === 'style_label_down') {
-            ctx.beginPath();
-            ctx.moveTo(x, y);
-            ctx.lineTo(x - 3.5, boxY + boxH - 0.5);
-            ctx.lineTo(x + 3.5, boxY + boxH - 0.5);
-            ctx.closePath();
-            ctx.fill();
-          } else if (st === 'style_label_up') {
-            ctx.beginPath();
-            ctx.moveTo(x, y);
-            ctx.lineTo(x - 3.5, boxY + 0.5);
-            ctx.lineTo(x + 3.5, boxY + 0.5);
-            ctx.closePath();
-            ctx.fill();
-          } else if (st === 'style_label_left') {
-            ctx.beginPath();
-            ctx.moveTo(x, y);
-            ctx.lineTo(boxX + 0.5, y - 3.5);
-            ctx.lineTo(boxX + 0.5, y + 3.5);
-            ctx.closePath();
-            ctx.fill();
-          } else if (st === 'style_label_right') {
-            ctx.beginPath();
-            ctx.moveTo(x, y);
-            ctx.lineTo(boxX + boxW - 0.5, y - 3.5);
-            ctx.lineTo(boxX + boxW - 0.5, y + 3.5);
-            ctx.closePath();
-            ctx.fill();
-          }
-        }
-
-        ctx.fillStyle = lb.textColor || '#D1D4DC';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        for (let i = 0; i < textLines.length; i++) {
-          const ly = boxY + padY + lineH * i + lineH / 2 - 1;
-          ctx.fillText(textLines[i], boxX + boxW / 2, ly);
+        let lastFont: string | null = null;
+        for (let i = 0; i < preparedLabels.length; i++) {
+          const plb = preparedLabels[i];
+          const lb = plb.raw;
+          if (lb.xloc === 'bar_index') {
+            if (hasVisLog && (plb.xNorm < visFromLog - 12 || plb.xNorm > visToLog + 12)) {
+              continue;
+            }
+          } else if (
+            hasVisTime &&
+            (plb.xNorm < visFromTime - timePad * 3 || plb.xNorm > visToTime + timePad * 3)
+          ) {
+            continue;
+          }
+
+          const x = xToCoord(plb.xNorm, lb.xloc);
+          const y = yToCoord(lb.y);
+          if (x === null || y === null) continue;
+          if (x < -120 || x > w + 120 || y < -80 || y > h + 80) continue;
+
+          if (lastFont !== plb.fontStr) {
+            ctx.font = plb.fontStr;
+            lastFont = plb.fontStr;
+          }
+          const textLines = plb.textLines;
+          const lineH = plb.lineH;
+          const hasBg = plb.hasBg;
+          let maxW = 0;
+          for (let j = 0; j < textLines.length; j++) {
+            const mw = this.measureCached(ctx, plb.fontStr, textLines[j]);
+            if (mw > maxW) maxW = mw;
+          }
+          const padX = hasBg ? 5 : 2;
+          const padY = hasBg ? 3 : 1;
+          const boxW = maxW + padX * 2;
+          const boxH = textLines.length * lineH + padY * 2 - 2;
+          const gap = hasBg ? 5 : 2;
+
+          const st = plb.styleNorm;
+          let boxX = x - boxW / 2;
+          let boxY = y - boxH / 2;
+          if (st === 'style_label_down') {
+            boxY = y - boxH - gap;
+          } else if (st === 'style_label_up') {
+            boxY = y + gap;
+          } else if (st === 'style_label_left') {
+            boxX = x + gap;
+          } else if (st === 'style_label_right') {
+            boxX = x - boxW - gap;
+          }
+
+          if (hasBg) {
+            ctx.fillStyle = lb.color;
+            drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 3);
+            ctx.fill();
+            if (st === 'style_label_down') {
+              ctx.beginPath();
+              ctx.moveTo(x, y);
+              ctx.lineTo(x - 3.5, boxY + boxH - 0.5);
+              ctx.lineTo(x + 3.5, boxY + boxH - 0.5);
+              ctx.closePath();
+              ctx.fill();
+            } else if (st === 'style_label_up') {
+              ctx.beginPath();
+              ctx.moveTo(x, y);
+              ctx.lineTo(x - 3.5, boxY + 0.5);
+              ctx.lineTo(x + 3.5, boxY + 0.5);
+              ctx.closePath();
+              ctx.fill();
+            } else if (st === 'style_label_left') {
+              ctx.beginPath();
+              ctx.moveTo(x, y);
+              ctx.lineTo(boxX + 0.5, y - 3.5);
+              ctx.lineTo(boxX + 0.5, y + 3.5);
+              ctx.closePath();
+              ctx.fill();
+            } else if (st === 'style_label_right') {
+              ctx.beginPath();
+              ctx.moveTo(x, y);
+              ctx.lineTo(boxX + boxW - 0.5, y - 3.5);
+              ctx.lineTo(boxX + boxW - 0.5, y + 3.5);
+              ctx.closePath();
+              ctx.fill();
+            }
+          }
+
+          ctx.fillStyle = lb.textColor || '#D1D4DC';
+          for (let j = 0; j < textLines.length; j++) {
+            const ly = boxY + padY + lineH * j + lineH / 2 - 1;
+            ctx.fillText(textLines[j], boxX + boxW / 2, ly);
+          }
         }
         ctx.restore();
+      }
+
+      if (hasLineFills) {
+        lineCoordsCache.clear();
       }
     });
   }
