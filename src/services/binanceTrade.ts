@@ -37,7 +37,23 @@ export const DEFAULT_POSITION_ORDER_SETTINGS: PositionOrderSettings = {
   attachSl: true,
   breakevenOnSl: false,
   workingType: 'MARK_PRICE',
+  tpWorkingType: 'CONTRACT_PRICE',
+  slWorkingType: 'MARK_PRICE',
 };
+
+export function getTpWorkingType(
+  settings?: Partial<Pick<PositionOrderSettings, 'tpWorkingType'>>
+): BinanceWorkingType {
+  return settings?.tpWorkingType === 'MARK_PRICE' ? 'MARK_PRICE' : 'CONTRACT_PRICE';
+}
+
+export function getSlWorkingType(
+  settings?: Partial<Pick<PositionOrderSettings, 'slWorkingType' | 'workingType'>>
+): BinanceWorkingType {
+  if (settings?.slWorkingType === 'CONTRACT_PRICE') return 'CONTRACT_PRICE';
+  if (settings?.slWorkingType === 'MARK_PRICE') return 'MARK_PRICE';
+  return settings?.workingType === 'CONTRACT_PRICE' ? 'CONTRACT_PRICE' : 'MARK_PRICE';
+}
 
 export interface BinanceRequestError extends Error {
   status?: number;
@@ -94,6 +110,8 @@ export function saveBinanceConfig(payload: {
   defaultLeverage?: number;
   marginType?: BinanceMarginType;
   workingType?: BinanceWorkingType;
+  tpWorkingType?: BinanceWorkingType;
+  slWorkingType?: BinanceWorkingType;
 }): Promise<BinanceConfigStatus> {
   return requestJson<BinanceConfigStatus>('/api/binance-trade/config', {
     method: 'POST',
@@ -199,6 +217,8 @@ export async function placeBinanceOrder(payload: {
   leverage?: number;
   marginType?: BinanceMarginType;
   workingType?: BinanceWorkingType;
+  tpWorkingType?: BinanceWorkingType;
+  slWorkingType?: BinanceWorkingType;
   skipOrderTelegram?: boolean;
 }): Promise<BinanceOrderResponse> {
   const { skipOrderTelegram, ...body } = payload;
@@ -764,7 +784,9 @@ export async function executePositionDrawingOrder(
       breakevenOnSl: settings.breakevenOnSl,
       leverage: market === 'futures' ? settings.leverage : undefined,
       marginType: market === 'futures' ? settings.marginType : undefined,
-      workingType: market === 'futures' ? settings.workingType : undefined,
+      workingType: market === 'futures' ? getSlWorkingType(settings) : undefined,
+      tpWorkingType: market === 'futures' ? getTpWorkingType(settings) : undefined,
+      slWorkingType: market === 'futures' ? getSlWorkingType(settings) : undefined,
     });
 
     playChime('order');

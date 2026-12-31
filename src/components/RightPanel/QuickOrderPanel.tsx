@@ -2,7 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Loader2 } from 'lucide-react';
 import { getSymbolInfo } from '../../constants/markets';
-import { placeBinanceOrder, resolveBinanceTradingSymbol } from '../../services/binanceTrade';
+import {
+  getSlWorkingType,
+  getTpWorkingType,
+  placeBinanceOrder,
+  resolveBinanceTradingSymbol,
+} from '../../services/binanceTrade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { BinanceMarginType, OrderSide, OrderType } from '../../types/trading';
@@ -136,7 +141,9 @@ export const QuickOrderPanel: React.FC = () => {
         breakevenOnSl: positionOrderSettings.breakevenOnSl,
         leverage: marketType === 'futures' ? positionOrderSettings.leverage : undefined,
         marginType: marketType === 'futures' ? positionOrderSettings.marginType : undefined,
-        workingType: marketType === 'futures' ? positionOrderSettings.workingType : undefined,
+        workingType: marketType === 'futures' ? getSlWorkingType(positionOrderSettings) : undefined,
+        tpWorkingType: marketType === 'futures' ? getTpWorkingType(positionOrderSettings) : undefined,
+        slWorkingType: marketType === 'futures' ? getSlWorkingType(positionOrderSettings) : undefined,
       });
       playChime('order');
       pushNotification(

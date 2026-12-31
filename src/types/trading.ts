@@ -605,6 +605,8 @@ export interface PositionOrderSettings {
   attachSl: boolean;
   breakevenOnSl: boolean;
   workingType: BinanceWorkingType;
+  tpWorkingType: BinanceWorkingType;
+  slWorkingType: BinanceWorkingType;
 }
 
 export interface BinanceConfigStatus {
@@ -615,6 +617,8 @@ export interface BinanceConfigStatus {
   defaultLeverage: number;
   marginType: BinanceMarginType;
   workingType: BinanceWorkingType;
+  tpWorkingType?: BinanceWorkingType;
+  slWorkingType?: BinanceWorkingType;
 }
 
 export interface BinanceSymbolFilters {
@@ -661,6 +665,7 @@ export interface BinanceOpenOrder {
   reduceOnly: boolean;
   closePosition?: boolean;
   positionSide?: string;
+  workingType?: BinanceWorkingType;
   status: string;
   time: number;
 }
@@ -783,6 +788,8 @@ export interface StrategyAutoTradeBot {
   leverage: number;
   marginType: BinanceMarginType;
   workingType: BinanceWorkingType;
+  tpWorkingType?: BinanceWorkingType;
+  slWorkingType?: BinanceWorkingType;
   timing: AutoTradeTiming;
   useTpPct: boolean;
   tpPct: number;

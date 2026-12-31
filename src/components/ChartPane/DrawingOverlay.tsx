@@ -13,6 +13,8 @@ import {
 } from '../../constants/drawingTools';
 import {
   executePositionDrawingOrder,
+  getSlWorkingType,
+  getTpWorkingType,
   setBinancePositionTpSl,
 } from '../../services/binanceTrade';
 import { useTradeStore } from '../../store/useTradeStore';
@@ -1140,7 +1142,10 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
                 price: committedPrice,
                 entryPrice: kind === 'sl' ? bnPos.entryPrice : undefined,
                 breakevenOnSl: kind === 'sl' ? st.positionOrderSettings.breakevenOnSl : undefined,
-                workingType: st.positionOrderSettings.workingType,
+                workingType:
+                  kind === 'tp'
+                    ? getTpWorkingType(st.positionOrderSettings)
+                    : getSlWorkingType(st.positionOrderSettings),
               })
                 .then((res) => {
                   const detail =

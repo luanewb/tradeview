@@ -3,6 +3,8 @@ import { AlertTriangle, CheckCircle2, KeyRound } from 'lucide-react';
 import {
   computePositionOrderParams,
   fetchBinanceSymbolInfo,
+  getSlWorkingType,
+  getTpWorkingType,
   resolveBinanceTradingSymbol,
 } from '../../services/binanceTrade';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -366,7 +368,7 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
       {/* Futures Controls */}
       {effectiveBroker === 'binance' && settings.marketType === 'futures' && (
         <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
               <span className="text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
                 Leverage
@@ -409,12 +411,35 @@ export const PositionOrderSettingsTab: React.FC<PositionOrderSettingsTabProps> =
             </label>
             <label className="flex flex-col gap-1">
               <span className="text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
-                Trigger
+                TP Trigger
               </span>
               <select
-                value={settings.workingType}
-                onChange={(e) => setSettings({ workingType: e.target.value as BinanceWorkingType })}
-                className="h-[30px] rounded px-1.5 text-[11px] outline-none"
+                value={getTpWorkingType(settings)}
+                onChange={(e) =>
+                  setSettings({ tpWorkingType: e.target.value as BinanceWorkingType })
+                }
+                className="h-[30px] rounded px-2 text-[11.5px] outline-none"
+                style={{
+                  backgroundColor: 'var(--tv-bg-panel)',
+                  color: 'var(--tv-text-bright)',
+                  border: '1px solid var(--tv-border-strong)',
+                }}
+              >
+                <option value="CONTRACT_PRICE">Last</option>
+                <option value="MARK_PRICE">Mark</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px]" style={{ color: 'var(--tv-text-secondary)' }}>
+                SL Trigger
+              </span>
+              <select
+                value={getSlWorkingType(settings)}
+                onChange={(e) => {
+                  const next = e.target.value as BinanceWorkingType;
+                  setSettings({ slWorkingType: next, workingType: next });
+                }}
+                className="h-[30px] rounded px-2 text-[11.5px] outline-none"
                 style={{
                   backgroundColor: 'var(--tv-bg-panel)',
                   color: 'var(--tv-text-bright)',

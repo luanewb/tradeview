@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import {
+  getSlWorkingType,
+  getTpWorkingType,
   resolveBinanceTradingSymbol,
 } from '../../services/binanceTrade';
 import { useAuthStore } from '../../store/useAuthStore';
@@ -285,7 +287,9 @@ const AutoTradeModalInner: React.FC = () => {
       quantity: Math.max(0, Number(quantity) || 0),
       leverage: Math.max(1, Math.min(125, Math.round(Number(leverage) || 1))),
       marginType,
-      workingType: positionOrderSettings.workingType || 'MARK_PRICE',
+      workingType: getSlWorkingType(positionOrderSettings),
+      tpWorkingType: getTpWorkingType(positionOrderSettings),
+      slWorkingType: getSlWorkingType(positionOrderSettings),
       timing,
       useTpPct,
       tpPct: Math.max(0.1, Number(tpPct) || 5),

@@ -18,6 +18,8 @@ import { playChime } from '../utils/sound';
 import {
   closeBinancePosition,
   fetchBinanceSymbolInfo,
+  getSlWorkingType,
+  getTpWorkingType,
   placeBinanceOrder,
   resolveBinanceTradingSymbol,
   roundByStep,
@@ -513,7 +515,9 @@ async function executeBinanceEvent(
     stopLoss,
     leverage: market === 'futures' ? bot.leverage : undefined,
     marginType: market === 'futures' ? bot.marginType : undefined,
-    workingType: market === 'futures' ? bot.workingType : undefined,
+    workingType: market === 'futures' ? getSlWorkingType(bot) : undefined,
+    tpWorkingType: market === 'futures' ? getTpWorkingType(bot) : undefined,
+    slWorkingType: market === 'futures' ? getSlWorkingType(bot) : undefined,
     skipOrderTelegram: bot.notifyTelegram,
   });
   if (bot.notifyTelegram && market === 'futures') {

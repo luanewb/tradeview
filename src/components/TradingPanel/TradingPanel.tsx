@@ -1025,6 +1025,23 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
                             ALGO
                           </span>
                         )}
+                        {o.workingType && (
+                          <span
+                            className="ml-1 rounded px-1 py-[1px] text-[9px] font-semibold"
+                            style={
+                              o.workingType === 'CONTRACT_PRICE'
+                                ? { backgroundColor: 'rgba(8, 153, 129, 0.16)', color: '#089981' }
+                                : { backgroundColor: 'rgba(41, 98, 255, 0.16)', color: '#5B8DEF' }
+                            }
+                            title={
+                              o.workingType === 'CONTRACT_PRICE'
+                                ? 'Trigger by Last Price (CONTRACT_PRICE)'
+                                : 'Trigger by Mark Price (MARK_PRICE)'
+                            }
+                          >
+                            {o.workingType === 'CONTRACT_PRICE' ? 'LAST' : 'MARK'}
+                          </span>
+                        )}
                       </td>
                       <td
                         className="px-3 py-1.5 font-semibold uppercase"

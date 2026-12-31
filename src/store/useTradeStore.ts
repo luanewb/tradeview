@@ -1830,10 +1830,26 @@ function normalizePersistedSnapshot(
     persisted.positionOrderSettings &&
     typeof persisted.positionOrderSettings === 'object' &&
     !Array.isArray(persisted.positionOrderSettings)
-      ? {
-          ...DEFAULT_POSITION_ORDER_SETTINGS,
-          ...(persisted.positionOrderSettings as Partial<PositionOrderSettings>),
-        }
+      ? (() => {
+          const rawPos = persisted.positionOrderSettings as Partial<PositionOrderSettings>;
+          const legacyWorking =
+            rawPos.workingType === 'CONTRACT_PRICE' ? 'CONTRACT_PRICE' : 'MARK_PRICE';
+          const slWorkingType =
+            rawPos.slWorkingType === 'CONTRACT_PRICE' || rawPos.slWorkingType === 'MARK_PRICE'
+              ? rawPos.slWorkingType
+              : legacyWorking;
+          const tpWorkingType =
+            rawPos.tpWorkingType === 'CONTRACT_PRICE' || rawPos.tpWorkingType === 'MARK_PRICE'
+              ? rawPos.tpWorkingType
+              : DEFAULT_POSITION_ORDER_SETTINGS.tpWorkingType;
+          return {
+            ...DEFAULT_POSITION_ORDER_SETTINGS,
+            ...rawPos,
+            workingType: slWorkingType,
+            tpWorkingType,
+            slWorkingType,
+          };
+        })()
       : { ...DEFAULT_POSITION_ORDER_SETTINGS };
   merged.favoriteIndicators = normalizeFavoriteIndicators(
     persisted.favoriteIndicators,
@@ -4807,6 +4823,11 @@ export const useTradeStore = create<TradeStore>()(
       setPositionOrderSettings: (patch) =>
         set((s) => {
           const next = { ...s.positionOrderSettings, ...patch };
+          if (patch.slWorkingType !== undefined && patch.workingType === undefined) {
+            next.workingType = patch.slWorkingType;
+          } else if (patch.workingType !== undefined && patch.slWorkingType === undefined) {
+            next.slWorkingType = patch.workingType;
+          }
           if (!s.isAdminSession && next.broker === 'binance') {
             next.broker = 'paper';
           }

@@ -10,6 +10,8 @@ import {
   computeBreakevenPrice,
   computeQuickLimitOrderParams,
   fetchBinanceSymbolInfo,
+  getSlWorkingType,
+  getTpWorkingType,
   isSlOnLossSide,
   modifyBinanceLimitOrder,
   placeBinanceOrder,
@@ -660,7 +662,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
             quantity: item.qty,
             kind: item.kind,
             price: null,
-            workingType: positionOrderSettings.workingType,
+            workingType:
+              item.kind === 'tp'
+                ? getTpWorkingType(positionOrderSettings)
+                : getSlWorkingType(positionOrderSettings),
           })
             .then(() => {
               pushNotification(`Removed Binance ${item.kind.toUpperCase()} · ${bnResolved.binanceSymbol}`, '', 'info');
@@ -677,6 +682,8 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
       binanceAccount,
       positionOrderSettings.marketType,
       positionOrderSettings.workingType,
+      positionOrderSettings.tpWorkingType,
+      positionOrderSettings.slWorkingType,
       livePrice,
       cancelOrder,
       closePosition,
@@ -1260,7 +1267,10 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.mem
               entryPrice: currentKind === 'sl' ? item.entryPrice : undefined,
               breakevenOnSl:
                 currentKind === 'sl' ? latest.positionOrderSettings.breakevenOnSl : undefined,
-              workingType: latest.positionOrderSettings.workingType,
+              workingType:
+                currentKind === 'tp'
+                  ? getTpWorkingType(latest.positionOrderSettings)
+                  : getSlWorkingType(latest.positionOrderSettings),
             })
               .then((res) => {
                 playChime('order');

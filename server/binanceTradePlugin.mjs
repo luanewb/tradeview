@@ -40,6 +40,8 @@ const DEFAULT_CONFIG = {
   defaultLeverage: 10,
   marginType: 'ISOLATED',
   workingType: 'MARK_PRICE',
+  tpWorkingType: 'CONTRACT_PRICE',
+  slWorkingType: 'MARK_PRICE',
 };
 
 const timeOffsetCache = new Map();
@@ -270,6 +272,14 @@ function readConfig() {
     if (!raw.trim()) return { ...DEFAULT_CONFIG };
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_CONFIG };
+    const slWorkingType =
+      parsed.slWorkingType !== undefined
+        ? normalizeWorkingType(parsed.slWorkingType)
+        : normalizeWorkingType(parsed.workingType);
+    const tpWorkingType =
+      parsed.tpWorkingType !== undefined
+        ? normalizeWorkingType(parsed.tpWorkingType)
+        : DEFAULT_CONFIG.tpWorkingType;
     return {
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
       apiSecret: typeof parsed.apiSecret === 'string' ? parsed.apiSecret.trim() : '',
@@ -277,7 +287,9 @@ function readConfig() {
       marketType: normalizeMarket(parsed.marketType),
       defaultLeverage: normalizeLeverage(parsed.defaultLeverage),
       marginType: normalizeMarginType(parsed.marginType),
-      workingType: normalizeWorkingType(parsed.workingType),
+      workingType: slWorkingType,
+      tpWorkingType,
+      slWorkingType,
     };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -306,6 +318,8 @@ function toPublicConfig(cfg) {
     defaultLeverage: cfg.defaultLeverage,
     marginType: cfg.marginType,
     workingType: cfg.workingType,
+    tpWorkingType: cfg.tpWorkingType,
+    slWorkingType: cfg.slWorkingType,
   };
 }
 
@@ -1066,6 +1080,10 @@ function normalizeFuturesOpenOrder(o, isAlgo = false) {
     reduceOnly: isTruthyFlag(o.reduceOnly) || closePosition,
     closePosition,
     positionSide: o.positionSide ? String(o.positionSide) : undefined,
+    workingType:
+      typeof o.workingType === 'string' && o.workingType.trim()
+        ? normalizeWorkingType(o.workingType)
+        : undefined,
     status: String(o.algoStatus || o.status || 'NEW'),
     time: Number(o.createTime ?? o.time ?? o.updateTime ?? Date.now()),
   };
@@ -1109,6 +1127,16 @@ export function createBinanceTradeMiddleware() {
       if (pathname === '/api/binance-trade/config' && method === 'POST') {
         const body = await readJsonBody(req);
         const cur = readConfig();
+        const nextSlWorkingType =
+          body.slWorkingType !== undefined
+            ? normalizeWorkingType(body.slWorkingType)
+            : body.workingType !== undefined
+              ? normalizeWorkingType(body.workingType)
+              : cur.slWorkingType;
+        const nextTpWorkingType =
+          body.tpWorkingType !== undefined
+            ? normalizeWorkingType(body.tpWorkingType)
+            : cur.tpWorkingType;
         const nextCfg = {
           apiKey:
             typeof body.apiKey === 'string' && body.apiKey.trim()
@@ -1127,10 +1155,9 @@ export function createBinanceTradeMiddleware() {
               : cur.defaultLeverage,
           marginType:
             body.marginType !== undefined ? normalizeMarginType(body.marginType) : cur.marginType,
-          workingType:
-            body.workingType !== undefined
-              ? normalizeWorkingType(body.workingType)
-              : cur.workingType,
+          workingType: nextSlWorkingType,
+          tpWorkingType: nextTpWorkingType,
+          slWorkingType: nextSlWorkingType,
         };
         writeConfig(nextCfg);
         dualSideCache.clear();
@@ -1655,7 +1682,13 @@ export function createBinanceTradeMiddleware() {
         const breakevenOnSl = Boolean(body.breakevenOnSl);
         const leverage = body.leverage !== undefined ? normalizeLeverage(body.leverage) : cfg.defaultLeverage;
         const marginType = body.marginType ? normalizeMarginType(body.marginType) : cfg.marginType;
-        const workingType = body.workingType ? normalizeWorkingType(body.workingType) : cfg.workingType;
+        const fallbackWorkingType = body.workingType ? normalizeWorkingType(body.workingType) : undefined;
+        const tpWorkingType = body.tpWorkingType
+          ? normalizeWorkingType(body.tpWorkingType)
+          : (fallbackWorkingType ?? cfg.tpWorkingType);
+        const slWorkingType = body.slWorkingType
+          ? normalizeWorkingType(body.slWorkingType)
+          : (fallbackWorkingType ?? cfg.slWorkingType);
 
         if (!symbol) {
           sendJson(res, 400, { error: 'Missing trading symbol.' });
@@ -1774,7 +1807,7 @@ export function createBinanceTradeMiddleware() {
               type: 'TAKE_PROFIT_MARKET',
               triggerPriceStr: tpStr,
               quantityStr: qtyStr,
-              workingType,
+              workingType: tpWorkingType,
               dualSidePosition,
               positionSide,
               closePosition: useClosePosition,
@@ -1818,7 +1851,7 @@ export function createBinanceTradeMiddleware() {
               triggerPriceStr: slStr,
               limitPriceStr: useBeStop ? bePriceStr : undefined,
               quantityStr: qtyStr,
-              workingType,
+              workingType: slWorkingType,
               dualSidePosition,
               positionSide,
               closePosition: useBeStop ? false : useClosePosition,
@@ -2238,7 +2271,11 @@ export function createBinanceTradeMiddleware() {
         const rawPrice = body.price === null || body.price === undefined ? null : Number(body.price);
         const rawEntryPrice = body.entryPrice !== undefined ? Number(body.entryPrice) : undefined;
         const breakevenOnSl = Boolean(body.breakevenOnSl);
-        const workingType = body.workingType ? normalizeWorkingType(body.workingType) : cfg.workingType;
+        const workingType = body.workingType
+          ? normalizeWorkingType(body.workingType)
+          : kind === 'tp'
+            ? cfg.tpWorkingType
+            : cfg.slWorkingType;
 
         if (!symbol) {
           sendJson(res, 400, { error: 'Missing symbol.' });
