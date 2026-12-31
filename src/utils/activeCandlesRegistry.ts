@@ -49,7 +49,8 @@ export function setSymbolCandles(
   symbol: string,
   candles: Candle[],
   interval: Interval,
-  lastBarConfirmed?: boolean
+  lastBarConfirmed?: boolean,
+  options?: { background?: boolean }
 ): void {
   const upper = symbol.toUpperCase();
   const key = `${upper}:${interval}`;
@@ -65,7 +66,9 @@ export function setSymbolCandles(
     }
   }
   const entry: SymbolCandleEntry = { candles, interval, lastBarConfirmed: resolvedConfirmed };
-  registry.set(upper, entry);
+  if (!options?.background || !registry.has(upper)) {
+    registry.set(upper, entry);
+  }
   bySymbolInterval.set(key, entry);
   listeners.forEach((fn) => fn(upper, interval));
 }
@@ -73,8 +76,7 @@ export function setSymbolCandles(
 export function getSymbolCandles(symbol: string, interval?: Interval): SymbolCandleEntry | undefined {
   const upper = symbol.toUpperCase();
   if (interval) {
-    const exact = bySymbolInterval.get(`${upper}:${interval}`);
-    if (exact) return exact;
+    return bySymbolInterval.get(`${upper}:${interval}`);
   }
   return registry.get(upper);
 }

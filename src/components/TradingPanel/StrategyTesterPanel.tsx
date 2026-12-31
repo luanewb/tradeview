@@ -492,12 +492,11 @@ export const StrategyTesterPanel: React.FC = () => {
     return getSymbolCandles(activePane.symbol, activePane.interval)?.candles ?? [];
   }, [activePane.symbol, activePane.interval, candleVersion]);
 
-  const mtfFetchedRef = useRef<Set<string>>(new Set());
+  const mtfInflightRef = useRef<Set<string>>(new Set());
 
   // Prefetch multi-timeframe candles requested by the active Pine strategy (request.security)
   useEffect(() => {
     if (!selectedStrat?.isPine || !selectedStrat.ind.pineCode) return;
-    let cancelled = false;
     const sym = activePane.symbol;
     const symUpper = sym.toUpperCase();
     const reqTfs = extractRequestedTimeframes(
@@ -509,29 +508,27 @@ export const StrategyTesterPanel: React.FC = () => {
       const existing = getSymbolCandles(sym, tf as Interval)?.candles;
       if (existing && existing.length >= 250) continue;
       const key = `${symUpper}:${tf}`;
-      if (mtfFetchedRef.current.has(key)) continue;
-      mtfFetchedRef.current.add(key);
+      if (mtfInflightRef.current.has(key)) continue;
+      mtfInflightRef.current.add(key);
       fetchKlines(sym, tf as Interval, 500)
         .then((res) => {
-          if (cancelled) return;
           if (res.candles && res.candles.length > 0) {
             setSymbolCandles(
               sym,
               res.candles,
               tf as Interval,
-              estimateLastBarConfirmed(res.candles, tf as Interval)
+              estimateLastBarConfirmed(res.candles, tf as Interval),
+              { background: true }
             );
-          } else {
-            mtfFetchedRef.current.delete(key);
           }
         })
         .catch(() => {
-          mtfFetchedRef.current.delete(key);
+          // ignore prefetch errors; retried on next effect run
+        })
+        .finally(() => {
+          mtfInflightRef.current.delete(key);
         });
     }
-    return () => {
-      cancelled = true;
-    };
   }, [
     activePane.symbol,
     activePane.interval,

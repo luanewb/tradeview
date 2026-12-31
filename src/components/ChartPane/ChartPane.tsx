@@ -825,7 +825,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     const indicatorPriceLinesRef = useRef<IPriceLine[]>([]);
     const fillPrimitivesRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: IndicatorFillsPrimitive }[]>([]);
     const mtfCandlesRef = useRef<Map<string, Candle[]>>(new Map());
-    const mtfFetchedRef = useRef<Set<string>>(new Set());
+    const mtfInflightRef = useRef<Set<string>>(new Set());
+    const mtfFetchedAtRef = useRef<Map<string, number>>(new Map());
+    const mtfTailUpdatedAtRef = useRef<number>(0);
     const lineBreakPrimitivesRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: LineBreakPrimitive }[]>([]);
     const strategyOverlayRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: StrategyOverlaysPrimitive } | null>(null);
     const pineDrawingsRef = useRef<{ series: ISeriesApi<SeriesType>; primitive: PineDrawingsPrimitive } | null>(null);
@@ -4635,6 +4637,45 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       [pane.id, resolveLastBarConfirmed, syncIndicatorsToChart]
     );
 
+    const fetchAndStoreMtf = useCallback(
+      (sym: string, tf: Interval, isCancelled?: () => boolean) => {
+        const key = `${sym.toUpperCase()}:${tf}`;
+        if (mtfInflightRef.current.has(key)) return;
+        mtfInflightRef.current.add(key);
+        fetchKlines(sym, tf, 500)
+          .then((res) => {
+            if (!res.candles || res.candles.length === 0) return;
+            mtfFetchedAtRef.current.set(key, Date.now());
+            const active = (!isCancelled || !isCancelled()) && symbolRef.current === sym;
+            if (active) {
+              mtfCandlesRef.current.set(key, res.candles);
+            }
+            setSymbolCandles(
+              sym,
+              res.candles,
+              tf,
+              resolveLastBarConfirmed(
+                res.candles,
+                tf,
+                res.activeExchange ?? activeExchangeRef.current
+              ),
+              { background: true }
+            );
+            const chart = chartRef.current;
+            if (active && chart && candlesRef.current.length > 0) {
+              syncIndicatorsAsync(chart, candlesRef.current, paneIndicatorsRef.current);
+            }
+          })
+          .catch(() => {
+            // ignore transient MTF fetch errors; retried on next tick/effect
+          })
+          .finally(() => {
+            mtfInflightRef.current.delete(key);
+          });
+      },
+      [resolveLastBarConfirmed, syncIndicatorsAsync]
+    );
+
     // Initialize chart instance once
     useEffect(() => {
       const container = containerRef.current;
@@ -5636,6 +5677,66 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             } as never);
           }
 
+          if (
+            candleChanged &&
+            curPane &&
+            (isBarClose || Boolean(isClosed) || nowTs - mtfTailUpdatedAtRef.current >= 2000)
+          ) {
+            const neededMtf = new Set<string>();
+            for (const ind of curPane.indicators) {
+              if (!ind.visible || ind.type !== 'PINE' || !ind.pineCode) continue;
+              for (const tf of extractRequestedTimeframes(ind.pineCode, ind.pineInputs)) {
+                if (tf !== pane.interval) neededMtf.add(tf);
+              }
+            }
+            if (neededMtf.size > 0) {
+              mtfTailUpdatedAtRef.current = nowTs;
+              const paneStep = INTERVAL_SECONDS[pane.interval];
+              const symUpper = pane.symbol.toUpperCase();
+              for (const tf of neededMtf) {
+                const mtfKey = `${symUpper}:${tf}`;
+                const htfArr = mtfCandlesRef.current.get(mtfKey);
+                const tfStep = INTERVAL_SECONDS[tf as Interval];
+                if (!htfArr || htfArr.length === 0 || !tfStep) continue;
+                const htfLast = htfArr[htfArr.length - 1];
+                if (tfStep > paneStep && tf !== '1M') {
+                  if (liveCandle.time >= htfLast.time && liveCandle.time < htfLast.time + tfStep) {
+                    const nextHigh = Math.max(htfLast.high, liveCandle.high);
+                    const nextLow = Math.min(htfLast.low, liveCandle.low);
+                    const nextClose = liveCandle.close;
+                    if (
+                      nextHigh !== htfLast.high ||
+                      nextLow !== htfLast.low ||
+                      nextClose !== htfLast.close
+                    ) {
+                      const nextHtf = htfArr.slice();
+                      nextHtf[nextHtf.length - 1] = {
+                        ...htfLast,
+                        high: nextHigh,
+                        low: nextLow,
+                        close: nextClose,
+                      };
+                      mtfCandlesRef.current.set(mtfKey, nextHtf);
+                    }
+                  } else if (
+                    liveCandle.time >= htfLast.time + tfStep &&
+                    !mtfInflightRef.current.has(mtfKey) &&
+                    nowTs - (mtfFetchedAtRef.current.get(mtfKey) ?? 0) >= 15_000
+                  ) {
+                    fetchAndStoreMtf(pane.symbol, tf as Interval, () => cancelled);
+                  }
+                } else if (
+                  tfStep < paneStep &&
+                  !mtfInflightRef.current.has(mtfKey) &&
+                  nowTs - (mtfFetchedAtRef.current.get(mtfKey) ?? 0) >=
+                    Math.max(30_000, Math.min(tfStep * 1000, 60_000))
+                ) {
+                  fetchAndStoreMtf(pane.symbol, tf as Interval, () => cancelled);
+                }
+              }
+            }
+          }
+
           if (candleChanged) {
             scheduleLiveIndicatorSync(isBarClose || Boolean(isClosed));
           }
@@ -5782,42 +5883,26 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       if (neededTfs.size === 0) return;
 
       let loadedFromRegistry = false;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const nowMs = Date.now();
       for (const tf of neededTfs) {
         const key = `${symUpper}:${tf}`;
         const existing = getSymbolCandles(sym, tf as Interval)?.candles;
+        const tfStep = INTERVAL_SECONDS[tf as Interval] ?? 3600;
+        const lastExistingTime = existing?.[existing.length - 1]?.time ?? 0;
+        const isStale =
+          existing &&
+          existing.length > 0 &&
+          nowSec >= lastExistingTime + tfStep &&
+          nowMs - (mtfFetchedAtRef.current.get(key) ?? 0) >= 15_000;
         if (existing && existing.length >= 250) {
           if (mtfCandlesRef.current.get(key) !== existing) {
             mtfCandlesRef.current.set(key, existing);
             loadedFromRegistry = true;
           }
-          continue;
+          if (!isStale) continue;
         }
-        if (mtfFetchedRef.current.has(key)) continue;
-        mtfFetchedRef.current.add(key);
-        fetchKlines(sym, tf as Interval, 500)
-          .then((res) => {
-            if (cancelled || symbolRef.current !== sym) return;
-            if (res.candles && res.candles.length > 0) {
-              mtfCandlesRef.current.set(key, res.candles);
-              setSymbolCandles(
-                sym,
-                res.candles,
-                tf as Interval,
-                resolveLastBarConfirmed(
-                  res.candles,
-                  tf as Interval,
-                  res.activeExchange ?? activeExchangeRef.current
-                )
-              );
-              const chart = chartRef.current;
-              if (chart && candlesRef.current.length > 0) {
-                syncIndicatorsAsync(chart, candlesRef.current, paneIndicatorsRef.current);
-              }
-            }
-          })
-          .catch(() => {
-            mtfFetchedRef.current.delete(key);
-          });
+        fetchAndStoreMtf(sym, tf as Interval, () => cancelled);
       }
       if (loadedFromRegistry) {
         const chart = chartRef.current;
@@ -5828,7 +5913,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       return () => {
         cancelled = true;
       };
-    }, [pane.symbol, pane.interval, pane.indicators, syncIndicatorsAsync]);
+    }, [pane.symbol, pane.interval, pane.indicators, fetchAndStoreMtf, syncIndicatorsAsync]);
 
     // Sync extended historical candles (e.g., from Strategy Tester "Load history") into this pane
     useEffect(() => {
@@ -5876,11 +5961,23 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
 
         const mtfKey = `${symUpper}:${tf}`;
         const prevMtf = mtfCandlesRef.current.get(mtfKey);
-        if (
-          prevMtf &&
-          prevMtf !== regCandles &&
-          (regCandles.length > prevMtf.length || regCandles[0].time < prevMtf[0].time)
-        ) {
+        let isRelevant = mtfCandlesRef.current.has(mtfKey);
+        if (!isRelevant) {
+          for (const ind of paneIndicatorsRef.current) {
+            if (!ind.visible || ind.type !== 'PINE' || !ind.pineCode) continue;
+            if (extractRequestedTimeframes(ind.pineCode, ind.pineInputs).includes(tf)) {
+              isRelevant = true;
+              break;
+            }
+          }
+        }
+        const changed =
+          !prevMtf ||
+          regCandles.length !== prevMtf.length ||
+          regCandles[0]?.time !== prevMtf[0]?.time ||
+          regCandles[regCandles.length - 1]?.time !== prevMtf[prevMtf.length - 1]?.time ||
+          regCandles[regCandles.length - 1]?.close !== prevMtf[prevMtf.length - 1]?.close;
+        if (isRelevant && prevMtf !== regCandles && changed) {
           mtfCandlesRef.current.set(mtfKey, regCandles);
           const activeChart = chartRef.current;
           if (activeChart && candlesRef.current.length > 0) {
