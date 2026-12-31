@@ -88,7 +88,7 @@ function resolveCandleTimeForMs(
   return Math.floor(tsSec / stepSec) * stepSec;
 }
 
-export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
+export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = React.memo(({
   chart,
   chartRef,
   mainSeries,
@@ -178,6 +178,9 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
   const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const bnResolved = useMemo(() => resolveBinanceTradingSymbol(symbol), [symbol]);
   const isBinanceActive = isAdmin && tradingBroker === 'binance' && bnResolved.supported;
+
+  const hasPaperPos = !isBinanceActive && positions.some((p) => p.symbol === symbol);
+  const paperLivePrice = hasPaperPos ? livePrice : 0;
 
   // Build unified list of interactive trading lines for current symbol
   const tradingLines = useMemo<TradingLineItem[]>(() => {
@@ -303,7 +306,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     const symPositions = positions.filter((p) => p.symbol === symbol);
     for (const p of symPositions) {
       if (!Number.isFinite(p.entryPrice) || p.entryPrice <= 0) continue;
-      const liveP = livePrice > 0 ? livePrice : p.entryPrice;
+      const liveP = paperLivePrice > 0 ? paperLivePrice : p.entryPrice;
       const pnl =
         p.side === 'buy' ? (liveP - p.entryPrice) * p.qty : (p.entryPrice - liveP) * p.qty;
       items.push({
@@ -421,7 +424,7 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
     positions,
     openOrders,
     symbol,
-    livePrice,
+    paperLivePrice,
   ]);
 
   // Auto-create/sync linked Long/Short Position drawing for Binance positions when orders fill or TP/SL exist
@@ -1589,4 +1592,5 @@ export const ChartTradingOverlay: React.FC<ChartTradingOverlayProps> = ({
       </button>
     </div>
   );
-};
+});
+ChartTradingOverlay.displayName = 'ChartTradingOverlay';

@@ -775,6 +775,32 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
 
       let lastDragXY: { x: number; y: number } | null = null;
       let lastLinkedTpSlPrice: number | null = null;
+      let pendingDragPoints: DrawingPoint[] | null = null;
+      let dragRafId: number | null = null;
+
+      const previewDragPoints = (nextPts: DrawingPoint[]) => {
+        pendingDragPoints = nextPts;
+        if (dragRafId !== null) return;
+        dragRafId = window.requestAnimationFrame(() => {
+          dragRafId = null;
+          if (pendingDragPoints) {
+            primitiveRef.current?.setDragPreview(drawingId, pendingDragPoints);
+          }
+        });
+      };
+
+      const commitPendingDrag = () => {
+        if (dragRafId !== null) {
+          window.cancelAnimationFrame(dragRafId);
+          dragRafId = null;
+        }
+        primitiveRef.current?.setDragPreview(null, null);
+        if (pendingDragPoints) {
+          const finalPts = pendingDragPoints;
+          pendingDragPoints = null;
+          updateDrawing(drawingId, { points: finalPts }, false);
+        }
+      };
 
       const applyHandleDrag = (mxy: { x: number; y: number }, shiftKey: boolean) => {
         const latest = latestRef.current;
@@ -798,7 +824,7 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
             setSnapIndicator(null);
             const nextPts = originalPoints.map((p) => ({ ...p }));
             nextPts[handleIdx] = snapped;
-            updateDrawing(drawingId, { points: nextPts }, false);
+            previewDragPoints(nextPts);
             return;
           }
         }
@@ -847,7 +873,7 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
           } else if (handleIdx === 7) {
             nextPts[rectLeftIdx].time = pt.time;
           }
-          updateDrawing(drawingId, { points: nextPts }, false);
+          previewDragPoints(nextPts);
           return;
         }
 
@@ -920,11 +946,11 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
               time: Math.max(pt.time, originalPoints[0].time + latest.stepSec),
             };
           }
-          updateDrawing(drawingId, { points: nextPts }, false);
+          previewDragPoints(nextPts);
         } else if (typeof handleIdx === 'number') {
           const nextPts = originalPoints.map((p) => ({ ...p }));
           nextPts[handleIdx] = pt;
-          updateDrawing(drawingId, { points: nextPts }, false);
+          previewDragPoints(nextPts);
         }
       };
 
@@ -950,29 +976,19 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
             setSnapIndicator(res.snapped ? res.point : null);
             if (res.snapped) {
               if (drawingTool === 'crossline') {
-                updateDrawing(drawingId, { points: [res.point] }, false);
+                previewDragPoints([res.point]);
               } else {
                 const dt = res.point.time - startPoint.time;
-                updateDrawing(
-                  drawingId,
-                  {
-                    points: [{ time: originalPoints[0].time + dt, price: res.point.price }],
-                  },
-                  false
-                );
+                previewDragPoints([{ time: originalPoints[0].time + dt, price: res.point.price }]);
               }
             } else {
               const dt = res.point.time - startPoint.time;
               const dp = res.point.price - startPoint.price;
-              updateDrawing(
-                drawingId,
-                {
-                  points: originalPoints.map((p) => ({
-                    time: p.time + dt,
-                    price: p.price + dp,
-                  })),
-                },
-                false
+              previewDragPoints(
+                originalPoints.map((p) => ({
+                  time: p.time + dt,
+                  price: p.price + dp,
+                }))
               );
             }
             return;
@@ -994,15 +1010,11 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
           if (!pt) return;
           const dt = pt.time - startPoint.time;
           const dp = pt.price - startPoint.price;
-          updateDrawing(
-            drawingId,
-            {
-              points: originalPoints.map((p) => ({
-                time: p.time + dt,
-                price: p.price + dp,
-              })),
-            },
-            false
+          previewDragPoints(
+            originalPoints.map((p) => ({
+              time: p.time + dt,
+              price: p.price + dp,
+            }))
           );
           return;
         }
@@ -1090,6 +1102,7 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
           refreshDragRef.current = null;
           setSnapIndicator(null);
           primitiveRef.current?.setDraggingDrawingId(null);
+          commitPendingDrag();
           if (ev) updateHoverFromMouse(ev);
           window.removeEventListener('mousemove', onWindowMove);
           window.removeEventListener('mouseup', onWindowUp);
@@ -1110,6 +1123,7 @@ export const DrawingOverlay = React.memo<DrawingOverlayProps>(({
           refreshDragRef.current = null;
           setSnapIndicator(null);
           primitiveRef.current?.setDraggingDrawingId(null);
+          commitPendingDrag();
           window.removeEventListener('touchmove', onTouchMove);
           window.removeEventListener('touchend', onTouchEnd);
           window.removeEventListener('touchcancel', onTouchEnd);

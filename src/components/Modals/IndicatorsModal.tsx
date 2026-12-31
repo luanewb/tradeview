@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   BarChart2,
   Bookmark,
@@ -68,7 +69,7 @@ const PILL_TABS: { id: IndicatorTabCategory; label: string }[] = [
   { id: 'patterns', label: 'Patterns' },
 ];
 
-export const IndicatorsModal: React.FC = () => {
+const IndicatorsModalInner: React.FC = () => {
   const {
     indicatorsModalOpen,
     setIndicatorsModalOpen,
@@ -82,7 +83,22 @@ export const IndicatorsModal: React.FC = () => {
     deletePineScript,
     openPineEditor,
     pushNotification,
-  } = useTradeStore();
+  } = useTradeStore(
+    useShallow((s) => ({
+      indicatorsModalOpen: s.indicatorsModalOpen,
+      setIndicatorsModalOpen: s.setIndicatorsModalOpen,
+      addIndicator: s.addIndicator,
+      addPineIndicatorToChart: s.addPineIndicatorToChart,
+      activePaneId: s.activePaneId,
+      panes: s.panes,
+      favoriteIndicators: s.favoriteIndicators,
+      toggleFavoriteIndicator: s.toggleFavoriteIndicator,
+      pineScripts: s.pineScripts,
+      deletePineScript: s.deletePineScript,
+      openPineEditor: s.openPineEditor,
+      pushNotification: s.pushNotification,
+    }))
+  );
 
   const [query, setQuery] = useState('');
   const [section, setSection] = useState<SidebarSection>('technicals');
@@ -602,4 +618,10 @@ export const IndicatorsModal: React.FC = () => {
       </div>
     </div>
   );
+};
+
+export const IndicatorsModal: React.FC = () => {
+  const open = useTradeStore((s) => s.indicatorsModalOpen);
+  if (!open) return null;
+  return <IndicatorsModalInner />;
 };

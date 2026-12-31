@@ -1,4 +1,5 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Eye, EyeOff, Trash2 } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { DRAWING_TOOL_NAMES, getPositionRR, isPositionTool } from '../../constants/drawingTools';
@@ -17,7 +18,20 @@ export const ObjectTreePanel: React.FC = () => {
     deleteDrawing,
     setSelectedDrawingId,
     selectedDrawingId,
-  } = useTradeStore();
+  } = useTradeStore(
+    useShallow((s) => ({
+      activePaneId: s.activePaneId,
+      panes: s.panes,
+      drawings: s.drawings,
+      toggleIndicatorVisibility: s.toggleIndicatorVisibility,
+      removeIndicator: s.removeIndicator,
+      openAlertModal: s.openAlertModal,
+      updateDrawing: s.updateDrawing,
+      deleteDrawing: s.deleteDrawing,
+      setSelectedDrawingId: s.setSelectedDrawingId,
+      selectedDrawingId: s.selectedDrawingId,
+    }))
+  );
 
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
   const paneDrawings = drawings.filter((d) => d.symbol === activePane.symbol);

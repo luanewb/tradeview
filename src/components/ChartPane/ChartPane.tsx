@@ -153,6 +153,10 @@ import {
   type PineTableOutput,
 } from '../../utils/pineEngine';
 import {
+  recordPineUiMetadata,
+  updatePineUiMetadataTail,
+} from '../../utils/pineResultRegistry';
+import {
   clearPineWorkerPane,
   runPineScriptsInWorker,
   type PineDeltaResult,
@@ -524,17 +528,25 @@ function computeRestoredLogicalRange(
   return null;
 }
 
+interface PineTablesOverlayHandle {
+  setTables: (tables: { indicatorId: string; table: PineTableOutput }[]) => void;
+}
+
 interface PineTablesOverlayProps {
-  pineTables: { indicatorId: string; table: PineTableOutput }[];
   rightInset: number;
   bottomInset: number;
   collapsedKeys: Record<string, boolean>;
   onToggleCollapse: (key: string) => void;
 }
 
-const PineTablesOverlay = React.memo<PineTablesOverlayProps>(
-  ({ pineTables, rightInset, bottomInset, collapsedKeys, onToggleCollapse }) => {
-    if (pineTables.length === 0) return null;
+const PineTablesOverlay = React.memo(
+  React.forwardRef<PineTablesOverlayHandle, PineTablesOverlayProps>(
+    ({ rightInset, bottomInset, collapsedKeys, onToggleCollapse }, ref) => {
+      const [pineTables, setPineTables] = useState<
+        { indicatorId: string; table: PineTableOutput }[]
+      >([]);
+      useImperativeHandle(ref, () => ({ setTables: setPineTables }), []);
+      if (pineTables.length === 0) return null;
     const safeRight = (rightInset || 56) + 12;
     const safeBottom = (bottomInset || 26) + 12;
 
@@ -687,11 +699,13 @@ const PineTablesOverlay = React.memo<PineTablesOverlayProps>(
         })}
       </>
     );
-  }
+  })
 );
+PineTablesOverlay.displayName = 'PineTablesOverlay';
 
-export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
-  ({ pane, isActive, showActiveBorder }, ref) => {
+export const ChartPane = React.memo(
+  React.forwardRef<ChartPaneHandle, ChartPaneProps>(
+    ({ pane, isActive, showActiveBorder }, ref) => {
     const isAdmin = useAuthStore((s) => isAdminUser(s.user));
     const {
       theme,
@@ -914,7 +928,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       lastCandle === null ? s.tickers[pane.symbol]?.price : undefined
     );
     const [prevClose, setPrevClose] = useState<number | null>(null);
-    const [countdown, setCountdown] = useState<string>('');
+    const countdownRef = useRef<string>('');
+    const countdownDomRef = useRef<HTMLSpanElement>(null);
+    const quickSellPriceRef = useRef<HTMLSpanElement>(null);
+    const quickBuyPriceRef = useRef<HTMLSpanElement>(null);
+    const mobileCloseRef = useRef<HTMLSpanElement>(null);
+    const mobileChgRef = useRef<HTMLSpanElement>(null);
+    const mobilePriceRowRef = useRef<HTMLDivElement>(null);
     const [pane0Size, setPane0Size] = useState<{ width: number; height: number }>({
       width: 0,
       height: 0,
@@ -934,7 +954,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       Boolean(pane.mainPaneMaximized)
     );
     const isMainPaneMaximizedRef = useRef(Boolean(pane.mainPaneMaximized));
-    const [pineTables, setPineTables] = useState<{ indicatorId: string; table: PineTableOutput }[]>([]);
+    const pineTablesRef = useRef<{ indicatorId: string; table: PineTableOutput }[]>([]);
+    const pineTablesOverlayRef = useRef<PineTablesOverlayHandle>(null);
     const [collapsedTableKeys, setCollapsedTableKeys] = useState<Record<string, boolean>>(() => {
       try {
         const raw = window.localStorage.getItem('tv_collapsed_pine_tables_v1');
@@ -1004,6 +1025,21 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
       if (volRef.current) {
         volRef.current.textContent = formatVolume(c.volume);
         volRef.current.style.color = color;
+      }
+      const chgText = `${isUp ? '+' : ''}${formatPrice(delta, sym)} (${isUp ? '+' : ''}${pct.toFixed(2)}%)`;
+      if (mobilePriceRowRef.current) {
+        mobilePriceRowRef.current.style.color = color;
+      }
+      if (mobileCloseRef.current) {
+        mobileCloseRef.current.textContent = formatPrice(c.close, sym);
+      }
+      if (mobileChgRef.current) {
+        mobileChgRef.current.textContent = chgText;
+      }
+      if (hoveredCandleTimeRef.current === null || c === lastCandleRef.current) {
+        const priceStr = formatPrice(c.close, sym);
+        if (quickSellPriceRef.current) quickSellPriceRef.current.textContent = priceStr;
+        if (quickBuyPriceRef.current) quickBuyPriceRef.current.textContent = priceStr;
       }
       // Update live indicator legend values via direct DOM refs (zero React re-renders)
       indicatorValuesRef.current.forEach((tracks) => {
@@ -1402,16 +1438,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
     themeRef.current = theme;
     const activeExchangeRef = useRef(activeExchange);
     activeExchangeRef.current = activeExchange;
-    const countdownRef = useRef(countdown);
-    countdownRef.current = countdown;
+    const isAdminRef = useRef(isAdmin);
+    isAdminRef.current = isAdmin;
     const paneIndicatorsRef = useRef(pane.indicators);
     paneIndicatorsRef.current = pane.indicators;
     const subPaneIndsRef = useRef(subPaneInds);
     subPaneIndsRef.current = subPaneInds;
     const paneTopsRef = useRef(paneTops);
     paneTopsRef.current = paneTops;
-    const pineTablesRef = useRef(pineTables);
-    pineTablesRef.current = pineTables;
     const collapsedTableKeysRef = useRef(collapsedTableKeys);
     collapsedTableKeysRef.current = collapsedTableKeys;
     const chartInsetsRef = useRef(chartInsets);
@@ -1587,7 +1621,14 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             nextBarCloseSec -= getMt5BridgeStatus().utcOffsetSec;
           }
           const rem = nextBarCloseSec - Math.floor(Date.now() / 1000);
-          setCountdown(formatCountdown(rem));
+          const nextCd = formatCountdown(rem);
+          if (nextCd !== countdownRef.current) {
+            countdownRef.current = nextCd;
+            if (countdownDomRef.current) {
+              countdownDomRef.current.textContent = nextCd;
+              countdownDomRef.current.style.display = nextCd ? '' : 'none';
+            }
+          }
         }
       };
       tick();
@@ -2450,6 +2491,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   symbol: symbolRef.current,
                   interval: paneIntervalRef.current,
                   lastBarConfirmed,
+                  skipStrategyReport: true,
                 }
               );
             if (res.ok) {
@@ -2789,6 +2831,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
                   theme: themeRef.current,
                   lastBarConfirmed,
+                  skipStrategyReport: true,
                 }
               );
             if (!res.ok) continue;
@@ -3085,7 +3128,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
         if (pineTablesSigRef.current !== nextTablesSig) {
           pineTablesSigRef.current = nextTablesSig;
-          setPineTables(collectedTables);
+          pineTablesRef.current = collectedTables;
+          pineTablesOverlayRef.current?.setTables(collectedTables);
         }
         let nextTrackSig = '';
         indicatorValuesRef.current.forEach((tracks, indId) => {
@@ -3976,7 +4020,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         }
         if (pineTablesSigRef.current !== nextTablesSig) {
           pineTablesSigRef.current = nextTablesSig;
-          setPineTables(collectedTables);
+          pineTablesRef.current = collectedTables;
+          pineTablesOverlayRef.current?.setTables(collectedTables);
         }
 
         let nextTrackSig = '';
@@ -4408,6 +4453,9 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               entry.fillPrimitive.updateFills(buildStyledPineFills(effFills, effBg, ind.plotStyles));
             }
           }
+          if (lastBarTime !== undefined) {
+            updatePineUiMetadataTail(pane.id, ind.id, lastBarTime, delta);
+          }
         }
 
         if (overlayDirty && strategyOverlayRef.current) {
@@ -4465,7 +4513,8 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           }
           if (pineTablesSigRef.current !== nextTablesSig) {
             pineTablesSigRef.current = nextTablesSig;
-            setPineTables(collectedTables);
+            pineTablesRef.current = collectedTables;
+            pineTablesOverlayRef.current?.setTables(collectedTables);
           }
         }
 
@@ -4606,6 +4655,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               curLast?.close === snapLast?.close &&
               curLast?.volume === snapLast?.volume;
             if (sameSnap) {
+              const lastBarTime = curLast?.time ?? 0;
               for (const task of pineTasks) {
                 const res = workerOut.results.get(task.indicatorId);
                 if (res?.ok) {
@@ -4617,11 +4667,33 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     ctx,
                     res
                   );
+                  recordPineUiMetadata(
+                    pane.id,
+                    task.indicatorId,
+                    task.code,
+                    task.inputOverrides,
+                    snapSym,
+                    snapIv,
+                    lastBarTime,
+                    res
+                  );
                 }
               }
             }
             const latestPane = useTradeStore.getState().panes.find((p) => p.id === pane.id);
             if (!latestPane) return;
+            const hasMissingPine = latestPane.indicators.some(
+              (ind) =>
+                ind.visible &&
+                (ind.type === 'PINE' || ind.type === 'VOL_24H') &&
+                isIndicatorVisibleOnInterval(ind, snapIv) &&
+                !workerOut.results.has(ind.id)
+            );
+            if (hasMissingPine) {
+              // Avoid synchronous main-thread Pine fallback when indicators changed mid-flight.
+              syncIndicatorsAsync(chart, curArr, latestPane.indicators, opts);
+              return;
+            }
             syncIndicatorsToChart(chart, curArr, latestPane.indicators, {
               ...opts,
               precomputedPine: workerOut.results,
@@ -5158,6 +5230,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
               theme: snapTheme,
               lastBarConfirmed,
             };
+            const lastBarTime = curLast?.time ?? 0;
             for (const task of pineTasks) {
               const res = workerOut.results.get(task.indicatorId);
               if (res?.ok) {
@@ -5169,8 +5242,32 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   ctx,
                   res
                 );
+                recordPineUiMetadata(
+                  pane.id,
+                  task.indicatorId,
+                  task.code,
+                  task.inputOverrides,
+                  snapSym,
+                  snapIv,
+                  lastBarTime,
+                  res
+                );
               }
             }
+          }
+
+          const hasMissingPine = latestPane.indicators.some(
+            (ind) =>
+              ind.visible &&
+              (ind.type === 'PINE' || ind.type === 'VOL_24H') &&
+              isIndicatorVisibleOnInterval(ind, snapIv) &&
+              !workerOut.results.has(ind.id)
+          );
+          if (hasMissingPine) {
+            syncIndicatorsAsync(chartRef.current, curArr, latestPane.indicators, {
+              preserveLayout: true,
+            });
+            return;
           }
 
           const patched = patchIndicatorsLive(
@@ -5619,6 +5716,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
             }
           }
           candleByTimeRef.current.set(liveCandle.time, liveCandle);
+          const hadLastCandle = lastCandleRef.current !== null;
           lastCandleRef.current = liveCandle;
           lastBarTimeRef.current = liveCandle.time;
           setSymbolCandles(
@@ -5634,22 +5732,13 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           const stNow = useTradeStore.getState();
           const curPane = stNow.panes.find((p) => p.id === pane.id);
           const nowTs = Date.now();
-          const isNarrowViewport =
-            typeof window !== 'undefined' && window.innerWidth < 768;
-          const bareSym = pane.symbol.replace(/\.P$/i, '').toUpperCase();
-          const hasOpenPos =
-            stNow.positions.some((p) => p.symbol === pane.symbol) ||
-            (stNow.tradingBroker === 'binance' &&
-              Boolean(
-                stNow.binanceAccount?.positions?.some((p) => {
-                  const ps = p.symbol.toUpperCase();
-                  return ps === pane.symbol.toUpperCase() || ps === bareSym;
-                })
-              ));
+          const hasOpenPaperPos =
+            !(isAdminRef.current && stNow.tradingBroker === 'binance') &&
+            stNow.positions.some((p) => p.symbol === pane.symbol);
           if (
             isBarClose ||
-            ((stNow.showBuySellButtons || isNarrowViewport || hasOpenPos) &&
-              nowTs - lastCandleReactStateTsRef.current >= 250)
+            !hadLastCandle ||
+            (hasOpenPaperPos && nowTs - lastCandleReactStateTsRef.current >= 250)
           ) {
             lastCandleReactStateTsRef.current = nowTs;
             setLastCandle(liveCandle);
@@ -6524,28 +6613,29 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   <span ref={chgRef} style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}>
                     {changeText}
                   </span>
-                  {countdown && (
-                    <span
-                      className="rounded px-1 text-[11px]"
-                      style={{
-                        backgroundColor: 'var(--tv-bg-active)',
-                        color: 'var(--tv-text-primary)',
-                      }}
-                    >
-                      {countdown}
-                    </span>
-                  )}
+                  <span
+                    ref={countdownDomRef}
+                    className="rounded px-1 text-[11px]"
+                    style={{
+                      display: countdownRef.current ? undefined : 'none',
+                      backgroundColor: 'var(--tv-bg-active)',
+                      color: 'var(--tv-text-primary)',
+                    }}
+                  >
+                    {countdownRef.current}
+                  </span>
                 </div>
               )}
 
               {/* Compact price + change on mobile when legend is collapsed */}
               {shown && !mobileLegendExpanded && (
                 <div
+                  ref={mobilePriceRowRef}
                   className="flex w-full items-center gap-1.5 text-[12px] font-medium leading-[15px] tabular-nums md:hidden"
                   style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
                 >
-                  <span>{formatPrice(shown.close, pane.symbol)}</span>
-                  <span>{changeText}</span>
+                  <span ref={mobileCloseRef}>{formatPrice(shown.close, pane.symbol)}</span>
+                  <span ref={mobileChgRef}>{changeText}</span>
                 </div>
               )}
             </div>
@@ -6561,7 +6651,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                     side,
                     type: 'market',
                     qty,
-                    price: livePrice,
+                    price: lastCandleRef.current?.close ?? livePrice,
                     openBottomPanel: false,
                   });
                   return;
@@ -6624,7 +6714,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   title={isBinanceBroker ? 'Quick Binance Market Sell' : 'Quick Market Sell'}
                   data-testid="quick-sell-btn"
                 >
-                  <span className="text-[13px] font-normal tabular-nums leading-[14px]">
+                  <span
+                    ref={quickSellPriceRef}
+                    className="text-[13px] font-normal tabular-nums leading-[14px]"
+                  >
                     {formatPrice(livePrice, pane.symbol)}
                   </span>
                   <span className="text-[10px] font-medium uppercase leading-[12px] opacity-90">
@@ -6663,7 +6756,10 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
                   title={isBinanceBroker ? 'Quick Binance Market Buy' : 'Quick Market Buy'}
                   data-testid="quick-buy-btn"
                 >
-                  <span className="text-[13px] font-normal tabular-nums leading-[14px]">
+                  <span
+                    ref={quickBuyPriceRef}
+                    className="text-[13px] font-normal tabular-nums leading-[14px]"
+                  >
                     {formatPrice(livePrice, pane.symbol)}
                   </span>
                   <span className="text-[10px] font-medium uppercase leading-[12px] opacity-90">
@@ -6722,7 +6818,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
           })}
 
           <PineTablesOverlay
-            pineTables={pineTables}
+            ref={pineTablesOverlayRef}
             rightInset={chartInsets.right}
             bottomInset={chartInsets.bottom}
             collapsedKeys={collapsedTableKeys}
@@ -7035,7 +7131,7 @@ export const ChartPane = React.forwardRef<ChartPaneHandle, ChartPaneProps>(
         </div>
       </div>
     );
-  }
+  })
 );
 
 ChartPane.displayName = 'ChartPane';

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { ChevronDown, Info, X } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
 import { BUILTIN_24H_VOLUME_PINE_CODE } from '../../constants/pineTemplates';
@@ -22,10 +23,15 @@ import {
   supportsIndicatorSource,
 } from '../../utils/indicatorHelpers';
 import {
-  executePineScript,
   extractRequestedTimeframes,
   parsePineHeader,
 } from '../../utils/pineEngine';
+import {
+  getPineUiMetadata,
+  recordPineUiMetadata,
+  type PineUiMetadata,
+} from '../../utils/pineResultRegistry';
+import { runPineScriptsInWorker } from '../../utils/pineWorkerClient';
 import { TvColorPicker } from '../Common/TvColorPicker';
 
 type SettingsTab = 'inputs' | 'style' | 'visibility';
@@ -159,14 +165,22 @@ function getShapeGlyph(style: string): string {
   }
 }
 
-export const IndicatorSettingsModal: React.FC = () => {
+const IndicatorSettingsModalInner: React.FC = () => {
   const {
     editingIndicator,
     setEditingIndicator,
     panes,
     updateIndicator,
     resetIndicatorSettings,
-  } = useTradeStore();
+  } = useTradeStore(
+    useShallow((s) => ({
+      editingIndicator: s.editingIndicator,
+      setEditingIndicator: s.setEditingIndicator,
+      panes: s.panes,
+      updateIndicator: s.updateIndicator,
+      resetIndicatorSettings: s.resetIndicatorSettings,
+    }))
+  );
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('inputs');
   const [params, setParams] = useState<Record<string, number>>({});
@@ -272,9 +286,98 @@ export const IndicatorSettingsModal: React.FC = () => {
   }, [indicator]);
 
   const isStyleTab = activeTab === 'style';
+  const paneId = pane?.id;
+  const paneSymbol = pane?.symbol;
+  const paneInterval = pane?.interval;
+  const [asyncStyleMeta, setAsyncStyleMeta] = useState<PineUiMetadata | null>(null);
+
+  const cachedStyleMeta = useMemo(() => {
+    if (!isPine || !isStyleTab || !effectivePineCode || !indicator || !paneSymbol || !paneInterval) {
+      return null;
+    }
+    return getPineUiMetadata({
+      paneId,
+      indicatorId: indicator.id,
+      code: effectivePineCode,
+      inputs: pineInputs,
+      symbol: paneSymbol,
+      interval: paneInterval,
+    });
+  }, [isPine, isStyleTab, effectivePineCode, indicator, paneId, paneSymbol, paneInterval, pineInputs]);
+
+  useEffect(() => {
+    if (
+      !isPine ||
+      !isStyleTab ||
+      !effectivePineCode ||
+      !indicator ||
+      !paneSymbol ||
+      !paneInterval ||
+      cachedStyleMeta
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const candles = getSymbolCandles(paneSymbol, paneInterval)?.candles ?? [];
+    if (candles.length === 0) return;
+    const reqTfs = extractRequestedTimeframes(effectivePineCode, pineInputs);
+    const mtfCandles: Record<string, Candle[]> = {};
+    for (const tf of reqTfs) {
+      const cached = getSymbolCandles(paneSymbol, tf as Interval)?.candles;
+      if (cached && cached.length > 0) mtfCandles[tf] = cached;
+    }
+    const hasMtf = Object.keys(mtfCandles).length > 0;
+    void runPineScriptsInWorker({
+      paneId: '__indicator_settings__',
+      symbol: paneSymbol,
+      interval: paneInterval,
+      theme: useTradeStore.getState().theme,
+      lastBarConfirmed: true,
+      responseMode: 'full',
+      candles,
+      mtfCandles: hasMtf ? mtfCandles : undefined,
+      scripts: [
+        {
+          indicatorId: indicator.id,
+          code: effectivePineCode,
+          inputOverrides: pineInputs,
+          skipStrategyReport: true,
+        },
+      ],
+    }).then((out) => {
+      if (cancelled || !out) return;
+      const res = out.results.get(indicator.id);
+      if (!res?.ok) return;
+      const lastBarTime = candles[candles.length - 1]?.time ?? 0;
+      recordPineUiMetadata(
+        paneId ?? '',
+        indicator.id,
+        effectivePineCode,
+        pineInputs,
+        paneSymbol,
+        paneInterval,
+        lastBarTime,
+        res
+      );
+      const recorded = getPineUiMetadata({
+        paneId,
+        indicatorId: indicator.id,
+        code: effectivePineCode,
+        inputs: pineInputs,
+        symbol: paneSymbol,
+        interval: paneInterval,
+      });
+      if (recorded) setAsyncStyleMeta(recorded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isPine, isStyleTab, effectivePineCode, indicator, paneId, paneSymbol, paneInterval, pineInputs, cachedStyleMeta]);
+
+  const resolvedStyleMeta = cachedStyleMeta ?? asyncStyleMeta;
 
   const styleModel = useMemo(() => {
-    if (!indicator || !pane) {
+    if (!indicator || !paneSymbol || !paneInterval) {
       return {
         plotSlots: [] as ReturnType<typeof getBuiltinPlotSlots>,
         shapeSlots: [] as {
@@ -309,57 +412,56 @@ export const IndicatorSettingsModal: React.FC = () => {
           isStrategy: Boolean(pineMeta?.isStrategy),
         };
       }
-      const candles = getSymbolCandles(pane.symbol, pane.interval)?.candles ?? [];
-      const reqTfs = extractRequestedTimeframes(effectivePineCode, pineInputs);
-      const mtfCandles: Record<string, Candle[]> = {};
-      for (const tf of reqTfs) {
-        const cached = getSymbolCandles(pane.symbol, tf as Interval)?.candles;
-        if (cached && cached.length > 0) mtfCandles[tf] = cached;
-      }
-      const res = executePineScript(effectivePineCode, candles, pineInputs, undefined, {
-        symbol: pane.symbol,
-        interval: pane.interval,
-        mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
-        theme: useTradeStore.getState().theme,
-      });
-      if (!res.ok) {
+      if (
+        resolvedStyleMeta &&
+        resolvedStyleMeta.code === effectivePineCode &&
+        resolvedStyleMeta.symbol === paneSymbol.toUpperCase() &&
+        resolvedStyleMeta.interval === paneInterval
+      ) {
         return {
-          plotSlots: [],
-          shapeSlots: [],
-          fillSlots: [],
-          bgColorSlots: [],
-          hasTables: /\btable\.new\b/.test(effectivePineCode),
-          isStrategy: Boolean(pineMeta?.isStrategy),
+          plotSlots: resolvedStyleMeta.plots.map((pl) => ({
+            key: pl.key,
+            label: pl.title,
+            defaultColor: pl.color,
+            defaultWidth: pl.lineWidth,
+            defaultStyle: 'solid' as const,
+            defaultPlotType: (pl.style === 'cross' ? 'circles' : pl.style) as IndicatorPlotStyleType,
+          })),
+          shapeSlots: resolvedStyleMeta.shapes.map((sh) => ({
+            key: sh.key,
+            label: sh.title,
+            defaultColor: sh.color,
+            defaultLocation: sh.location,
+            style: sh.style,
+          })),
+          fillSlots: resolvedStyleMeta.fills.map((f) => ({
+            key: f.key,
+            label: f.title,
+            defaultColor: f.color,
+          })),
+          bgColorSlots: resolvedStyleMeta.bgcolors.map((bg) => ({
+            key: bg.key,
+            label: bg.title,
+            defaultColor: bg.color,
+          })),
+          hasTables: resolvedStyleMeta.hasTables || /\btable\.new\b/.test(effectivePineCode),
+          isStrategy: resolvedStyleMeta.isStrategy,
         };
       }
       return {
-        plotSlots: res.plots.map((pl, idx) => ({
+        plotSlots: (pineMeta?.plotTitles ?? []).map((title, idx) => ({
           key: `plot_${idx}`,
-          label: pl.title || `Plot ${idx + 1}`,
-          defaultColor: pl.color || '#2962FF',
-          defaultWidth: pl.lineWidth || 1,
+          label: title || `Plot ${idx + 1}`,
+          defaultColor: '#2962FF',
+          defaultWidth: 1,
           defaultStyle: 'solid' as const,
-          defaultPlotType: (pl.style === 'cross' ? 'circles' : pl.style) as IndicatorPlotStyleType,
+          defaultPlotType: 'line' as IndicatorPlotStyleType,
         })),
-        shapeSlots: res.shapes.map((sh, idx) => ({
-          key: `shape_${idx}`,
-          label: sh.title || sh.text || `Shape ${idx + 1}`,
-          defaultColor: sh.color || '#2962FF',
-          defaultLocation: sh.location,
-          style: sh.style,
-        })),
-        fillSlots: res.fills.map((f, idx) => ({
-          key: `fill_${idx}`,
-          label: f.title || `Fill ${idx + 1}`,
-          defaultColor: f.kind === 'gradient' ? f.topColor : f.color,
-        })),
-        bgColorSlots: res.bgcolors.map((bg, idx) => ({
-          key: `bgcolor_${idx}`,
-          label: bg.title || `Background ${idx + 1}`,
-          defaultColor: bg.bars[0]?.color || 'rgba(41, 98, 255, 0.15)',
-        })),
-        hasTables: res.tables.length > 0 || /\btable\.new\b/.test(effectivePineCode),
-        isStrategy: res.isStrategy,
+        shapeSlots: [],
+        fillSlots: [],
+        bgColorSlots: [],
+        hasTables: /\btable\.new\b/.test(effectivePineCode),
+        isStrategy: Boolean(pineMeta?.isStrategy),
       };
     }
     return {
@@ -376,7 +478,7 @@ export const IndicatorSettingsModal: React.FC = () => {
       hasTables: false,
       isStrategy: indicator.type.startsWith('STRAT_'),
     };
-  }, [indicator, pane, isPine, isStyleTab, effectivePineCode, pineInputs, pineMeta?.isStrategy, params, source, offset, smoothing]);
+  }, [indicator, paneSymbol, paneInterval, isPine, isStyleTab, effectivePineCode, resolvedStyleMeta, pineMeta?.isStrategy, pineMeta?.plotTitles, params, source, offset, smoothing]);
   const styleSlots = styleModel.plotSlots;
 
   if (!editingIndicator || !pane || !indicator) return null;
@@ -1822,4 +1924,10 @@ export const IndicatorSettingsModal: React.FC = () => {
       </form>
     </div>
   );
+};
+
+export const IndicatorSettingsModal: React.FC = () => {
+  const open = useTradeStore((s) => s.editingIndicator !== null);
+  if (!open) return null;
+  return <IndicatorSettingsModalInner />;
 };

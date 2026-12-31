@@ -88,7 +88,7 @@ const INDICATOR_PLACEHOLDERS = [
 const SNAPSHOT_SOURCE_VALUE = '__editing_snapshot__';
 const PRICE_SOURCE_VALUE = '__price__';
 
-export const AlertModal: React.FC = () => {
+const AlertModalInner: React.FC = () => {
   const {
     alertModalOpen,
     alertModalDefaultPrice,
@@ -180,13 +180,18 @@ export const AlertModal: React.FC = () => {
   const livePrice = useTradeStore((s) => s.tickers[symbol]?.price ?? null);
   const symbolInfo = getSymbolInfo(symbol);
 
-  const paneIndicators = useMemo(() => {
-    const matchedPane =
+  const matchedSourcePane = useMemo(
+    () =>
       panes.find((p) => p.id === (alertModalDefaults?.sourcePaneId ?? activePaneId)) ??
       panes.find((p) => p.symbol === symbol) ??
-      panes[0];
-    return matchedPane?.indicators ?? [];
-  }, [panes, alertModalDefaults?.sourcePaneId, activePaneId, symbol]);
+      panes[0],
+    [panes, alertModalDefaults?.sourcePaneId, activePaneId, symbol]
+  );
+
+  const paneIndicators = useMemo(
+    () => matchedSourcePane?.indicators ?? [],
+    [matchedSourcePane]
+  );
 
   const paneStrategies = useMemo(
     () => paneIndicators.filter((ind) => isStrategyIndicator(ind)),
@@ -205,8 +210,9 @@ export const AlertModal: React.FC = () => {
   // Overlay plots available when source is Price (so user can do "BTCUSDT Crossing Up EMA (21)")
   const overlayPlotChoices = useMemo(() => {
     const out: { value: string; ind: IndicatorConfig; plotKey: string; plotLabel: string; display: string; lastValue?: number }[] = [];
+    const ctx = { paneId: matchedSourcePane?.id, symbol, interval };
     for (const ind of paneIndicators) {
-      const opts = getIndicatorAlertOptions(ind, candlesForSymbol);
+      const opts = getIndicatorAlertOptions(ind, candlesForSymbol, ctx);
       if (!opts.isOverlay) continue;
       const title = getIndicatorDisplayTitle(ind);
       for (const pl of opts.plots) {
@@ -221,7 +227,7 @@ export const AlertModal: React.FC = () => {
       }
     }
     return out;
-  }, [paneIndicators, candlesForSymbol]);
+  }, [paneIndicators, candlesForSymbol, matchedSourcePane?.id, symbol, interval]);
 
   const selectedIndicator: IndicatorConfig | null = useMemo(() => {
     if (sourceValue === PRICE_SOURCE_VALUE) return null;
@@ -238,8 +244,12 @@ export const AlertModal: React.FC = () => {
 
   const selectedIndOptions = useMemo(() => {
     if (!selectedIndicator) return null;
-    return getIndicatorAlertOptions(selectedIndicator, candlesForSymbol);
-  }, [selectedIndicator, candlesForSymbol]);
+    return getIndicatorAlertOptions(selectedIndicator, candlesForSymbol, {
+      paneId: matchedSourcePane?.id,
+      symbol,
+      interval,
+    });
+  }, [selectedIndicator, candlesForSymbol, matchedSourcePane?.id, symbol, interval]);
 
   const isSourcePrice = sourceValue === PRICE_SOURCE_VALUE;
   const isSourceStrategy = Boolean(selectedIndicator && selectedIndOptions?.isStrategy);
@@ -251,8 +261,12 @@ export const AlertModal: React.FC = () => {
   const currentPlotMeta = selectedIndOptions?.plots.find((p) => p.key === currentPlotKey);
 
   // Determine default event choice when user switches to a different indicator/strategy
-  const pickDefaultEventForIndicator = (ind: IndicatorConfig, cList: typeof candlesForSymbol) => {
-    const opts = getIndicatorAlertOptions(ind, cList);
+  const pickDefaultEventForIndicator = (
+    ind: IndicatorConfig,
+    cList: typeof candlesForSymbol,
+    ctx?: { paneId?: string; symbol?: string; interval?: string }
+  ) => {
+    const opts = getIndicatorAlertOptions(ind, cList, ctx);
     if (opts.isStrategy) return 'strategy_order_fills';
     if (opts.isPattern) return 'pattern_signal';
     if (opts.alertConditions.length > 0) return `ac:${opts.alertConditions[0].index}`;
@@ -360,9 +374,14 @@ export const AlertModal: React.FC = () => {
         .panes.find((p) => p.id === (alertModalDefaults.sourcePaneId ?? activePaneId))
         ?.indicators.find((i) => i.id === alertModalDefaults.sourceIndicatorId);
       if (targetInd) {
-        const opts = getIndicatorAlertOptions(targetInd, nextCandles);
+        const ctx = {
+          paneId: alertModalDefaults.sourcePaneId ?? activePaneId,
+          symbol: nextSymbol,
+          interval: nextInterval,
+        };
+        const opts = getIndicatorAlertOptions(targetInd, nextCandles, ctx);
         setSourceValue(targetInd.id);
-        const defEvent = pickDefaultEventForIndicator(targetInd, nextCandles);
+        const defEvent = pickDefaultEventForIndicator(targetInd, nextCandles, ctx);
         setEventValue(defEvent);
         setCondition('crossing_up');
         setFrequency('once_per_bar');
@@ -430,8 +449,9 @@ export const AlertModal: React.FC = () => {
         : paneIndicators.find((i) => i.id === nextVal) ?? null;
     if (!ind) return;
 
-    const opts = getIndicatorAlertOptions(ind, candlesForSymbol);
-    const defEv = pickDefaultEventForIndicator(ind, candlesForSymbol);
+    const ctx = { paneId: matchedSourcePane?.id, symbol, interval };
+    const opts = getIndicatorAlertOptions(ind, candlesForSymbol, ctx);
+    const defEv = pickDefaultEventForIndicator(ind, candlesForSymbol, ctx);
     setEventValue(defEv);
     setFrequency('once_per_bar');
 
@@ -1732,4 +1752,10 @@ export const AlertModal: React.FC = () => {
       </form>
     </div>
   );
+};
+
+export const AlertModal: React.FC = () => {
+  const open = useTradeStore((s) => s.alertModalOpen);
+  if (!open) return null;
+  return <AlertModalInner />;
 };

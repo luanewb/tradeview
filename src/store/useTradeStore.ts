@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware';
 import {
   DEFAULT_PANES,
   DEFAULT_WATCHLIST,
@@ -27,7 +27,7 @@ import {
   type WatchlistSyncData,
 } from '../services/accountSync';
 import { getLayoutIdFromUrl, syncLayoutIdInUrl } from '../utils/layoutShare';
-import type { PineEvalResult } from '../utils/pineWorkerClient';
+import { runPineEvalInWorker, type PineEvalResult } from '../utils/pineWorkerClient';
 import {
   DEFAULT_POSITION_ORDER_SETTINGS,
   computeBreakevenPrice,
@@ -99,8 +99,8 @@ import {
   cloneIndicatorSnapshot,
   evaluateIndicatorAlertOnCandles,
   resolveAlertPlaceholders,
-  seedAutoTradeBotState,
-  seedIndicatorAlertState,
+  seedPineAlertStateFast,
+  seedPineAutoTradeBotStateFast,
 } from '../utils/indicatorAlerts';
 import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
@@ -335,14 +335,93 @@ function normalizeAlertNotificationDefaults(
   };
 }
 
-const tabSafeStorage = createJSONStorage(() => ({
-  getItem: (name: string) => localStorage.getItem(name),
-  setItem: (name: string, value: string) => {
-    if (suppressPersistWrite) return;
-    localStorage.setItem(name, value);
+const PERSIST_DEBOUNCE_MS = 400;
+let lastPersistedState: Record<string, unknown> | null = null;
+let pendingPersist: { name: string; value: StorageValue<Record<string, unknown>> } | null = null;
+let persistTimer: number | null = null;
+let persistListenersBound = false;
+
+function arePersistedSnapshotsShallowEqual(
+  a: Record<string, unknown> | null,
+  b: Record<string, unknown>
+): boolean {
+  if (!a) return false;
+  const keys = Object.keys(b);
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+}
+
+function flushPendingPersist(): void {
+  if (persistTimer !== null) {
+    window.clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (!pendingPersist) return;
+  const { name, value } = pendingPersist;
+  pendingPersist = null;
+  try {
+    localStorage.setItem(name, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function bindPersistFlushListeners(): void {
+  if (persistListenersBound || typeof window === 'undefined') return;
+  persistListenersBound = true;
+  window.addEventListener('pagehide', flushPendingPersist);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushPendingPersist();
+    });
+  }
+}
+
+const tabSafeStorage: PersistStorage<Record<string, unknown>> = {
+  getItem: (name: string) => {
+    try {
+      const raw = localStorage.getItem(name);
+      if (raw === null) return null;
+      const parsed = JSON.parse(raw) as StorageValue<Record<string, unknown>> | null;
+      if (parsed && parsed.state && typeof parsed.state === 'object') {
+        lastPersistedState = parsed.state;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
   },
-  removeItem: (name: string) => localStorage.removeItem(name),
-}));
+  setItem: (name: string, newValue: StorageValue<Record<string, unknown>>) => {
+    bindPersistFlushListeners();
+    if (suppressPersistWrite) {
+      // Keep baseline in sync so subsequent non-persisted set() calls (e.g. tickers)
+      // do not detect a phantom diff and write stale data back to localStorage.
+      lastPersistedState = newValue.state;
+      return;
+    }
+    if (arePersistedSnapshotsShallowEqual(lastPersistedState, newValue.state)) {
+      return;
+    }
+    lastPersistedState = newValue.state;
+    pendingPersist = { name, value: newValue };
+    if (persistTimer !== null) {
+      window.clearTimeout(persistTimer);
+    }
+    persistTimer = window.setTimeout(flushPendingPersist, PERSIST_DEBOUNCE_MS);
+  },
+  removeItem: (name: string) => {
+    if (persistTimer !== null) {
+      window.clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    pendingPersist = null;
+    lastPersistedState = null;
+    localStorage.removeItem(name);
+  },
+};
 
 export function getWatchlistSymbols(list: WatchlistList | undefined): string[] {
   if (!list) return [];
@@ -2874,14 +2953,23 @@ export const useTradeStore = create<TradeStore>()(
               activePineScriptId: existing.id,
               pineDraftName: cleanName,
               pineDraftCode: code,
-              panes: s.panes.map((pane) => ({
-                ...pane,
-                indicators: pane.indicators.map((ind) =>
-                  ind.type === 'PINE' && ind.pineScriptId === existing.id
-                    ? { ...ind, pineName: cleanName, pineCode: code }
-                    : ind
-                ),
-              })),
+              panes: s.panes.map((pane) => {
+                if (
+                  !pane.indicators.some(
+                    (ind) => ind.type === 'PINE' && ind.pineScriptId === existing.id
+                  )
+                ) {
+                  return pane;
+                }
+                return {
+                  ...pane,
+                  indicators: pane.indicators.map((ind) =>
+                    ind.type === 'PINE' && ind.pineScriptId === existing.id
+                      ? { ...ind, pineName: cleanName, pineCode: code }
+                      : ind
+                  ),
+                };
+              }),
             })
           );
           return updated;
@@ -3961,6 +4049,7 @@ export const useTradeStore = create<TradeStore>()(
       },
 
       upsertTickers: (updates) => {
+        if (updates.length === 0) return;
         const state = get();
         const activeList = state.watchlists.find((w) => w.id === state.activeWatchlistId) ?? state.watchlists[0];
         const wlSymbols = new Set(getWatchlistSymbols(activeList));
@@ -3969,7 +4058,7 @@ export const useTradeStore = create<TradeStore>()(
         const orderSymbols = new Set(state.openOrders.map((o) => o.symbol));
         const alertSymbols = new Set(state.alerts.filter((a) => a.active).map((a) => a.symbol));
 
-        const next: Record<string, TickerData> = { ...state.tickers };
+        let next: Record<string, TickerData> | null = null;
         const ticksToProcess: [string, number][] = [];
         let changed = false;
 
@@ -3985,31 +4074,57 @@ export const useTradeStore = create<TradeStore>()(
           if (!isRelevant) continue;
 
           const prev = state.tickers[sym];
-          let dir: TickerData['lastDirection'] = 'flat';
-          if (prev && u.price > prev.price) dir = 'up';
-          else if (prev && u.price < prev.price) dir = 'down';
+          const nextPrice = u.price;
+          const nextPriceChange = u.priceChange ?? prev?.priceChange ?? 0;
+          const nextPriceChangePercent = u.priceChangePercent ?? prev?.priceChangePercent ?? 0;
+          const nextHighPrice = u.highPrice ?? prev?.highPrice ?? nextPrice;
+          const nextLowPrice = u.lowPrice ?? prev?.lowPrice ?? nextPrice;
+          const nextVolume = u.volume ?? prev?.volume ?? 0;
+          const nextQuoteVolume = u.quoteVolume ?? prev?.quoteVolume ?? 0;
 
+          if (
+            prev &&
+            prev.price === nextPrice &&
+            prev.priceChange === nextPriceChange &&
+            prev.priceChangePercent === nextPriceChangePercent &&
+            prev.highPrice === nextHighPrice &&
+            prev.lowPrice === nextLowPrice &&
+            prev.volume === nextVolume &&
+            prev.quoteVolume === nextQuoteVolume
+          ) {
+            continue;
+          }
+
+          let dir: TickerData['lastDirection'] = 'flat';
+          if (prev && nextPrice > prev.price) dir = 'up';
+          else if (prev && nextPrice < prev.price) dir = 'down';
+
+          if (!next) {
+            next = { ...state.tickers };
+          }
           next[sym] = {
             symbol: sym,
-            price: u.price,
-            priceChange: u.priceChange ?? prev?.priceChange ?? 0,
-            priceChangePercent: u.priceChangePercent ?? prev?.priceChangePercent ?? 0,
-            highPrice: u.highPrice ?? prev?.highPrice ?? u.price,
-            lowPrice: u.lowPrice ?? prev?.lowPrice ?? u.price,
-            volume: u.volume ?? prev?.volume ?? 0,
-            quoteVolume: u.quoteVolume ?? prev?.quoteVolume ?? 0,
+            price: nextPrice,
+            priceChange: nextPriceChange,
+            priceChangePercent: nextPriceChangePercent,
+            highPrice: nextHighPrice,
+            lowPrice: nextLowPrice,
+            volume: nextVolume,
+            quoteVolume: nextQuoteVolume,
             lastDirection: dir,
             updatedAt: Date.now(),
           };
           changed = true;
-          ticksToProcess.push([sym, u.price]);
+          if (!prev || prev.price !== nextPrice) {
+            ticksToProcess.push([sym, nextPrice]);
+          }
         }
 
-        if (changed) {
+        if (changed && next) {
           set({ tickers: next });
-          for (const [sym, price] of ticksToProcess) {
-            get().processPriceTick(sym, price);
-          }
+        }
+        for (const [sym, price] of ticksToProcess) {
+          get().processPriceTick(sym, price);
         }
       },
 
@@ -4021,10 +4136,15 @@ export const useTradeStore = create<TradeStore>()(
           lastEventKey?: string;
           lastTriggeredEventKeys?: string[];
         } = {};
+        let needsAsyncSeed = false;
+        let seedCandles: Candle[] | null = null;
         if (isIndStrat && alertInput.indicatorSnapshot) {
           const entry = getSymbolCandles(upperSym, alertInput.interval);
           if (entry && entry.candles.length > 0) {
-            seed = seedIndicatorAlertState(alertInput, entry.candles);
+            const fast = seedPineAlertStateFast(alertInput, entry.candles);
+            seed = fast.seed;
+            needsAsyncSeed = !fast.exact;
+            if (needsAsyncSeed) seedCandles = entry.candles;
           }
         }
         const alert: PriceAlert = {
@@ -4043,6 +4163,55 @@ export const useTradeStore = create<TradeStore>()(
           alerts: [alert, ...s.alerts],
           alertsUpdatedAt: nextAlertsUpdatedAt(s.alertsUpdatedAt),
         }));
+        if (
+          needsAsyncSeed &&
+          seedCandles &&
+          alert.indicatorSnapshot?.type === 'PINE' &&
+          alert.indicatorSnapshot.pineCode
+        ) {
+          const snap = alert.indicatorSnapshot;
+          const pineCode = alert.indicatorSnapshot.pineCode;
+          const lastBarTime = seedCandles[seedCandles.length - 1].time;
+          const prevBarTime =
+            seedCandles.length >= 2 ? seedCandles[seedCandles.length - 2].time : lastBarTime;
+          void runPineEvalInWorker({
+            scope: `seed-alert-${alert.id}`,
+            symbol: upperSym,
+            interval: alert.interval ?? '15m',
+            lastBarConfirmed: false,
+            candles: seedCandles,
+            scripts: [
+              {
+                indicatorId: snap.id,
+                code: pineCode,
+                inputOverrides: snap.pineInputs,
+                skipStrategyReport: true,
+              },
+            ],
+          }).then((evals) => {
+            const ev = evals?.get(snap.id);
+            if (!ev?.ok) return;
+            const stratAtLast = ev.strategyEvents.filter((e) => e.time === lastBarTime);
+            const prevEvents =
+              prevBarTime !== lastBarTime
+                ? ev.strategyEvents.filter((e) => e.time === prevBarTime)
+                : [];
+            const keys = [...prevEvents, ...stratAtLast].map((e) => e.eventKey).slice(-30);
+            const lastStrat = stratAtLast[stratAtLast.length - 1];
+            set((s) => ({
+              alerts: s.alerts.map((a) =>
+                a.id === alert.id && a.active
+                  ? {
+                      ...a,
+                      lastTriggeredBarTime: lastStrat ? lastBarTime : prevBarTime,
+                      lastEventKey: lastStrat?.eventKey ?? a.lastEventKey,
+                      lastTriggeredEventKeys: keys.length > 0 ? keys : a.lastTriggeredEventKeys,
+                    }
+                  : a
+              ),
+            }));
+          });
+        }
         const summary = getAlertConditionSummary(alert);
         get().pushNotification(
           `Alert created · ${alert.indicatorTitle || alert.symbol}`,
@@ -4077,7 +4246,7 @@ export const useTradeStore = create<TradeStore>()(
         ) {
           const entry = getSymbolCandles(nextSymbol, mergedAlert.interval);
           if (entry && entry.candles.length > 0) {
-            seed = seedIndicatorAlertState(mergedAlert, entry.candles);
+            seed = seedPineAlertStateFast(mergedAlert, entry.candles).seed;
           }
         }
         set((s) => {
@@ -4163,7 +4332,7 @@ export const useTradeStore = create<TradeStore>()(
               if (nextActive && isIndicatorOrStrategyAlert(a) && a.indicatorSnapshot) {
                 const entry = getSymbolCandles(a.symbol, a.interval);
                 if (entry && entry.candles.length > 0) {
-                  seed = seedIndicatorAlertState(a, entry.candles);
+                  seed = seedPineAlertStateFast(a, entry.candles).seed;
                 }
               }
               return {
@@ -4208,7 +4377,7 @@ export const useTradeStore = create<TradeStore>()(
               if (isIndicatorOrStrategyAlert(a) && a.indicatorSnapshot) {
                 const entry = getSymbolCandles(a.symbol, a.interval);
                 if (entry && entry.candles.length > 0) {
-                  seed = seedIndicatorAlertState(a, entry.candles);
+                  seed = seedPineAlertStateFast(a, entry.candles).seed;
                 }
               }
               return {
@@ -5824,10 +5993,11 @@ export const useTradeStore = create<TradeStore>()(
       addAutoTradeBot: (input) => {
         const upperSym = input.symbol.toUpperCase();
         const entry = getSymbolCandles(upperSym, input.interval);
-        const seed =
+        const fast =
           entry && entry.candles.length > 0
-            ? seedAutoTradeBotState(input.indicatorSnapshot, entry.candles)
-            : { processedEventKeys: [] };
+            ? seedPineAutoTradeBotStateFast(input.indicatorSnapshot, entry.candles, upperSym, input.interval)
+            : { exact: true, seed: { processedEventKeys: [] as string[] } };
+        const seed = fast.seed;
         const now = Date.now();
         const id = `atbot-${now}-${Math.random().toString(36).slice(2, 6)}`;
         const bot: StrategyAutoTradeBot = {
@@ -5846,6 +6016,57 @@ export const useTradeStore = create<TradeStore>()(
         set((s) => ({
           autoTradeBots: [bot, ...s.autoTradeBots],
         }));
+        if (
+          !fast.exact &&
+          entry &&
+          entry.candles.length > 0 &&
+          bot.indicatorSnapshot.type === 'PINE' &&
+          bot.indicatorSnapshot.pineCode
+        ) {
+          const snap = bot.indicatorSnapshot;
+          const pineCode = bot.indicatorSnapshot.pineCode;
+          const seedCandles = entry.candles;
+          const lastBarTime = seedCandles[seedCandles.length - 1].time;
+          const prevBarTime =
+            seedCandles.length >= 2 ? seedCandles[seedCandles.length - 2].time : lastBarTime;
+          void runPineEvalInWorker({
+            scope: `seed-bot-${id}`,
+            symbol: upperSym,
+            interval: bot.interval,
+            lastBarConfirmed: false,
+            candles: seedCandles,
+            scripts: [
+              {
+                indicatorId: snap.id,
+                code: pineCode,
+                inputOverrides: snap.pineInputs,
+                skipStrategyReport: true,
+              },
+            ],
+          }).then((evals) => {
+            const ev = evals?.get(snap.id);
+            if (!ev?.ok) return;
+            const lastBarEvents = ev.strategyEvents.filter((e) => e.time === lastBarTime);
+            const prevBarEvents =
+              prevBarTime !== lastBarTime
+                ? ev.strategyEvents.filter((e) => e.time === prevBarTime)
+                : [];
+            const keys = [...prevBarEvents, ...lastBarEvents].map((e) => e.eventKey).slice(-30);
+            const lastEv = lastBarEvents[lastBarEvents.length - 1];
+            set((s) => ({
+              autoTradeBots: s.autoTradeBots.map((b) =>
+                b.id === id
+                  ? {
+                      ...b,
+                      lastProcessedBarTime: prevBarTime,
+                      lastProcessedEventKey: lastEv?.eventKey ?? b.lastProcessedEventKey,
+                      processedEventKeys: keys.length > 0 ? keys : b.processedEventKeys,
+                    }
+                  : b
+              ),
+            }));
+          });
+        }
         get().recordAutoTradeLog({
           botId: id,
           botName: bot.name,
@@ -5887,7 +6108,7 @@ export const useTradeStore = create<TradeStore>()(
         if (enabling) {
           const entry = getSymbolCandles(nextSymbol, nextInterval);
           if (entry && entry.candles.length > 0) {
-            reseed = seedAutoTradeBotState(nextSnapshot, entry.candles);
+            reseed = seedPineAutoTradeBotStateFast(nextSnapshot, entry.candles, nextSymbol, nextInterval).seed;
           }
         }
 

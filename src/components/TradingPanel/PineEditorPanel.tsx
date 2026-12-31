@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   AlertCircle,
   CheckCircle2,
@@ -18,10 +19,10 @@ import { useTradeStore } from '../../store/useTradeStore';
 import type { Candle, Interval } from '../../types/trading';
 import { getSymbolCandles } from '../../utils/activeCandlesRegistry';
 import {
-  executePineScript,
   extractRequestedTimeframes,
   parsePineHeader,
 } from '../../utils/pineEngine';
+import { runPineScriptsInWorker } from '../../utils/pineWorkerClient';
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -196,10 +197,83 @@ export const PineEditorPanel: React.FC = () => {
     addPineIndicatorToChart,
     setBottomPanelTab,
     pushNotification,
-  } = useTradeStore();
+  } = useTradeStore(
+    useShallow((s) => ({
+      theme: s.theme,
+      activePaneId: s.activePaneId,
+      panes: s.panes,
+      pineScripts: s.pineScripts,
+      activePineScriptId: s.activePineScriptId,
+      pineDraftName: s.pineDraftName,
+      pineDraftCode: s.pineDraftCode,
+      setPineDraft: s.setPineDraft,
+      savePineScript: s.savePineScript,
+      deletePineScript: s.deletePineScript,
+      addPineIndicatorToChart: s.addPineIndicatorToChart,
+      setBottomPanelTab: s.setBottomPanelTab,
+      pushNotification: s.pushNotification,
+    }))
+  );
 
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
   const isDark = theme === 'dark';
+
+  const [localCode, setLocalCode] = useState(pineDraftCode);
+  const localCodeRef = useRef(localCode);
+  localCodeRef.current = localCode;
+  const lastPushedCodeRef = useRef(pineDraftCode);
+  const draftSyncTimerRef = useRef<number | null>(null);
+  const [compiling, setCompiling] = useState(false);
+
+  // Sync store -> local when switching scripts/templates externally
+  useEffect(() => {
+    if (pineDraftCode !== lastPushedCodeRef.current) {
+      lastPushedCodeRef.current = pineDraftCode;
+      setLocalCode(pineDraftCode);
+    }
+  }, [pineDraftCode]);
+
+  const flushDraftCode = () => {
+    if (draftSyncTimerRef.current !== null) {
+      window.clearTimeout(draftSyncTimerRef.current);
+      draftSyncTimerRef.current = null;
+    }
+    const cur = localCodeRef.current;
+    if (cur !== lastPushedCodeRef.current) {
+      lastPushedCodeRef.current = cur;
+      setPineDraft({ code: cur });
+    }
+  };
+
+  const updateLocalCode = (next: string) => {
+    setLocalCode(next);
+    localCodeRef.current = next;
+    if (draftSyncTimerRef.current !== null) {
+      window.clearTimeout(draftSyncTimerRef.current);
+    }
+    draftSyncTimerRef.current = window.setTimeout(() => {
+      draftSyncTimerRef.current = null;
+      const cur = localCodeRef.current;
+      if (cur !== lastPushedCodeRef.current) {
+        lastPushedCodeRef.current = cur;
+        setPineDraft({ code: cur });
+      }
+    }, 250);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (draftSyncTimerRef.current !== null) {
+        window.clearTimeout(draftSyncTimerRef.current);
+        draftSyncTimerRef.current = null;
+      }
+      const cur = localCodeRef.current;
+      if (cur !== lastPushedCodeRef.current) {
+        lastPushedCodeRef.current = cur;
+        useTradeStore.getState().setPineDraft({ code: cur });
+      }
+    };
+  }, []);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [lastCompiledIsStrategy, setLastCompiledIsStrategy] = useState(false);
@@ -228,16 +302,17 @@ export const PineEditorPanel: React.FC = () => {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  const lineCount = useMemo(() => pineDraftCode.split(/\r?\n/).length, [pineDraftCode]);
+  const deferredCode = useDeferredValue(localCode);
+  const lineCount = useMemo(() => deferredCode.split(/\r?\n/).length, [deferredCode]);
 
   const highlightedHtml = useMemo(() => {
     return (
-      pineDraftCode
+      deferredCode
         .split(/\r?\n/)
         .map((ln) => highlightPineLine(ln, isDark))
         .join('\n') + '\n'
     );
-  }, [pineDraftCode, isDark]);
+  }, [deferredCode, isDark]);
 
   const isOnActiveChart = useMemo(() => {
     if (!activePineScriptId) return false;
@@ -259,9 +334,12 @@ export const PineEditorPanel: React.FC = () => {
   };
 
   const handleSave = () => {
-    const header = parsePineHeader(pineDraftCode);
+    flushDraftCode();
+    const codeToSave = localCodeRef.current;
+    const header = parsePineHeader(codeToSave);
     const nameToSave = pineDraftName.trim() || header.title || 'Untitled Script';
-    const saved = savePineScript(nameToSave, pineDraftCode, activePineScriptId);
+    const saved = savePineScript(nameToSave, codeToSave, activePineScriptId);
+    lastPushedCodeRef.current = codeToSave;
     setStatus({
       kind: 'ok',
       message: `Saved "${saved.name}" to My scripts.`,
@@ -270,20 +348,36 @@ export const PineEditorPanel: React.FC = () => {
     return saved;
   };
 
-  const handleAddToChart = () => {
+  const handleAddToChart = async () => {
+    if (compiling) return;
+    flushDraftCode();
+    const codeToCompile = localCodeRef.current;
     const candles = getSymbolCandles(activePane.symbol, activePane.interval)?.candles ?? [];
-    const reqTfs = extractRequestedTimeframes(pineDraftCode);
+    const reqTfs = extractRequestedTimeframes(codeToCompile);
     const mtfCandles: Record<string, Candle[]> = {};
     for (const tf of reqTfs) {
       const cached = getSymbolCandles(activePane.symbol, tf as Interval)?.candles;
       if (cached && cached.length > 0) mtfCandles[tf] = cached;
     }
-    const result = executePineScript(pineDraftCode, candles, undefined, undefined, {
-      symbol: activePane.symbol,
-      interval: activePane.interval,
-      mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
-      theme: isDark ? 'dark' : 'light',
-    });
+    setCompiling(true);
+    let result;
+    try {
+      const out = await runPineScriptsInWorker({
+        paneId: '__pine_editor__',
+        symbol: activePane.symbol,
+        interval: activePane.interval,
+        theme: isDark ? 'dark' : 'light',
+        lastBarConfirmed: true,
+        responseMode: 'full',
+        candles,
+        mtfCandles: Object.keys(mtfCandles).length > 0 ? mtfCandles : undefined,
+        scripts: [{ indicatorId: 'editor-compile', code: codeToCompile, skipStrategyReport: true }],
+      });
+      result = out?.results.get('editor-compile') ?? null;
+    } finally {
+      setCompiling(false);
+    }
+    if (!result) return;
     if (!result.ok) {
       setLastCompiledIsStrategy(false);
       setStatus({
@@ -294,15 +388,16 @@ export const PineEditorPanel: React.FC = () => {
       return;
     }
 
-    const header = parsePineHeader(pineDraftCode);
+    const header = parsePineHeader(codeToCompile);
     const scriptName = pineDraftName.trim() || result.title || header.title || 'Pine Script';
-    const saved = savePineScript(scriptName, pineDraftCode, activePineScriptId);
+    const saved = savePineScript(scriptName, codeToCompile, activePineScriptId);
+    lastPushedCodeRef.current = codeToCompile;
 
     addPineIndicatorToChart(
       {
         scriptId: saved.id,
         name: saved.name,
-        code: pineDraftCode,
+        code: codeToCompile,
         overlay: result.overlay,
       },
       activePane.id
@@ -347,8 +442,8 @@ export const PineEditorPanel: React.FC = () => {
       const ta = e.currentTarget;
       const start = ta.selectionStart;
       const end = ta.selectionEnd;
-      const next = pineDraftCode.slice(0, start) + '    ' + pineDraftCode.slice(end);
-      setPineDraft({ code: next });
+      const next = localCodeRef.current.slice(0, start) + '    ' + localCodeRef.current.slice(end);
+      updateLocalCode(next);
       window.requestAnimationFrame(() => {
         ta.selectionStart = ta.selectionEnd = start + 4;
       });
@@ -541,14 +636,15 @@ export const PineEditorPanel: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={handleAddToChart}
-            className="inline-flex h-[26px] items-center gap-1.5 rounded px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
+            onClick={() => void handleAddToChart()}
+            disabled={compiling}
+            className="inline-flex h-[26px] items-center gap-1.5 rounded px-3 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
             style={{ backgroundColor: 'var(--tv-accent)' }}
             title="Compile & Add to chart (Ctrl+Enter)"
             data-testid="pine-add-to-chart-btn"
           >
             <Play size={12} fill="currentColor" />
-            <span>{isOnActiveChart ? 'Update on chart' : 'Add to chart'}</span>
+            <span>{compiling ? 'Compiling...' : isOnActiveChart ? 'Update on chart' : 'Add to chart'}</span>
           </button>
         </div>
       </div>
@@ -603,8 +699,9 @@ export const PineEditorPanel: React.FC = () => {
           <textarea
             ref={textareaRef}
             data-pine-editor="true"
-            value={pineDraftCode}
-            onChange={(e) => setPineDraft({ code: e.target.value })}
+            value={localCode}
+            onChange={(e) => updateLocalCode(e.target.value)}
+            onBlur={flushDraftCode}
             onScroll={syncScroll}
             onKeyDown={handleKeyDown}
             spellCheck={false}

@@ -91,6 +91,55 @@ import { initAudioUnlock } from './utils/sound';
 import { onExternalSettingChange } from './utils/syncEvents';
 import { useIsMobile } from './utils/useIsMobile';
 
+type StoreAlerts = ReturnType<typeof useTradeStore.getState>['alerts'];
+type StoreAutoTradeBots = ReturnType<typeof useTradeStore.getState>['autoTradeBots'];
+
+let cachedAlertsRef: StoreAlerts | null = null;
+let cachedAlertSymbolsKey = '';
+function getActiveAlertSymbolsKey(alerts: StoreAlerts): string {
+  if (alerts === cachedAlertsRef) return cachedAlertSymbolsKey;
+  cachedAlertsRef = alerts;
+  cachedAlertSymbolsKey = Array.from(
+    new Set(alerts.filter((a) => a.active).map((a) => a.symbol))
+  )
+    .sort()
+    .join(',');
+  return cachedAlertSymbolsKey;
+}
+
+let cachedBotsRef: StoreAutoTradeBots | null = null;
+let cachedAutoTradeSymbolsKey = '';
+function getActiveAutoTradeSymbolsKey(bots: StoreAutoTradeBots): string {
+  if (bots === cachedBotsRef) return cachedAutoTradeSymbolsKey;
+  cachedBotsRef = bots;
+  cachedAutoTradeSymbolsKey = Array.from(
+    new Set(bots.filter((b) => b.enabled).map((b) => b.symbol))
+  )
+    .sort()
+    .join(',');
+  return cachedAutoTradeSymbolsKey;
+}
+
+let cachedBgAlertsRef: StoreAlerts | null = null;
+let cachedBgBotsRef: StoreAutoTradeBots | null = null;
+let cachedBgStreamsKey = '';
+function getActiveBgStreamsKey(alerts: StoreAlerts, bots: StoreAutoTradeBots): string {
+  if (alerts === cachedBgAlertsRef && bots === cachedBgBotsRef) return cachedBgStreamsKey;
+  cachedBgAlertsRef = alerts;
+  cachedBgBotsRef = bots;
+  cachedBgStreamsKey = Array.from(
+    new Set([
+      ...alerts
+        .filter((a) => a.active && isIndicatorOrStrategyAlert(a) && a.interval)
+        .map((a) => `${a.symbol}:${a.interval}`),
+      ...bots.filter((b) => b.enabled).map((b) => `${b.symbol}:${b.interval}`),
+    ])
+  )
+    .sort()
+    .join(',');
+  return cachedBgStreamsKey;
+}
+
 export const App: React.FC = () => {
   const {
     theme,
@@ -134,28 +183,9 @@ export const App: React.FC = () => {
       openAlertModal: s.openAlertModal,
       watchlistSort: s.watchlistSort,
       watchlistSortDir: s.watchlistSortDir,
-      activeAlertSymbolsKey: Array.from(
-        new Set(s.alerts.filter((a) => a.active).map((a) => a.symbol))
-      )
-        .sort()
-        .join(','),
-      activeAutoTradeSymbolsKey: Array.from(
-        new Set(s.autoTradeBots.filter((b) => b.enabled).map((b) => b.symbol))
-      )
-        .sort()
-        .join(','),
-      activeBgIndicatorAlertStreamsKey: Array.from(
-        new Set([
-          ...s.alerts
-            .filter((a) => a.active && isIndicatorOrStrategyAlert(a) && a.interval)
-            .map((a) => `${a.symbol}:${a.interval}`),
-          ...s.autoTradeBots
-            .filter((b) => b.enabled)
-            .map((b) => `${b.symbol}:${b.interval}`),
-        ])
-      )
-        .sort()
-        .join(','),
+      activeAlertSymbolsKey: getActiveAlertSymbolsKey(s.alerts),
+      activeAutoTradeSymbolsKey: getActiveAutoTradeSymbolsKey(s.autoTradeBots),
+      activeBgIndicatorAlertStreamsKey: getActiveBgStreamsKey(s.alerts, s.autoTradeBots),
     }))
   );
 

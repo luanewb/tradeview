@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -15,7 +15,7 @@ import { getSymbolInfo } from '../../constants/markets';
 import { prefetchKlines } from '../../services/binance';
 import { SymbolLogo } from '../Common/SymbolLogo';
 import { getDisplayWatchlistRows, useTradeStore } from '../../store/useTradeStore';
-import type { WatchlistDragKey, WatchlistItem, WatchlistSortKey } from '../../types/trading';
+import type { TickerData, WatchlistDragKey, WatchlistItem, WatchlistSortKey } from '../../types/trading';
 import { formatPrice, formatVolume } from '../../utils/indicators';
 import {
   StarIcon,
@@ -82,6 +82,190 @@ function matchesDragKey(item: WatchlistItem, key: WatchlistDragKey): boolean {
     : item.type === 'section' && item.id === key.id;
 }
 
+const EMPTY_TICKERS: Record<string, TickerData> = {};
+
+interface WatchlistSymbolRowProps {
+  sym: string;
+  domKey: string;
+  gridCols: string;
+  isSelected: boolean;
+  isBeingDragged: boolean;
+  showWatchlistChg: boolean;
+  showTopIndicator: boolean;
+  showBottomIndicator: boolean;
+  onRowRef: (domKey: string, el: HTMLDivElement | null, isSelected: boolean) => void;
+  onRowPointerDown: (
+    e: React.PointerEvent<HTMLDivElement>,
+    item: WatchlistDragKey,
+    preview: DragPreviewInfo
+  ) => void;
+  onRowMouseEnter: (sym: string) => void;
+  onRowMouseLeave: () => void;
+  onSelectSymbol: (sym: string) => void;
+  onRemoveSymbol: (sym: string) => void;
+}
+
+const WatchlistSymbolRow = React.memo<WatchlistSymbolRowProps>(
+  ({
+    sym,
+    domKey,
+    gridCols,
+    isSelected,
+    isBeingDragged,
+    showWatchlistChg,
+    showTopIndicator,
+    showBottomIndicator,
+    onRowRef,
+    onRowPointerDown,
+    onRowMouseEnter,
+    onRowMouseLeave,
+    onSelectSymbol,
+    onRemoveSymbol,
+  }) => {
+    const t = useTradeStore((s) => s.tickers[sym]);
+    const info = useMemo(() => getSymbolInfo(sym), [sym]);
+    const priceSpanRef = useRef<HTMLSpanElement>(null);
+    const prevPriceRef = useRef<number | undefined>(t?.price);
+    const flashRafRef = useRef<number | null>(null);
+
+    useEffect(() => {
+      const nextPrice = t?.price;
+      const prevPrice = prevPriceRef.current;
+      prevPriceRef.current = nextPrice;
+      const el = priceSpanRef.current;
+      if (!el || nextPrice === undefined || prevPrice === undefined || nextPrice === prevPrice) {
+        return;
+      }
+      const cls = nextPrice > prevPrice ? 'flash-up' : 'flash-down';
+      el.classList.remove('flash-up', 'flash-down');
+      if (flashRafRef.current !== null) {
+        window.cancelAnimationFrame(flashRafRef.current);
+      }
+      flashRafRef.current = window.requestAnimationFrame(() => {
+        flashRafRef.current = null;
+        priceSpanRef.current?.classList.add(cls);
+      });
+    }, [t?.price]);
+
+    useEffect(() => {
+      return () => {
+        if (flashRafRef.current !== null) {
+          window.cancelAnimationFrame(flashRafRef.current);
+        }
+      };
+    }, []);
+
+    const isUp = (t?.priceChangePercent ?? 0) >= 0;
+    const priceText = t ? formatPrice(t.price, sym) : '—';
+    const chgPercentText = t ? `${isUp ? '+' : ''}${t.priceChangePercent.toFixed(2)}%` : '—';
+
+    return (
+      <div
+        ref={(el) => onRowRef(domKey, el, isSelected)}
+        onPointerDown={(e) =>
+          onRowPointerDown(
+            e,
+            { type: 'symbol', symbol: sym },
+            {
+              type: 'symbol',
+              symbol: sym,
+              priceText,
+              chgPercentText,
+              isUp,
+            }
+          )
+        }
+        className={`group relative grid h-[31px] cursor-pointer ${gridCols} items-center gap-1.5 px-3 text-[14px] font-normal leading-[18px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)] ${
+          isBeingDragged ? 'select-none opacity-35' : ''
+        }`}
+        style={{
+          backgroundColor: isSelected ? 'var(--tv-bg-selected-row)' : undefined,
+          borderBottom: '1px solid var(--tv-border-subtle)',
+        }}
+        onMouseEnter={() => onRowMouseEnter(sym)}
+        onMouseLeave={onRowMouseLeave}
+        onClick={() => onSelectSymbol(sym)}
+        data-testid={`watchlist-row-${sym}`}
+      >
+        {showTopIndicator && (
+          <div
+            className="pointer-events-none absolute -top-[1px] left-0 right-0 z-20 h-[2px]"
+            style={{ backgroundColor: 'var(--tv-accent)' }}
+          >
+            <span
+              className="absolute -left-[3px] top-1/2 h-[8px] w-[8px] -translate-y-1/2 rounded-full"
+              style={{ backgroundColor: 'var(--tv-accent)' }}
+            />
+          </div>
+        )}
+        <div className="flex min-w-0 items-center gap-1.5">
+          <SymbolLogo
+            info={info}
+            size={18}
+            ringColor={isSelected ? 'var(--tv-bg-selected-row)' : 'var(--tv-bg-panel)'}
+          />
+          <span
+            className="truncate font-normal"
+            style={{
+              color: isSelected ? 'var(--tv-text-white)' : 'var(--tv-text-primary)',
+            }}
+          >
+            {sym}
+          </span>
+        </div>
+        <span
+          ref={priceSpanRef}
+          className="truncate rounded px-0.5 text-right font-normal"
+          style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
+        >
+          {priceText}
+        </span>
+        {showWatchlistChg && (
+          <span
+            className="truncate text-right font-normal"
+            style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
+          >
+            {t ? `${isUp ? '+' : ''}${formatPrice(t.priceChange, sym)}` : '—'}
+          </span>
+        )}
+        <span
+          className="text-right font-normal"
+          style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
+        >
+          {chgPercentText}
+        </span>
+        <button
+          type="button"
+          className="absolute right-[4px] top-1/2 z-10 hidden h-[24px] w-[24px] -translate-y-1/2 items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--tv-bg-active-hover)] group-hover:flex"
+          style={{
+            backgroundColor: 'var(--tv-bg-active)',
+            color: 'var(--tv-text-bright)',
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemoveSymbol(sym);
+          }}
+          title="Remove"
+        >
+          <TvWatchlistTrashIcon size={18} />
+        </button>
+        {showBottomIndicator && (
+          <div
+            className="pointer-events-none absolute -bottom-[1px] left-0 right-0 z-20 h-[2px]"
+            style={{ backgroundColor: 'var(--tv-accent)' }}
+          >
+            <span
+              className="absolute -left-[3px] top-1/2 h-[8px] w-[8px] -translate-y-1/2 rounded-full"
+              style={{ backgroundColor: 'var(--tv-accent)' }}
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
+);
+WatchlistSymbolRow.displayName = 'WatchlistSymbolRow';
+
 export const WatchlistPanel: React.FC = () => {
   const {
     theme,
@@ -120,7 +304,7 @@ export const WatchlistPanel: React.FC = () => {
         theme: s.theme,
         watchlists: s.watchlists,
         activeWatchlistId: s.activeWatchlistId,
-        tickers: s.tickers,
+        tickers: s.watchlistSort === 'manual' ? EMPTY_TICKERS : s.tickers,
         activeSymbol: pane.symbol,
         showWatchlistChg: s.showWatchlistChg,
         watchlistSort: s.watchlistSort,
@@ -257,6 +441,63 @@ export const WatchlistPanel: React.FC = () => {
     URL.revokeObjectURL(url);
     setMoreMenuOpen(false);
   };
+
+  const handleRowPointerDownRef = useRef<
+    | ((
+        e: React.PointerEvent<HTMLDivElement>,
+        item: WatchlistDragKey,
+        preview: DragPreviewInfo
+      ) => void)
+    | null
+  >(null);
+
+  const stableRowRef = useCallback(
+    (domKey: string, el: HTMLDivElement | null, isSelected: boolean) => {
+      if (el) rowElsRef.current.set(domKey, el);
+      else rowElsRef.current.delete(domKey);
+      if (isSelected) activeRowRef.current = el;
+    },
+    []
+  );
+
+  const stableRowPointerDown = useCallback(
+    (
+      e: React.PointerEvent<HTMLDivElement>,
+      item: WatchlistDragKey,
+      preview: DragPreviewInfo
+    ) => {
+      handleRowPointerDownRef.current?.(e, item, preview);
+    },
+    []
+  );
+
+  const stableRowMouseEnter = useCallback((sym: string) => {
+    if (hoverPrefetchTimerRef.current !== null) {
+      window.clearTimeout(hoverPrefetchTimerRef.current);
+    }
+    hoverPrefetchTimerRef.current = window.setTimeout(() => {
+      hoverPrefetchTimerRef.current = null;
+      const st = useTradeStore.getState();
+      const activePane = st.panes.find((p) => p.id === st.activePaneId) ?? st.panes[0];
+      if (!activePane || activePane.symbol === sym) return;
+      void prefetchKlines(sym, activePane.interval);
+    }, 60);
+  }, []);
+
+  const stableRowMouseLeave = useCallback(() => {
+    if (hoverPrefetchTimerRef.current !== null) {
+      window.clearTimeout(hoverPrefetchTimerRef.current);
+      hoverPrefetchTimerRef.current = null;
+    }
+  }, []);
+
+  const stableSelectSymbol = useCallback(
+    (sym: string) => {
+      if (suppressClickRef.current) return;
+      setActiveSymbol(sym);
+    },
+    [setActiveSymbol]
+  );
 
   // Apply sorting cleanly (per-section sort while preserving headers & collapsed groups)
   const displayRows = useMemo(
@@ -443,6 +684,7 @@ export const WatchlistPanel: React.FC = () => {
     window.addEventListener('pointercancel', onCancel);
     window.addEventListener('keydown', onKeyDown);
   };
+  handleRowPointerDownRef.current = handleRowPointerDown;
 
   const draggedRowIdx = dragState
     ? displayRows.findIndex((r) => matchesDragKey(r, dragState.item))
@@ -958,145 +1200,25 @@ export const WatchlistPanel: React.FC = () => {
             }
 
             const sym = item.symbol;
-            const info = getSymbolInfo(sym);
-            const t = tickers[sym];
             const isSelected = activeSymbol === sym;
-            const isUp = (t?.priceChangePercent ?? 0) >= 0;
-            const flashClass =
-              t?.lastDirection === 'up'
-                ? 'flash-up'
-                : t?.lastDirection === 'down'
-                ? 'flash-down'
-                : '';
-            const priceText = t ? formatPrice(t.price, sym) : '—';
-            const chgPercentText = t ? `${isUp ? '+' : ''}${t.priceChangePercent.toFixed(2)}%` : '—';
-
             return (
-              <div
+              <WatchlistSymbolRow
                 key={sym}
-                ref={(el) => {
-                  if (el) rowElsRef.current.set(domKey, el);
-                  else rowElsRef.current.delete(domKey);
-                  if (isSelected) activeRowRef.current = el;
-                }}
-                onPointerDown={(e) =>
-                  handleRowPointerDown(
-                    e,
-                    { type: 'symbol', symbol: sym },
-                    {
-                      type: 'symbol',
-                      symbol: sym,
-                      priceText,
-                      chgPercentText,
-                      isUp,
-                    }
-                  )
-                }
-                className={`group relative grid h-[31px] cursor-pointer ${gridCols} items-center gap-1.5 px-3 text-[14px] font-normal leading-[18px] tabular-nums transition-colors hover:bg-[var(--tv-bg-hover)] ${
-                  isBeingDragged ? 'select-none opacity-35' : ''
-                }`}
-                style={{
-                  backgroundColor: isSelected ? 'var(--tv-bg-selected-row)' : undefined,
-                  borderBottom: '1px solid var(--tv-border-subtle)',
-                }}
-                onMouseEnter={() => {
-                  if (hoverPrefetchTimerRef.current !== null) {
-                    window.clearTimeout(hoverPrefetchTimerRef.current);
-                  }
-                  hoverPrefetchTimerRef.current = window.setTimeout(() => {
-                    hoverPrefetchTimerRef.current = null;
-                    const st = useTradeStore.getState();
-                    const activePane = st.panes.find((p) => p.id === st.activePaneId) ?? st.panes[0];
-                    if (!activePane || activePane.symbol === sym) return;
-                    void prefetchKlines(sym, activePane.interval);
-                  }, 60);
-                }}
-                onMouseLeave={() => {
-                  if (hoverPrefetchTimerRef.current !== null) {
-                    window.clearTimeout(hoverPrefetchTimerRef.current);
-                    hoverPrefetchTimerRef.current = null;
-                  }
-                }}
-                onClick={() => {
-                  if (suppressClickRef.current) return;
-                  setActiveSymbol(sym);
-                }}
-                data-testid={`watchlist-row-${sym}`}
-              >
-                {showTopIndicator && (
-                  <div
-                    className="pointer-events-none absolute -top-[1px] left-0 right-0 z-20 h-[2px]"
-                    style={{ backgroundColor: 'var(--tv-accent)' }}
-                  >
-                    <span
-                      className="absolute -left-[3px] top-1/2 h-[8px] w-[8px] -translate-y-1/2 rounded-full"
-                      style={{ backgroundColor: 'var(--tv-accent)' }}
-                    />
-                  </div>
-                )}
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <SymbolLogo
-                    info={info}
-                    size={18}
-                    ringColor={isSelected ? 'var(--tv-bg-selected-row)' : 'var(--tv-bg-panel)'}
-                  />
-                  <span
-                    className="truncate font-normal"
-                    style={{
-                      color: isSelected ? 'var(--tv-text-white)' : 'var(--tv-text-primary)',
-                    }}
-                  >
-                    {sym}
-                  </span>
-                </div>
-                <span
-                  key={`${sym}-${t?.price ?? 0}`}
-                  className={`truncate rounded px-0.5 text-right font-normal ${flashClass}`}
-                  style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
-                >
-                  {priceText}
-                </span>
-                {showWatchlistChg && (
-                  <span
-                    className="truncate text-right font-normal"
-                    style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
-                  >
-                    {t ? `${isUp ? '+' : ''}${formatPrice(t.priceChange, sym)}` : '—'}
-                  </span>
-                )}
-                <span
-                  className="text-right font-normal"
-                  style={{ color: isUp ? 'var(--tv-up)' : 'var(--tv-down)' }}
-                >
-                  {chgPercentText}
-                </span>
-                <button
-                  type="button"
-                  className="absolute right-[4px] top-1/2 z-10 hidden h-[24px] w-[24px] -translate-y-1/2 items-center justify-center rounded-[6px] transition-colors hover:bg-[var(--tv-bg-active-hover)] group-hover:flex"
-                  style={{
-                    backgroundColor: 'var(--tv-bg-active)',
-                    color: 'var(--tv-text-bright)',
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    removeFromWatchlist(sym);
-                  }}
-                  title="Remove"
-                >
-                  <TvWatchlistTrashIcon size={18} />
-                </button>
-                {showBottomIndicator && (
-                  <div
-                    className="pointer-events-none absolute -bottom-[1px] left-0 right-0 z-20 h-[2px]"
-                    style={{ backgroundColor: 'var(--tv-accent)' }}
-                  >
-                    <span
-                      className="absolute -left-[3px] top-1/2 h-[8px] w-[8px] -translate-y-1/2 rounded-full"
-                      style={{ backgroundColor: 'var(--tv-accent)' }}
-                    />
-                  </div>
-                )}
-              </div>
+                sym={sym}
+                domKey={domKey}
+                gridCols={gridCols}
+                isSelected={isSelected}
+                isBeingDragged={isBeingDragged}
+                showWatchlistChg={showWatchlistChg}
+                showTopIndicator={showTopIndicator}
+                showBottomIndicator={showBottomIndicator}
+                onRowRef={stableRowRef}
+                onRowPointerDown={stableRowPointerDown}
+                onRowMouseEnter={stableRowMouseEnter}
+                onRowMouseLeave={stableRowMouseLeave}
+                onSelectSymbol={stableSelectSymbol}
+                onRemoveSymbol={removeFromWatchlist}
+              />
             );
           })
         )}

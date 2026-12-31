@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Check, Loader2, Plus, Search, X } from 'lucide-react';
 import {
   MARKET_CATEGORY_LABELS,
@@ -85,7 +86,7 @@ function scoreSymbolMatch(item: SymbolInfo, qNorm: string): number {
   return score;
 }
 
-export const SymbolSearchModal: React.FC = () => {
+const SymbolSearchModalInner: React.FC = () => {
   const {
     theme,
     symbolSearchOpen,
@@ -96,7 +97,19 @@ export const SymbolSearchModal: React.FC = () => {
     removeFromWatchlist,
     watchlists,
     activeWatchlistId,
-  } = useTradeStore();
+  } = useTradeStore(
+    useShallow((s) => ({
+      theme: s.theme,
+      symbolSearchOpen: s.symbolSearchOpen,
+      symbolSearchMode: s.symbolSearchMode,
+      setSymbolSearchOpen: s.setSymbolSearchOpen,
+      setActiveSymbol: s.setActiveSymbol,
+      addToWatchlist: s.addToWatchlist,
+      removeFromWatchlist: s.removeFromWatchlist,
+      watchlists: s.watchlists,
+      activeWatchlistId: s.activeWatchlistId,
+    }))
+  );
 
   const activeWatchlist = watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0];
   const watchlistSet = useMemo(
@@ -514,4 +527,10 @@ export const SymbolSearchModal: React.FC = () => {
       </div>
     </div>
   );
+};
+
+export const SymbolSearchModal: React.FC = () => {
+  const open = useTradeStore((s) => s.symbolSearchOpen);
+  if (!open) return null;
+  return <SymbolSearchModalInner />;
 };

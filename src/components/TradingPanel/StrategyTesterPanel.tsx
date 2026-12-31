@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useShallow } from 'zustand/react/shallow';
 import {
   AreaSeries,
   ColorType,
@@ -345,7 +346,23 @@ export const StrategyTesterPanel: React.FC = () => {
     strategyTestingPeriod,
     setStrategyTestingPeriod,
     resetStrategyTestingPeriod,
-  } = useTradeStore();
+  } = useTradeStore(
+    useShallow((s) => ({
+      theme: s.theme,
+      activePaneId: s.activePaneId,
+      panes: s.panes,
+      setEditingIndicator: s.setEditingIndicator,
+      setBottomPanelTab: s.setBottomPanelTab,
+      setIndicatorsModalOpen: s.setIndicatorsModalOpen,
+      openAlertModal: s.openAlertModal,
+      autoTradeBots: s.autoTradeBots,
+      openAutoTradeModal: s.openAutoTradeModal,
+      openEditAutoTradeBotModal: s.openEditAutoTradeBotModal,
+      strategyTestingPeriod: s.strategyTestingPeriod,
+      setStrategyTestingPeriod: s.setStrategyTestingPeriod,
+      resetStrategyTestingPeriod: s.resetStrategyTestingPeriod,
+    }))
+  );
 
   const isDark = theme === 'dark';
   const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];

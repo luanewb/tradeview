@@ -46,7 +46,7 @@ const DIRECTIONS: { id: AutoTradeDirection; label: string }[] = [
 
 const SNAPSHOT_VALUE = '__editing_snapshot__';
 
-export const AutoTradeModal: React.FC = () => {
+const AutoTradeModalInner: React.FC = () => {
   const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const {
     autoTradeModalOpen,
@@ -973,4 +973,10 @@ export const AutoTradeModal: React.FC = () => {
       </form>
     </div>
   );
+};
+
+export const AutoTradeModal: React.FC = () => {
+  const open = useTradeStore((s) => s.autoTradeModalOpen);
+  if (!open) return null;
+  return <AutoTradeModalInner />;
 };

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { BarChart3, Bot, Code2, KeyRound, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { INDICATOR_CATALOG } from '../../constants/defaults';
 import {
@@ -9,7 +10,7 @@ import {
 } from '../../services/binanceTrade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
-import type { BottomPanelTab } from '../../types/trading';
+import type { BottomPanelTab, TickerData } from '../../types/trading';
 import { isAdminUser } from '../../utils/adminAuth';
 import { formatAlertInterval, getAlertConditionMeta } from '../../utils/alerts';
 import { formatCurrency, formatPrice } from '../../utils/indicators';
@@ -31,6 +32,8 @@ const BUILTIN_STRATEGY_TYPES = new Set([
   'STRAT_SUPERTREND',
   'STRAT_BB',
 ]);
+
+const EMPTY_TICKERS: Record<string, TickerData> = {};
 
 interface TradingPanelProps {
   mobileFullHeight?: boolean;
@@ -69,9 +72,50 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
     setActiveSymbol,
     activePaneId,
     panes,
-  } = useTradeStore();
+  } = useTradeStore(
+    useShallow((s) => ({
+      bottomPanelOpen: s.bottomPanelOpen,
+      setBottomPanelOpen: s.setBottomPanelOpen,
+      bottomPanelTab: s.bottomPanelTab,
+      setBottomPanelTab: s.setBottomPanelTab,
+      bottomPanelHeight: s.bottomPanelHeight,
+      setBottomPanelHeight: s.setBottomPanelHeight,
+      tradingBroker: s.tradingBroker,
+      setTradingBroker: s.setTradingBroker,
+      positionOrderSettings: s.positionOrderSettings,
+      binanceConfig: s.binanceConfig,
+      binanceAccount: s.binanceAccount,
+      binanceLoading: s.binanceLoading,
+      binanceError: s.binanceError,
+      binanceRateLimitedUntil: s.binanceRateLimitedUntil,
+      refreshBinanceAccount: s.refreshBinanceAccount,
+      setApiSettingsModalOpen: s.setApiSettingsModalOpen,
+      pushNotification: s.pushNotification,
+      balance: s.balance,
+      realizedPnl: s.realizedPnl,
+      positions: s.positions,
+      openOrders: s.openOrders,
+      orderHistory: s.orderHistory,
+      alertLogs: s.alertLogs,
+      autoTradeBots: s.autoTradeBots,
+      tickers: s.bottomPanelOpen && s.positions.length > 0 ? s.tickers : EMPTY_TICKERS,
+      closePosition: s.closePosition,
+      cancelOrder: s.cancelOrder,
+      resetPaperAccount: s.resetPaperAccount,
+      setActiveSymbol: s.setActiveSymbol,
+      activePaneId: s.activePaneId,
+      panes: s.panes,
+    }))
+  );
 
   const draggingRef = useRef(false);
+  const panelContainerRef = useRef<HTMLElement>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
   const [isMaximized, setIsMaximized] = useState(false);
   const [closingKey, setClosingKey] = useState<string | null>(null);
   const [cancelingKey, setCancelingKey] = useState<string | null>(null);
@@ -187,16 +231,28 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
     draggingRef.current = true;
     const startY = e.clientY;
     const startH = bottomPanelHeight;
+    const maxH = Math.max(680, typeof window !== 'undefined' ? window.innerHeight - 100 : 720);
+    let latestH = startH;
     const onMove = (ev: MouseEvent) => {
       if (!draggingRef.current) return;
-      const next = startH + (startY - ev.clientY);
-      setBottomPanelHeight(next);
+      latestH = Math.max(140, Math.min(maxH, startH + (startY - ev.clientY)));
+      if (panelContainerRef.current) {
+        panelContainerRef.current.style.height = `${latestH}px`;
+      }
     };
-    const onUp = () => {
+    const cleanup = () => {
       draggingRef.current = false;
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      resizeCleanupRef.current = null;
     };
+    const onUp = () => {
+      cleanup();
+      if (latestH !== startH) {
+        setBottomPanelHeight(latestH);
+      }
+    };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
@@ -288,6 +344,7 @@ export const TradingPanel: React.FC<TradingPanelProps> = ({ mobileFullHeight = f
 
   return (
     <section
+      ref={panelContainerRef}
       className={`relative flex w-full shrink-0 flex-col overflow-hidden ${mobileFullHeight ? 'h-full' : ''}`}
       style={{
         height: mobileFullHeight

@@ -3801,6 +3801,36 @@ class TickerWebSocketManager {
   private cb: TickerCallback | null = null;
   private closed = true;
   private listenersAttached = false;
+  private pendingUpdates = new Map<string, Partial<TickerData>>();
+  private flushTimer: number | null = null;
+
+  private enqueueUpdates(updates: Partial<TickerData>[]) {
+    if (this.closed || !this.cb || updates.length === 0) return;
+    for (let i = 0; i < updates.length; i += 1) {
+      const u = updates[i];
+      if (!u.symbol) continue;
+      this.pendingUpdates.set(u.symbol, u);
+    }
+    if (this.flushTimer === null) {
+      this.flushTimer = window.setTimeout(() => {
+        this.flushPendingUpdates();
+      }, 150);
+    }
+  }
+
+  private flushPendingUpdates() {
+    if (this.flushTimer !== null) {
+      window.clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.closed || !this.cb || this.pendingUpdates.size === 0) {
+      this.pendingUpdates.clear();
+      return;
+    }
+    const batch = Array.from(this.pendingUpdates.values());
+    this.pendingUpdates.clear();
+    this.cb(batch);
+  }
 
   private lastSubscribedSymbols: string[] = [];
   private spotSymbols = new Set<string>();
@@ -3983,6 +4013,11 @@ class TickerWebSocketManager {
 
   stop() {
     this.closed = true;
+    if (this.flushTimer !== null) {
+      window.clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    this.pendingUpdates.clear();
     this.detachListeners();
     this.closeState(this.spotState);
     this.closeState(this.fapiState);
@@ -4133,7 +4168,7 @@ class TickerWebSocketManager {
                 lastDemoPriceMap.set(u.symbol, u.price);
               }
             }
-            this.cb(msg.updates);
+            this.enqueueUpdates(msg.updates);
           }
         } catch {
           // ignore
@@ -4252,6 +4287,7 @@ class TickerWebSocketManager {
       ws.onmessage = (event) => {
         state.lastMessageAt = Date.now();
         if (!this.cb) return;
+        if (kind === 'spot' && this.spotSymbols.size === 0) return;
         try {
           const arr = JSON.parse(event.data as string) as {
             s: string;
@@ -4319,7 +4355,7 @@ class TickerWebSocketManager {
               });
             }
           }
-          if (updates.length > 0) this.cb(updates);
+          if (updates.length > 0) this.enqueueUpdates(updates);
         } catch {
           // ignore
         }

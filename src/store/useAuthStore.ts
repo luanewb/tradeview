@@ -459,6 +459,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     clearSyncTimer();
     const payload = collectFullProfileSnapshot();
     const fingerprint = computeSnapshotFingerprint(payload);
+    if (silent && fingerprint && fingerprint === lastSyncedFingerprint) {
+      return true;
+    }
     set({ syncStatus: 'syncing', lastError: null });
 
     inflightSave = (async () => {
@@ -547,13 +550,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   scheduleAutoSync: () => {
     if (isApplyingRemoteSnapshot()) return;
     if (!get().user) return;
-    const payload = collectFullProfileSnapshot();
-    const fingerprint = computeSnapshotFingerprint(payload);
-    if (!fingerprint || fingerprint === lastSyncedFingerprint) return;
-
     clearSyncTimer();
     syncTimer = window.setTimeout(() => {
       syncTimer = null;
+      if (isApplyingRemoteSnapshot() || !get().user) return;
+      const payload = collectFullProfileSnapshot();
+      const fingerprint = computeSnapshotFingerprint(payload);
+      if (!fingerprint || fingerprint === lastSyncedFingerprint) return;
       void get().syncNow(true);
     }, SYNC_DEBOUNCE_MS);
   },

@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useTradeStore } from '../../store/useTradeStore';
 import { AlertsPanel } from './AlertsPanel';
@@ -18,6 +18,14 @@ export const RightSidebar: React.FC = () => {
   );
 
   const draggingRef = useRef(false);
+  const asideRef = useRef<HTMLElement>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
 
   if (!rightPanelTab) return null;
 
@@ -26,15 +34,27 @@ export const RightSidebar: React.FC = () => {
     draggingRef.current = true;
     const startX = e.clientX;
     const startW = rightSidebarWidth;
+    let latestW = startW;
     const onMove = (ev: MouseEvent) => {
       if (!draggingRef.current) return;
-      setRightSidebarWidth(startW + (startX - ev.clientX));
+      latestW = Math.max(260, Math.min(480, Math.round(startW + (startX - ev.clientX))));
+      if (asideRef.current) {
+        asideRef.current.style.width = `${latestW}px`;
+      }
     };
-    const onUp = () => {
+    const cleanup = () => {
       draggingRef.current = false;
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      resizeCleanupRef.current = null;
     };
+    const onUp = () => {
+      cleanup();
+      if (latestW !== startW) {
+        setRightSidebarWidth(latestW);
+      }
+    };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };
@@ -47,6 +67,7 @@ export const RightSidebar: React.FC = () => {
         aria-hidden="true"
       />
       <aside
+        ref={asideRef}
         className="absolute bottom-0 right-[49px] top-0 z-40 flex h-full max-w-[calc(100vw-58px)] shrink-0 flex-col overflow-hidden md:relative md:bottom-auto md:right-auto md:top-auto md:z-auto md:max-w-none"
         style={{
           width: `${rightSidebarWidth}px`,

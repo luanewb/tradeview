@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Loader2 } from 'lucide-react';
 import { getSymbolInfo } from '../../constants/markets';
 import { placeBinanceOrder, resolveBinanceTradingSymbol } from '../../services/binanceTrade';
@@ -11,9 +12,8 @@ import { playChime } from '../../utils/sound';
 
 export const QuickOrderPanel: React.FC = () => {
   const {
-    activePaneId,
-    panes,
-    tickers,
+    activePane,
+    livePrice,
     balance,
     tradingBroker,
     setTradingBroker,
@@ -25,10 +25,27 @@ export const QuickOrderPanel: React.FC = () => {
     setApiSettingsModalOpen,
     pushNotification,
     placeOrder,
-  } = useTradeStore();
-  const activePane = panes.find((p) => p.id === activePaneId) ?? panes[0];
+  } = useTradeStore(
+    useShallow((s) => {
+      const pane = s.panes.find((p) => p.id === s.activePaneId) ?? s.panes[0];
+      return {
+        activePane: pane,
+        livePrice: s.tickers[pane.symbol]?.price ?? 0,
+        balance: s.balance,
+        tradingBroker: s.tradingBroker,
+        setTradingBroker: s.setTradingBroker,
+        positionOrderSettings: s.positionOrderSettings,
+        setPositionOrderSettings: s.setPositionOrderSettings,
+        binanceConfig: s.binanceConfig,
+        binanceAccount: s.binanceAccount,
+        refreshBinanceAccount: s.refreshBinanceAccount,
+        setApiSettingsModalOpen: s.setApiSettingsModalOpen,
+        pushNotification: s.pushNotification,
+        placeOrder: s.placeOrder,
+      };
+    })
+  );
   const activeInfo = getSymbolInfo(activePane.symbol);
-  const livePrice = tickers[activePane.symbol]?.price ?? 0;
 
   const isAdmin = useAuthStore((s) => isAdminUser(s.user));
   const isBinance = isAdmin && tradingBroker === 'binance';

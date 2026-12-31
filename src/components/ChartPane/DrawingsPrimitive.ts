@@ -699,6 +699,7 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
   private _hoveredDrawingId: string | null = null;
   private _hoveredAlertId: string | null = null;
   private _draggingDrawingId: string | null = null;
+  private _dragPreview: { id: string; points: DrawingPoint[] } | null = null;
   private readonly _paneView: IPrimitivePaneView;
   private readonly _paneViewsArray: readonly IPrimitivePaneView[];
   private readonly _renderer: IPrimitivePaneRenderer;
@@ -769,6 +770,23 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     if (id === this._draggingDrawingId) return;
     this._draggingDrawingId = id;
     this._requestUpdate?.();
+  }
+
+  setDragPreview(id: string | null, points: DrawingPoint[] | null): void {
+    this._dragPreview = id && points ? { id, points } : null;
+    this._syncAxisViews(false);
+    for (const view of this._axisViews) {
+      view.update();
+    }
+    this._requestUpdate?.();
+  }
+
+  private _resolveDrawing(d: DrawingObject): DrawingObject {
+    const pv = this._dragPreview;
+    if (pv && pv.id === d.id) {
+      return { ...d, points: pv.points };
+    }
+    return d;
   }
 
   setDraft(draft: DrawingObject | null): void {
@@ -889,7 +907,8 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
     const items: DrawingPriceLabelItem[] = [];
     if (!st.hideDrawings) {
       const candles = st.getCandles();
-      for (const d of st.drawings) {
+      for (const rawD of st.drawings) {
+        const d = this._resolveDrawing(rawD);
         if (d.showPriceLabel === false) continue;
         if (
           (d.tool === 'hline' || d.tool === 'hray' || d.tool === 'crossline') &&
@@ -1003,12 +1022,15 @@ export class DrawingsPrimitive implements ISeriesPrimitive<Time> {
       ctx.clip();
 
       if (!st.hideDrawings) {
-        for (const d of st.drawings) {
+        const resolvedDrawings = this._dragPreview
+          ? st.drawings.map((d) => this._resolveDrawing(d))
+          : st.drawings;
+        for (const d of resolvedDrawings) {
           this._drawShape(ctx, d, false, chart, series, candles, stepSec, width, height, palette);
         }
         if (st.alerts.length > 0) {
           const badges = computeDrawingAlertBadges({
-            drawings: st.drawings,
+            drawings: resolvedDrawings,
             alerts: st.alerts,
             chart,
             series,

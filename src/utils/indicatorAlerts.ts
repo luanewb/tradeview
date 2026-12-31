@@ -71,6 +71,7 @@ import {
   type PineAlertConditionOutput,
   type PineStrategyEvent,
 } from './pineEngine';
+import { getPineUiMetadata } from './pineResultRegistry';
 import { runPineEvalInWorker, type PineEvalResult } from './pineWorkerClient';
 
 const BUILTIN_STRATEGY_TYPES = new Set([
@@ -684,7 +685,8 @@ export function computeIndicatorEvaluation(
 
 export function getIndicatorAlertOptions(
   ind: IndicatorConfig,
-  candles?: Candle[]
+  candles?: Candle[],
+  context?: { paneId?: string; symbol?: string; interval?: string }
 ): IndicatorAlertOptions {
   const isStrat = isStrategyIndicator(ind);
   const isPat = isPatternIndicator(ind);
@@ -693,26 +695,35 @@ export function getIndicatorAlertOptions(
 
   if (isPine && ind.pineCode) {
     const hdr = parsePineHeader(ind.pineCode);
-    const evalRes =
-      candles && candles.length > 0 ? computeIndicatorEvaluation(ind, candles) : null;
+    const meta = getPineUiMetadata({
+      paneId: context?.paneId,
+      indicatorId: ind.id,
+      code: ind.pineCode,
+      inputs: ind.pineInputs,
+      symbol: context?.symbol,
+      interval: context?.interval,
+    });
     const plots: AlertPlotOption[] =
-      evalRes && evalRes.plots.length > 0
-        ? evalRes.plots
+      meta && meta.plots.length > 0
+        ? meta.plots.map((p) => ({
+            key: p.key,
+            label: p.title,
+            lastValue: p.lastValue,
+          }))
         : hdr.plotTitles.map((t, i) => ({ key: `plot_${i}`, label: t }));
     const alertConditions: PineAlertConditionMeta[] =
-      evalRes && evalRes.alertConditions.length > 0
-        ? evalRes.alertConditions.map(({ index, title, message }) => ({
+      meta && meta.alertConditions.length > 0
+        ? meta.alertConditions.map(({ index, title, message }) => ({
             index,
             title,
             message,
           }))
         : hdr.alertConditions;
-    const hasAlertCalls =
-      hdr.hasAlertCalls || Boolean(evalRes && evalRes.alertCalls.length > 0);
+    const hasAlertCalls = hdr.hasAlertCalls || Boolean(meta?.hasAlertCalls);
     return {
       isStrategy: isStrat,
       isPattern: false,
-      isOverlay: hdr.overlay,
+      isOverlay: meta ? meta.overlay : hdr.overlay,
       isPine: true,
       plots,
       alertConditions,
@@ -929,6 +940,174 @@ function checkNumericCondition(
     case 'less_than':
       return curL < curR;
   }
+}
+
+export function seedPineAutoTradeBotStateFast(
+  ind: IndicatorConfig,
+  candles: Candle[],
+  symbol: string,
+  interval: string,
+  paneId?: string
+): {
+  exact: boolean;
+  seed: {
+    lastProcessedBarTime?: number;
+    lastProcessedEventKey?: string;
+    processedEventKeys: string[];
+  };
+} {
+  if (candles.length === 0) {
+    return { exact: true, seed: { processedEventKeys: [] } };
+  }
+  const lastCandle = candles[candles.length - 1];
+  const prevCandle = candles.length >= 2 ? candles[candles.length - 2] : lastCandle;
+  if (ind.type === 'PINE' && ind.pineCode) {
+    const meta = getPineUiMetadata({
+      paneId,
+      indicatorId: ind.id,
+      code: ind.pineCode,
+      inputs: ind.pineInputs,
+      symbol,
+      interval,
+    });
+    if (meta && meta.lastBarTime === lastCandle.time) {
+      const lastBarEvents = meta.tailStrategyEvents.filter((e) => e.time === lastCandle.time);
+      const prevBarEvents =
+        prevCandle.time !== lastCandle.time
+          ? meta.tailStrategyEvents.filter((e) => e.time === prevCandle.time)
+          : [];
+      const combined = [...prevBarEvents, ...lastBarEvents];
+      const lastEv = lastBarEvents[lastBarEvents.length - 1];
+      return {
+        exact: true,
+        seed: {
+          lastProcessedBarTime: prevCandle.time,
+          lastProcessedEventKey: lastEv?.eventKey,
+          processedEventKeys: combined.map((e) => e.eventKey).slice(-30),
+        },
+      };
+    }
+    return {
+      exact: false,
+      seed: {
+        lastProcessedBarTime: prevCandle.time,
+        processedEventKeys: [],
+      },
+    };
+  }
+  return { exact: true, seed: seedAutoTradeBotState(ind, candles) };
+}
+
+export function seedPineAlertStateFast(
+  alert: Pick<
+    PriceAlert,
+    | 'sourceKind'
+    | 'indicatorSnapshot'
+    | 'indicatorMode'
+    | 'alertConditionIndex'
+    | 'compareTarget'
+    | 'plotKey'
+    | 'comparePlotKey'
+  > &
+    Partial<Pick<PriceAlert, 'symbol' | 'interval'>>,
+  candles: Candle[],
+  paneId?: string
+): {
+  exact: boolean;
+  seed: { lastTriggeredBarTime?: number; lastEventKey?: string; lastTriggeredEventKeys?: string[] };
+} {
+  const snap = alert.indicatorSnapshot;
+  if (!snap || candles.length === 0) return { exact: true, seed: {} };
+  if (snap.type !== 'PINE' || !snap.pineCode) {
+    return { exact: true, seed: seedIndicatorAlertState(alert, candles) };
+  }
+  const lastCandle = candles[candles.length - 1];
+  const prevCandle = candles.length >= 2 ? candles[candles.length - 2] : lastCandle;
+  const meta = getPineUiMetadata({
+    paneId,
+    indicatorId: snap.id,
+    code: snap.pineCode,
+    inputs: snap.pineInputs,
+    symbol: alert.symbol,
+    interval: alert.interval,
+  });
+  if (!meta || meta.lastBarTime !== lastCandle.time) {
+    return {
+      exact: false,
+      seed: {
+        lastTriggeredBarTime: lastCandle.time,
+      },
+    };
+  }
+  const mode = alert.indicatorMode ?? 'plot_condition';
+  if (mode === 'strategy_order_fills' || mode === 'strategy_all') {
+    const prevEvents =
+      prevCandle.time !== lastCandle.time
+        ? meta.tailStrategyEvents.filter((e) => e.time === prevCandle.time)
+        : [];
+    const stratAtLast = meta.tailStrategyEvents.filter((e) => e.time === lastCandle.time);
+    const seededKeys = [...prevEvents, ...stratAtLast].map((e) => e.eventKey).slice(-30);
+    const lastStrat = stratAtLast[stratAtLast.length - 1];
+    if (lastStrat) {
+      return {
+        exact: true,
+        seed: {
+          lastTriggeredBarTime: lastCandle.time,
+          lastEventKey: lastStrat.eventKey,
+          lastTriggeredEventKeys: seededKeys,
+        },
+      };
+    }
+    if (mode === 'strategy_all') {
+      const callsAtLast = meta.tailAlertCalls.filter((c) => c.time === lastCandle.time);
+      if (callsAtLast.length > 0) {
+        const acKey = `alertcall:${lastCandle.time}:${callsAtLast.length - 1}`;
+        return {
+          exact: true,
+          seed: {
+            lastTriggeredBarTime: lastCandle.time,
+            lastEventKey: acKey,
+            lastTriggeredEventKeys: [...seededKeys, acKey].slice(-30),
+          },
+        };
+      }
+    }
+    return {
+      exact: true,
+      seed: {
+        lastTriggeredBarTime: prevCandle.time,
+        lastEventKey: undefined,
+        lastTriggeredEventKeys: seededKeys,
+      },
+    };
+  }
+  if (mode === 'pine_alert_calls') {
+    const callsAtLast = meta.tailAlertCalls.filter((c) => c.time === lastCandle.time);
+    if (callsAtLast.length > 0) {
+      return {
+        exact: true,
+        seed: {
+          lastTriggeredBarTime: lastCandle.time,
+          lastEventKey: `alertcall:${lastCandle.time}:${callsAtLast.length - 1}`,
+        },
+      };
+    }
+    return { exact: true, seed: { lastTriggeredBarTime: prevCandle.time } };
+  }
+  if (mode === 'pine_alertcondition') {
+    const ac = meta.alertConditions[alert.alertConditionIndex ?? 0];
+    if (ac && ac.triggeredTimes.includes(lastCandle.time)) {
+      return {
+        exact: true,
+        seed: {
+          lastTriggeredBarTime: lastCandle.time,
+          lastEventKey: `ac:${ac.index}:${lastCandle.time}`,
+        },
+      };
+    }
+    return { exact: true, seed: { lastTriggeredBarTime: prevCandle.time } };
+  }
+  return { exact: true, seed: { lastTriggeredBarTime: prevCandle.time } };
 }
 
 export function seedAutoTradeBotState(
