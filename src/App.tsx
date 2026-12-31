@@ -82,7 +82,7 @@ import {
   getSymbolCandles,
   setSymbolCandles,
 } from './utils/activeCandlesRegistry';
-import { getMt5BridgeStatus } from './services/marketData';
+import { getMt5BridgeStatus, getSymbolInfo, isMt5BridgeEnabled } from './services/marketData';
 import { isIndicatorOrStrategyAlert } from './utils/alerts';
 import { precomputePineEvalsForAlerts } from './utils/indicatorAlerts';
 import { copyTextToClipboard, createAndSaveSnapshot } from './utils/chartSnapshot';
@@ -105,6 +105,19 @@ function getActiveAlertSymbolsKey(alerts: StoreAlerts): string {
     .sort()
     .join(',');
   return cachedAlertSymbolsKey;
+}
+
+let cachedPriceAlertsRef: StoreAlerts | null = null;
+let cachedPriceAlertSymbolsKey = '';
+function getActivePriceAlertSymbolsKey(alerts: StoreAlerts): string {
+  if (alerts === cachedPriceAlertsRef) return cachedPriceAlertSymbolsKey;
+  cachedPriceAlertsRef = alerts;
+  cachedPriceAlertSymbolsKey = Array.from(
+    new Set(alerts.filter((a) => a.active && !isIndicatorOrStrategyAlert(a)).map((a) => a.symbol))
+  )
+    .sort()
+    .join(',');
+  return cachedPriceAlertSymbolsKey;
 }
 
 let cachedBotsRef: StoreAutoTradeBots | null = null;
@@ -159,6 +172,7 @@ export const App: React.FC = () => {
     setApiSettingsModalOpen,
     openAlertModal,
     activeAlertSymbolsKey,
+    activePriceAlertSymbolsKey,
     activeBgIndicatorAlertStreamsKey,
     activeAutoTradeSymbolsKey,
     watchlistSort,
@@ -184,6 +198,7 @@ export const App: React.FC = () => {
       watchlistSort: s.watchlistSort,
       watchlistSortDir: s.watchlistSortDir,
       activeAlertSymbolsKey: getActiveAlertSymbolsKey(s.alerts),
+      activePriceAlertSymbolsKey: getActivePriceAlertSymbolsKey(s.alerts),
       activeAutoTradeSymbolsKey: getActiveAutoTradeSymbolsKey(s.autoTradeBots),
       activeBgIndicatorAlertStreamsKey: getActiveBgStreamsKey(s.alerts, s.autoTradeBots),
     }))
@@ -453,6 +468,53 @@ export const App: React.FC = () => {
       unsubs.forEach((u) => u());
     };
   }, [activeBgIndicatorAlertStreamsKey, visiblePaneStreamKey]);
+
+  // Background 1m kline monitor for active Price Alerts so fast wicks are captured across symbols/timeframes
+  useEffect(() => {
+    if (!activePriceAlertSymbolsKey) return;
+    const symbols = activePriceAlertSymbolsKey.split(',').filter(Boolean);
+    if (symbols.length === 0) return;
+
+    let cancelled = false;
+    const unsubs: (() => void)[] = [];
+
+    for (const sym of symbols) {
+      const info = getSymbolInfo(sym);
+      const isBinance =
+        info.source === 'binance_spot' ||
+        info.source === 'binance_fapi' ||
+        info.source === 'binance_dapi';
+      const isMt5 = info.source === 'mt5' && isMt5BridgeEnabled();
+      if (!isBinance && !isMt5) continue;
+
+      let lastBar: { time: number; high: number; low: number } | null = null;
+      const unsub = klineWS.subscribe(sym, '1m', (liveCandle, _isClosed, isDemoTick) => {
+        if (cancelled || isDemoTick) return;
+        if (lastBar && liveCandle.time < lastBar.time) return;
+        const isSameBar = lastBar !== null && lastBar.time === liveCandle.time;
+        const prevHigh = isSameBar ? lastBar!.high : undefined;
+        const prevLow = isSameBar ? lastBar!.low : undefined;
+        lastBar = { time: liveCandle.time, high: liveCandle.high, low: liveCandle.low };
+        const timeOffsetSec = isMt5 ? getMt5BridgeStatus().utcOffsetSec : 0;
+        useTradeStore.getState().processPriceTick(sym, liveCandle.close, {
+          time: liveCandle.time,
+          open: liveCandle.open,
+          high: liveCandle.high,
+          low: liveCandle.low,
+          close: liveCandle.close,
+          prevHigh,
+          prevLow,
+          timeOffsetSec,
+        });
+      });
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      cancelled = true;
+      unsubs.forEach((u) => u());
+    };
+  }, [activePriceAlertSymbolsKey]);
 
   // Import shared layout if URL hash contains #layout=..., then bootstrap account session
   useEffect(() => {

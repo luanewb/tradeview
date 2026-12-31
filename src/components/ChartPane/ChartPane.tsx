@@ -6175,6 +6175,9 @@ export const ChartPane = React.memo(
           if (liveCandle.time < last.time) return;
 
           const isBarClose = liveCandle.time > last.time;
+          const isSameBar = liveCandle.time === last.time;
+          const prevBarHigh = isSameBar ? last.high : undefined;
+          const prevBarLow = isSameBar ? last.low : undefined;
           const candleChanged =
             isBarClose ||
             Boolean(isClosed) ||
@@ -6332,7 +6335,18 @@ export const ChartPane = React.memo(
 
           // Feed live tick to alerts/paper trading
           const st = useTradeStore.getState();
-          st.processPriceTick(pane.symbol, liveCandle.close);
+          const timeOffsetSec =
+            activeExchangeRef.current === 'MT5' ? getMt5BridgeStatus().utcOffsetSec : 0;
+          st.processPriceTick(pane.symbol, liveCandle.close, {
+            time: liveCandle.time,
+            open: liveCandle.open,
+            high: liveCandle.high,
+            low: liveCandle.low,
+            close: liveCandle.close,
+            prevHigh: prevBarHigh,
+            prevLow: prevBarLow,
+            timeOffsetSec,
+          });
           const nowEval = Date.now();
           if (isBarClose || Boolean(isClosed) || nowEval - lastAlertEvalRef.current >= 1500) {
             lastAlertEvalRef.current = nowEval;

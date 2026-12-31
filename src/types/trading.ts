@@ -527,6 +527,18 @@ export interface PriceAlert {
   active: boolean;
   triggeredAt?: number;
   createdAt: number;
+  armedAt?: number;
+}
+
+export interface PriceTickCandleContext {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  prevHigh?: number;
+  prevLow?: number;
+  timeOffsetSec?: number;
 }
 
 export interface AlertLogEntry {

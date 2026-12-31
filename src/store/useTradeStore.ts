@@ -73,6 +73,7 @@ import type {
   PineScriptItem,
   PositionOrderSettings,
   PriceAlert,
+  PriceTickCandleContext,
   RightPanelTab,
   SavedChartLayout,
   StrategyAutoTradeBot,
@@ -1349,7 +1350,7 @@ interface TradeStore {
     activePositionKeys: string[]
   ) => void;
   resetPaperAccount: () => void;
-  processPriceTick: (symbol: string, price: number) => void;
+  processPriceTick: (symbol: string, price: number, candle?: PriceTickCandleContext) => void;
   hydrateFromAccountSnapshot: (
     snapshot: Record<string, unknown>,
     options?: { respectUrlLayoutId?: boolean; preferredLayoutId?: string | null }
@@ -3535,8 +3536,9 @@ export const useTradeStore = create<TradeStore>()(
           ) {
             const nextPrice = patch.points[0].price;
             if (s.alerts.some((a) => a.sourceDrawingId === id && a.price !== nextPrice)) {
+              const now = Date.now();
               nextAlerts = s.alerts.map((a) =>
-                a.sourceDrawingId === id ? { ...a, price: nextPrice } : a
+                a.sourceDrawingId === id ? { ...a, price: nextPrice, armedAt: now } : a
               );
             }
           }
@@ -4147,6 +4149,7 @@ export const useTradeStore = create<TradeStore>()(
             if (needsAsyncSeed) seedCandles = entry.candles;
           }
         }
+        const now = Date.now();
         const alert: PriceAlert = {
           ...alertInput,
           symbol: upperSym,
@@ -4155,9 +4158,10 @@ export const useTradeStore = create<TradeStore>()(
           lastEventKey: alertInput.lastEventKey ?? seed.lastEventKey,
           lastTriggeredEventKeys:
             alertInput.lastTriggeredEventKeys ?? seed.lastTriggeredEventKeys,
-          id: `alert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: `alert-${now}-${Math.random().toString(36).slice(2, 6)}`,
           active: true,
-          createdAt: Date.now(),
+          createdAt: now,
+          armedAt: now,
         };
         set((s) => ({
           alerts: [alert, ...s.alerts],
@@ -4226,6 +4230,11 @@ export const useTradeStore = create<TradeStore>()(
         const nextActive = patch.active ?? existing.active;
         const shouldClearTriggered =
           patch.active === true && !existing.active && Boolean(existing.triggeredAt);
+        const shouldRearm =
+          (patch.active === true && !existing.active) ||
+          (patch.price !== undefined && patch.price !== existing.price) ||
+          (patch.condition !== undefined && patch.condition !== existing.condition) ||
+          nextSymbol !== existing.symbol;
         const now = Date.now();
         const nextExpiration =
           patch.expiration !== undefined
@@ -4258,6 +4267,7 @@ export const useTradeStore = create<TradeStore>()(
                   symbol: nextSymbol,
                   active: nextActive,
                   expiration: nextExpiration,
+                  armedAt: shouldRearm ? now : (patch.armedAt ?? a.armedAt),
                   triggeredAt: shouldClearTriggered ? undefined : (patch.triggeredAt ?? a.triggeredAt),
                   lastTriggeredBarTime: shouldClearTriggered
                     ? seed.lastTriggeredBarTime
@@ -4338,6 +4348,7 @@ export const useTradeStore = create<TradeStore>()(
               return {
                 ...a,
                 active: nextActive,
+                armedAt: nextActive ? now : a.armedAt,
                 triggeredAt: nextActive ? undefined : a.triggeredAt,
                 lastTriggeredBarTime: nextActive
                   ? seed.lastTriggeredBarTime
@@ -4383,6 +4394,7 @@ export const useTradeStore = create<TradeStore>()(
               return {
                 ...a,
                 active: true,
+                armedAt: now,
                 triggeredAt: undefined,
                 lastTriggeredBarTime: seed.lastTriggeredBarTime ?? a.lastTriggeredBarTime,
                 lastEventKey: seed.lastEventKey ?? a.lastEventKey,
@@ -5619,7 +5631,7 @@ export const useTradeStore = create<TradeStore>()(
         get().pushNotification('Paper account reset', 'Balance restored to $100,000.00', 'info');
       },
 
-      processPriceTick: (symbol, price) => {
+      processPriceTick: (symbol, price, candle) => {
         const prev = lastPriceSeen.get(symbol);
         lastPriceSeen.set(symbol, price);
 
@@ -5641,6 +5653,7 @@ export const useTradeStore = create<TradeStore>()(
             }
             const freq = alert.frequency ?? 'once';
             let triggered = false;
+            let triggerPrice = price;
             switch (alert.condition) {
               case 'crossing':
                 triggered =
@@ -5672,7 +5685,134 @@ export const useTradeStore = create<TradeStore>()(
                 break;
             }
 
+            if (
+              !triggered &&
+              candle &&
+              Number.isFinite(candle.high) &&
+              Number.isFinite(candle.low) &&
+              Number.isFinite(candle.open) &&
+              Number.isFinite(candle.close) &&
+              Number.isFinite(candle.time)
+            ) {
+              const target = alert.price;
+              const armedAt = alert.armedAt ?? alert.createdAt;
+              const effectiveStartMs = alert.triggeredAt
+                ? Math.max(armedAt, alert.triggeredAt)
+                : armedAt;
+              const candleOpenMs = (candle.time - (candle.timeOffsetSec ?? 0)) * 1000;
+              const isFreshCandle = candleOpenMs >= effectiveStartMs;
+              const hasNewHigh = candle.prevHigh !== undefined && candle.high > candle.prevHigh;
+              const hasNewLow = candle.prevLow !== undefined && candle.low < candle.prevLow;
+              const canRepeatNow =
+                freq === 'once' || !alert.triggeredAt || now - alert.triggeredAt >= 15000;
+
+              if (isFreshCandle) {
+                const rangeLow = prev !== undefined ? Math.min(prev, candle.low) : candle.low;
+                const rangeHigh = prev !== undefined ? Math.max(prev, candle.high) : candle.high;
+                switch (alert.condition) {
+                  case 'crossing': {
+                    const crossedUp = rangeLow < target && rangeHigh >= target;
+                    const crossedDown = rangeHigh > target && rangeLow <= target;
+                    if (crossedUp || crossedDown) {
+                      triggered = true;
+                      if (crossedUp && crossedDown) {
+                        triggerPrice = candle.open <= target ? candle.high : candle.low;
+                      } else {
+                        triggerPrice = crossedUp ? candle.high : candle.low;
+                      }
+                    }
+                    break;
+                  }
+                  case 'crossing_up': {
+                    const startedBelow =
+                      (prev !== undefined && prev < target) ||
+                      candle.open < target ||
+                      (candle.low < target && candle.close >= target);
+                    if (startedBelow && candle.high >= target) {
+                      triggered = true;
+                      triggerPrice = candle.high;
+                    }
+                    break;
+                  }
+                  case 'crossing_down': {
+                    const startedAbove =
+                      (prev !== undefined && prev > target) ||
+                      candle.open > target ||
+                      (candle.high > target && candle.close <= target);
+                    if (startedAbove && candle.low <= target) {
+                      triggered = true;
+                      triggerPrice = candle.low;
+                    }
+                    break;
+                  }
+                  case 'greater_than':
+                    if (candle.high >= target && canRepeatNow) {
+                      triggered = true;
+                      triggerPrice = candle.high;
+                    }
+                    break;
+                  case 'less_than':
+                    if (candle.low <= target && canRepeatNow) {
+                      triggered = true;
+                      triggerPrice = candle.low;
+                    }
+                    break;
+                }
+              } else {
+                switch (alert.condition) {
+                  case 'crossing': {
+                    const upHit =
+                      hasNewHigh &&
+                      ((prev !== undefined && prev < target) || candle.prevHigh! < target) &&
+                      candle.high >= target;
+                    const downHit =
+                      hasNewLow &&
+                      ((prev !== undefined && prev > target) || candle.prevLow! > target) &&
+                      candle.low <= target;
+                    if (upHit || downHit) {
+                      triggered = true;
+                      triggerPrice = upHit ? candle.high : candle.low;
+                    }
+                    break;
+                  }
+                  case 'crossing_up':
+                    if (
+                      hasNewHigh &&
+                      ((prev !== undefined && prev < target) || candle.prevHigh! < target) &&
+                      candle.high >= target
+                    ) {
+                      triggered = true;
+                      triggerPrice = candle.high;
+                    }
+                    break;
+                  case 'crossing_down':
+                    if (
+                      hasNewLow &&
+                      ((prev !== undefined && prev > target) || candle.prevLow! > target) &&
+                      candle.low <= target
+                    ) {
+                      triggered = true;
+                      triggerPrice = candle.low;
+                    }
+                    break;
+                  case 'greater_than':
+                    if (hasNewHigh && candle.high >= target && canRepeatNow) {
+                      triggered = true;
+                      triggerPrice = candle.high;
+                    }
+                    break;
+                  case 'less_than':
+                    if (hasNewLow && candle.low <= target && canRepeatNow) {
+                      triggered = true;
+                      triggerPrice = candle.low;
+                    }
+                    break;
+                }
+              }
+            }
+
             if (triggered) {
+              const firedTriggerPrice = triggerPrice;
               const claimKey =
                 freq === 'once'
                   ? `price-once:${alert.id}`
@@ -5725,7 +5865,7 @@ export const useTradeStore = create<TradeStore>()(
                   name: alertSnapshot.name,
                   condition: alertSnapshot.condition,
                   targetPrice: alertSnapshot.price,
-                  triggerPrice: price,
+                  triggerPrice: firedTriggerPrice,
                   sourceKind: 'price',
                   conditionSummary,
                   message,
@@ -5747,7 +5887,7 @@ export const useTradeStore = create<TradeStore>()(
                     symbol,
                     interval: alertSnapshot.interval,
                     conditionSummary,
-                    triggerPrice: price,
+                    triggerPrice: firedTriggerPrice,
                     message,
                     triggeredAt: now,
                     sourceKind: 'price',
@@ -5770,7 +5910,7 @@ export const useTradeStore = create<TradeStore>()(
                     interval: alertSnapshot.interval,
                     sourceKind: 'price',
                     conditionSummary,
-                    triggerPrice: price,
+                    triggerPrice: firedTriggerPrice,
                     message,
                     triggeredAt: now,
                   });
