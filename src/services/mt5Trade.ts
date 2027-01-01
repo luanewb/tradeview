@@ -2,10 +2,12 @@ import { getSymbolInfo } from '../constants/markets';
 import type {
   DrawingObject,
   Mt5AccountSnapshot,
+  Mt5PositionOrderSettings,
   Mt5SymbolInfo,
   OrderSide,
   OrderType,
   PositionOrderSettings,
+  PositionSizingMode,
   TradingBroker,
 } from '../types/trading';
 import {
@@ -20,6 +22,84 @@ const MT5_TRADING_ENABLED_STORAGE = 'tradeview-mt5-trading-enabled-v1';
 
 export const MT5_MAGIC_MANUAL = 202601;
 export const MT5_MAGIC_BOT = 202602;
+
+export const DEFAULT_MT5_POSITION_ORDER_SETTINGS: Mt5PositionOrderSettings = {
+  orderType: 'limit',
+  sizingMode: 'risk_pct',
+  riskUsd: 25,
+  riskPct: 1,
+  defaultSlPct: 0.5,
+  marginUsd: 50,
+  quantity: 0.01,
+  attachTp: true,
+  attachSl: true,
+};
+
+const VALID_SIZING_MODES: PositionSizingMode[] = ['risk_usd', 'risk_pct', 'margin_usd', 'quantity'];
+
+export function normalizeMt5OrderSettings(
+  raw?: Partial<Mt5PositionOrderSettings> | null,
+  fallback?: Partial<Mt5PositionOrderSettings>
+): Mt5PositionOrderSettings {
+  const base = { ...DEFAULT_MT5_POSITION_ORDER_SETTINGS, ...(fallback ?? {}) };
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const nonNeg = (val: unknown, fb: number): number =>
+    typeof val === 'number' && Number.isFinite(val) && val >= 0 ? val : fb;
+  const orderType: OrderType =
+    src.orderType === 'market' || src.orderType === 'limit' ? src.orderType : base.orderType;
+  const sizingMode: PositionSizingMode = VALID_SIZING_MODES.includes(
+    src.sizingMode as PositionSizingMode
+  )
+    ? (src.sizingMode as PositionSizingMode)
+    : base.sizingMode;
+  const defaultSlPct =
+    typeof src.defaultSlPct === 'number' && Number.isFinite(src.defaultSlPct) && src.defaultSlPct >= 0.05
+      ? src.defaultSlPct
+      : base.defaultSlPct;
+  return {
+    orderType,
+    sizingMode,
+    riskUsd: nonNeg(src.riskUsd, base.riskUsd),
+    riskPct: nonNeg(src.riskPct, base.riskPct),
+    defaultSlPct,
+    marginUsd: nonNeg(src.marginUsd, base.marginUsd),
+    quantity: nonNeg(src.quantity, base.quantity),
+    attachTp: typeof src.attachTp === 'boolean' ? src.attachTp : base.attachTp,
+    attachSl: typeof src.attachSl === 'boolean' ? src.attachSl : base.attachSl,
+  };
+}
+
+export function getMt5OrderSettings(settings: PositionOrderSettings): Mt5PositionOrderSettings {
+  if (settings.mt5 && typeof settings.mt5 === 'object') {
+    return normalizeMt5OrderSettings(settings.mt5);
+  }
+  return normalizeMt5OrderSettings(settings);
+}
+
+export function resolveOrderSettingsForBroker(
+  settings: PositionOrderSettings,
+  broker: TradingBroker
+): PositionOrderSettings {
+  if (broker === 'mt5') {
+    const mt5 = getMt5OrderSettings(settings);
+    return {
+      ...settings,
+      broker: 'mt5',
+      orderType: mt5.orderType,
+      sizingMode: mt5.sizingMode,
+      riskUsd: mt5.riskUsd,
+      riskPct: mt5.riskPct,
+      defaultSlPct: mt5.defaultSlPct,
+      marginUsd: mt5.marginUsd,
+      quantity: mt5.quantity,
+      attachTp: mt5.attachTp,
+      attachSl: mt5.attachSl,
+      breakevenOnSl: false,
+      mt5,
+    };
+  }
+  return settings;
+}
 
 export function isMt5TradingEnabled(): boolean {
   try {
@@ -391,8 +471,9 @@ export function computeMt5PositionOrderParams(
   info?: Mt5SymbolInfo | null,
   overrideOrderType?: OrderType
 ): ComputedMt5PositionOrder {
+  const mt5Settings = resolveOrderSettingsForBroker(settings, 'mt5');
   const side: OrderSide = drawing.tool === 'long_position' ? 'buy' : 'sell';
-  const orderType: OrderType = overrideOrderType ?? settings.orderType;
+  const orderType: OrderType = overrideOrderType ?? mt5Settings.orderType;
   const errors: string[] = [];
   const warnings: string[] = [];
 
@@ -405,8 +486,8 @@ export function computeMt5PositionOrderParams(
     orderType === 'market' && marketRef > 0 ? marketRef : drawEntry,
     info
   );
-  const takeProfit = settings.attachTp && drawTp > 0 ? roundMt5Price(drawTp, info) : undefined;
-  const stopLoss = settings.attachSl && drawSl > 0 ? roundMt5Price(drawSl, info) : undefined;
+  const takeProfit = mt5Settings.attachTp && drawTp > 0 ? roundMt5Price(drawTp, info) : undefined;
+  const stopLoss = mt5Settings.attachSl && drawSl > 0 ? roundMt5Price(drawSl, info) : undefined;
 
   const refSl = stopLoss ?? (drawSl > 0 ? roundMt5Price(drawSl, info) : undefined);
   const slDist = refSl !== undefined ? Math.abs(entryPrice - refSl) : 0;
@@ -419,30 +500,30 @@ export function computeMt5PositionOrderParams(
       : 0;
 
   let rawLots = 0;
-  if (settings.sizingMode === 'risk_usd') {
+  if (mt5Settings.sizingMode === 'risk_usd') {
     if (riskPerLot <= 0) {
       errors.push('Cannot calculate Lot from Risk $: Entry and SL are identical.');
     } else {
-      rawLots = Math.max(0, settings.riskUsd) / riskPerLot;
+      rawLots = Math.max(0, mt5Settings.riskUsd) / riskPerLot;
     }
-  } else if (settings.sizingMode === 'risk_pct') {
+  } else if (mt5Settings.sizingMode === 'risk_pct') {
     if (riskPerLot <= 0) {
       errors.push('Cannot calculate Lot from Risk %: Entry and SL are identical.');
     } else if (availableBalance <= 0) {
       errors.push('MT5 Free Margin is 0 — cannot calculate Risk %.');
     } else {
-      rawLots = ((availableBalance * Math.max(0, settings.riskPct)) / 100) / riskPerLot;
+      rawLots = ((availableBalance * Math.max(0, mt5Settings.riskPct)) / 100) / riskPerLot;
     }
-  } else if (settings.sizingMode === 'margin_usd') {
+  } else if (mt5Settings.sizingMode === 'margin_usd') {
     if (info && info.marginPerLot > 0) {
-      rawLots = Math.max(0, settings.marginUsd) / info.marginPerLot;
+      rawLots = Math.max(0, mt5Settings.marginUsd) / info.marginPerLot;
     } else if (entryPrice > 0) {
-      rawLots = Math.max(0, settings.marginUsd) / (entryPrice * (info?.contractSize || 1));
+      rawLots = Math.max(0, mt5Settings.marginUsd) / (entryPrice * (info?.contractSize || 1));
     } else {
       errors.push('Unable to estimate margin per lot.');
     }
   } else {
-    rawLots = Math.max(0, settings.quantity);
+    rawLots = Math.max(0, mt5Settings.quantity);
   }
 
   const qty = roundMt5Lots(rawLots, info, 'floor');
@@ -546,15 +627,16 @@ export function computeMt5QuickLimitOrderParams(params: {
   info?: Mt5SymbolInfo | null;
 }): Mt5QuickLimitCalc {
   const { symbol, side, limitPrice, livePrice, settings, availableBalance, info } = params;
+  const mt5Settings = resolveOrderSettingsForBroker(settings, 'mt5');
   const errors: string[] = [];
   const price = roundMt5Price(limitPrice, info);
-  const defaultSlPct = Math.max(0.05, Number(settings.defaultSlPct ?? 1) || 1);
+  const defaultSlPct = Math.max(0.05, Number(mt5Settings.defaultSlPct ?? 1) || 1);
   const slDist = price > 0 ? price * (defaultSlPct / 100) : 0;
 
   let rawLots = 0;
   let riskLabel = '';
-  if (settings.sizingMode === 'risk_usd') {
-    riskLabel = `Risk $${settings.riskUsd} (SL ${defaultSlPct}%)`;
+  if (mt5Settings.sizingMode === 'risk_usd') {
+    riskLabel = `Risk $${mt5Settings.riskUsd} (SL ${defaultSlPct}%)`;
     const riskPerLot =
       slDist > 0
         ? info && info.tickSize > 0 && (info.tickValueLoss || info.tickValue) > 0
@@ -564,10 +646,10 @@ export function computeMt5QuickLimitOrderParams(params: {
     if (riskPerLot <= 0) {
       errors.push('Invalid price for lot risk calculation.');
     } else {
-      rawLots = Math.max(0, settings.riskUsd) / riskPerLot;
+      rawLots = Math.max(0, mt5Settings.riskUsd) / riskPerLot;
     }
-  } else if (settings.sizingMode === 'risk_pct') {
-    riskLabel = `Risk ${settings.riskPct}% (SL ${defaultSlPct}%)`;
+  } else if (mt5Settings.sizingMode === 'risk_pct') {
+    riskLabel = `Risk ${mt5Settings.riskPct}% (SL ${defaultSlPct}%)`;
     const riskPerLot =
       slDist > 0
         ? info && info.tickSize > 0 && (info.tickValueLoss || info.tickValue) > 0
@@ -579,18 +661,18 @@ export function computeMt5QuickLimitOrderParams(params: {
     } else if (availableBalance <= 0) {
       errors.push('MT5 Free Margin is 0 — cannot calculate Risk %.');
     } else {
-      rawLots = ((availableBalance * Math.max(0, settings.riskPct)) / 100) / riskPerLot;
+      rawLots = ((availableBalance * Math.max(0, mt5Settings.riskPct)) / 100) / riskPerLot;
     }
-  } else if (settings.sizingMode === 'margin_usd') {
-    riskLabel = `Margin $${settings.marginUsd}`;
+  } else if (mt5Settings.sizingMode === 'margin_usd') {
+    riskLabel = `Margin $${mt5Settings.marginUsd}`;
     if (info && info.marginPerLot > 0) {
-      rawLots = Math.max(0, settings.marginUsd) / info.marginPerLot;
+      rawLots = Math.max(0, mt5Settings.marginUsd) / info.marginPerLot;
     } else {
       errors.push('Waiting for MT5 margin info...');
     }
   } else {
-    riskLabel = `Fixed Lot ${settings.quantity}`;
-    rawLots = Math.max(0, settings.quantity);
+    riskLabel = `Fixed Lot ${mt5Settings.quantity}`;
+    rawLots = Math.max(0, mt5Settings.quantity);
   }
 
   const qty = roundMt5Lots(rawLots, info, 'floor');

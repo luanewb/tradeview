@@ -16,6 +16,7 @@ import {
 import {
   isBinanceSourceSymbol,
   resolveMt5TradingSymbol,
+  resolveOrderSettingsForBroker,
 } from '../../services/mt5Trade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
@@ -211,16 +212,20 @@ const AutoTradeModalInner: React.FC = () => {
       : isBinanceSourceSymbol(nextSym) && positionOrderSettings.broker !== 'paper'
       ? 'binance'
       : positionOrderSettings.broker;
+    const brokerOrderSettings = resolveOrderSettingsForBroker(
+      positionOrderSettings,
+      suggestedBroker
+    );
     setBroker(suggestedBroker);
-    setMarketType(positionOrderSettings.marketType);
+    setMarketType(brokerOrderSettings.marketType);
     setDirection('both');
     setSizingMode(suggestedBroker === 'mt5' ? 'quantity' : 'margin_usd');
-    setMarginUsd(positionOrderSettings.marginUsd || 50);
+    setMarginUsd(brokerOrderSettings.marginUsd || 50);
     setBalancePct(10);
-    setQuantity(suggestedBroker === 'mt5' ? 0.01 : positionOrderSettings.quantity || 0.01);
-    setRiskUsd(positionOrderSettings.riskUsd || 25);
-    setLeverage(positionOrderSettings.leverage || 10);
-    setMarginType(positionOrderSettings.marginType || 'ISOLATED');
+    setQuantity(brokerOrderSettings.quantity || 0.01);
+    setRiskUsd(brokerOrderSettings.riskUsd || 25);
+    setLeverage(brokerOrderSettings.leverage || 10);
+    setMarginType(brokerOrderSettings.marginType || 'ISOLATED');
     setTiming('on_bar_close');
     setUseTpPct(false);
     setTpPct(5);

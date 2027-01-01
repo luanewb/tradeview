@@ -26,7 +26,10 @@ import {
   toolSupportsBackground,
 } from '../../constants/drawingTools';
 import { executePositionDrawingOrder } from '../../services/binanceTrade';
-import { resolveEffectiveBrokerForSymbol } from '../../services/mt5Trade';
+import {
+  resolveEffectiveBrokerForSymbol,
+  resolveOrderSettingsForBroker,
+} from '../../services/mt5Trade';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useTradeStore } from '../../store/useTradeStore';
 import type { DrawingObject } from '../../types/trading';
@@ -354,6 +357,10 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
               isAdmin,
               mt5TradingEnabled,
             });
+            const effSettings = resolveOrderSettingsForBroker(
+              positionOrderSettings,
+              effectiveBroker
+            );
             const brokerTag =
               effectiveBroker === 'paper'
                 ? 'Paper'
@@ -365,18 +372,18 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                 ? 'Binance LIVE'
                 : 'Binance Testnet';
             const sizingDesc =
-              positionOrderSettings.sizingMode === 'risk_usd'
-                ? `Risk $${positionOrderSettings.riskUsd}`
-                : positionOrderSettings.sizingMode === 'risk_pct'
-                ? `Risk ${positionOrderSettings.riskPct}%`
-                : positionOrderSettings.sizingMode === 'margin_usd'
-                ? `Margin $${positionOrderSettings.marginUsd}`
+              effSettings.sizingMode === 'risk_usd'
+                ? `Risk $${effSettings.riskUsd}`
+                : effSettings.sizingMode === 'risk_pct'
+                ? `Risk ${effSettings.riskPct}%`
+                : effSettings.sizingMode === 'margin_usd'
+                ? `Margin $${effSettings.marginUsd}`
                 : effectiveBroker === 'mt5'
-                ? `${positionOrderSettings.quantity} lot`
-                : `Qty ${positionOrderSettings.quantity}`;
+                ? `${effSettings.quantity} lot`
+                : `Qty ${effSettings.quantity}`;
             const tpSlDesc = [
-              positionOrderSettings.attachTp ? 'TP' : null,
-              positionOrderSettings.attachSl ? 'SL' : null,
+              effSettings.attachTp ? 'TP' : null,
+              effSettings.attachSl ? 'SL' : null,
             ]
               .filter(Boolean)
               .join('/');
@@ -394,12 +401,12 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                 style={{
                   backgroundColor: isLongPos ? '#089981' : '#F23645',
                 }}
-                title={`1-click ${brokerTag} ${positionOrderSettings.orderType.toUpperCase()} ${
+                title={`1-click ${brokerTag} ${effSettings.orderType.toUpperCase()} ${
                   isLongPos ? 'LONG' : 'SHORT'
                 } • ${sizingDesc}${
                   effectiveBroker === 'binance' &&
-                  positionOrderSettings.marketType === 'futures'
-                    ? ` • ${positionOrderSettings.leverage}x`
+                  effSettings.marketType === 'futures'
+                    ? ` • ${effSettings.leverage}x`
                     : ''
                 }${tpSlDesc ? ` • ${tpSlDesc}` : ''} (configure in Settings → Order)`}
                 data-testid="dst-order-btn"
@@ -411,7 +418,7 @@ export const DrawingStyleToolbar: React.FC<DrawingStyleToolbarProps> = ({ drawin
                 )}
                 <span>Order</span>
                 <span className="rounded bg-black/20 px-1 py-[1px] text-[9.5px] font-bold uppercase tracking-wide">
-                  {positionOrderSettings.orderType === 'market' ? 'MKT' : 'LMT'}
+                  {effSettings.orderType === 'market' ? 'MKT' : 'LMT'}
                 </span>
               </button>
             );

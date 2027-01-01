@@ -590,6 +590,18 @@ export type BinanceWorkingType = 'MARK_PRICE' | 'CONTRACT_PRICE';
 export type PositionSizingMode = 'risk_usd' | 'risk_pct' | 'margin_usd' | 'quantity';
 export type DrawingSettingsTabId = 'style' | 'text' | 'coordinates' | 'visibility' | 'order';
 
+export interface Mt5PositionOrderSettings {
+  orderType: OrderType;
+  sizingMode: PositionSizingMode;
+  riskUsd: number;
+  riskPct: number;
+  defaultSlPct: number;
+  marginUsd: number;
+  quantity: number;
+  attachTp: boolean;
+  attachSl: boolean;
+}
+
 export interface PositionOrderSettings {
   broker: TradingBroker;
   marketType: BinanceMarketType;
@@ -608,6 +620,7 @@ export interface PositionOrderSettings {
   workingType: BinanceWorkingType;
   tpWorkingType: BinanceWorkingType;
   slWorkingType: BinanceWorkingType;
+  mt5?: Mt5PositionOrderSettings;
 }
 
 export interface BinanceConfigStatus {

@@ -16,11 +16,13 @@ import type {
 import { formatPrice } from '../utils/indicators';
 import { playChime } from '../utils/sound';
 import {
+  DEFAULT_MT5_POSITION_ORDER_SETTINGS,
   computeMt5PositionOrderParams,
   fetchMt5SymbolInfo,
   placeMt5Order,
   resolveEffectiveBrokerForSymbol,
   resolveMt5TradingSymbol,
+  resolveOrderSettingsForBroker,
 } from './mt5Trade';
 import { markBinanceManualClose, sendTelegramOrderNotification } from './notifications';
 
@@ -46,6 +48,7 @@ export const DEFAULT_POSITION_ORDER_SETTINGS: PositionOrderSettings = {
   workingType: 'MARK_PRICE',
   tpWorkingType: 'CONTRACT_PRICE',
   slWorkingType: 'MARK_PRICE',
+  mt5: { ...DEFAULT_MT5_POSITION_ORDER_SETTINGS },
 };
 
 export function getTpWorkingType(
@@ -681,7 +684,6 @@ export async function executePositionDrawingOrder(
 ): Promise<{ ok: boolean; error?: string }> {
   const store = useTradeStore.getState();
   const settings = store.positionOrderSettings;
-  const orderType = overrideOrderType ?? settings.orderType;
   const livePrice = store.tickers[drawing.symbol]?.price ?? 0;
 
   if (drawing.points.length < 3) {
@@ -696,6 +698,8 @@ export async function executePositionDrawingOrder(
     isAdmin: store.isAdminSession,
     mt5TradingEnabled: store.mt5TradingEnabled,
   });
+  const effectiveSettings = resolveOrderSettingsForBroker(settings, effectiveBroker);
+  const orderType = overrideOrderType ?? effectiveSettings.orderType;
 
   if (effectiveBroker === 'paper') {
     const computed = computePositionOrderParams(
@@ -762,7 +766,7 @@ export async function executePositionDrawingOrder(
     }
     const computedMt5 = computeMt5PositionOrderParams(
       drawing,
-      settings,
+      effectiveSettings,
       livePrice,
       mt5Acct.freeMargin,
       mt5Info,

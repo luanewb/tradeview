@@ -36,8 +36,11 @@ import {
   isSlOnLossSide,
 } from '../services/binanceTrade';
 import {
+  DEFAULT_MT5_POSITION_ORDER_SETTINGS,
   fetchMt5Account,
+  getMt5OrderSettings,
   isMt5TradingEnabled,
+  normalizeMt5OrderSettings,
   setMt5TradingEnabled as persistMt5TradingEnabled,
 } from '../services/mt5Trade';
 import type {
@@ -54,6 +57,7 @@ import type {
   BinanceAccountSnapshot,
   BinanceConfigStatus,
   Mt5AccountSnapshot,
+  Mt5PositionOrderSettings,
   BottomPanelTab,
   Candle,
   ChartPaneConfig,
@@ -1314,6 +1318,7 @@ interface TradeStore {
   setAdminSession: (isAdmin: boolean) => void;
   setTradingBroker: (broker: TradingBroker) => void;
   setPositionOrderSettings: (patch: Partial<PositionOrderSettings>) => void;
+  setMt5PositionOrderSettings: (patch: Partial<Mt5PositionOrderSettings>) => void;
   setBinanceConfig: (cfg: BinanceConfigStatus | null) => void;
   loadBinanceConfig: () => Promise<BinanceConfigStatus | null>;
   refreshBinanceAccount: (
@@ -1868,9 +1873,16 @@ function normalizePersistedSnapshot(
             workingType: slWorkingType,
             tpWorkingType,
             slWorkingType,
+            mt5:
+              rawPos.mt5 && typeof rawPos.mt5 === 'object' && !Array.isArray(rawPos.mt5)
+                ? normalizeMt5OrderSettings(rawPos.mt5)
+                : normalizeMt5OrderSettings(rawPos),
           };
         })()
-      : { ...DEFAULT_POSITION_ORDER_SETTINGS };
+      : {
+          ...DEFAULT_POSITION_ORDER_SETTINGS,
+          mt5: { ...DEFAULT_MT5_POSITION_ORDER_SETTINGS },
+        };
   merged.favoriteIndicators = normalizeFavoriteIndicators(
     persisted.favoriteIndicators,
     DEFAULT_FAVORITE_INDICATORS
@@ -2031,6 +2043,7 @@ export const useTradeStore = create<TradeStore>()(
       tradingBroker: 'paper',
       positionOrderSettings: {
         ...DEFAULT_POSITION_ORDER_SETTINGS,
+        mt5: { ...DEFAULT_MT5_POSITION_ORDER_SETTINGS },
       },
       binanceConfig: null,
       binanceAccount: null,
@@ -4860,6 +4873,17 @@ export const useTradeStore = create<TradeStore>()(
           }
           return { positionOrderSettings: next };
         }),
+      setMt5PositionOrderSettings: (patch) =>
+        set((s) => {
+          const currentMt5 = getMt5OrderSettings(s.positionOrderSettings);
+          const nextMt5 = normalizeMt5OrderSettings({ ...currentMt5, ...patch }, currentMt5);
+          return {
+            positionOrderSettings: {
+              ...s.positionOrderSettings,
+              mt5: nextMt5,
+            },
+          };
+        }),
       setMt5TradingEnabled: (enabled) => {
         persistMt5TradingEnabled(enabled);
         set({
@@ -5741,6 +5765,7 @@ export const useTradeStore = create<TradeStore>()(
           tradingBroker: 'paper',
       positionOrderSettings: {
         ...DEFAULT_POSITION_ORDER_SETTINGS,
+        mt5: { ...DEFAULT_MT5_POSITION_ORDER_SETTINGS },
       },
       binanceConfig: null,
       binanceAccount: null,
@@ -6537,6 +6562,7 @@ export const useTradeStore = create<TradeStore>()(
       positionOrderSettings: {
         ...DEFAULT_POSITION_ORDER_SETTINGS,
         broker: get().isAdminSession ? DEFAULT_POSITION_ORDER_SETTINGS.broker : 'paper',
+        mt5: { ...DEFAULT_MT5_POSITION_ORDER_SETTINGS },
       },
       binanceConfig: null,
       binanceAccount: null,
